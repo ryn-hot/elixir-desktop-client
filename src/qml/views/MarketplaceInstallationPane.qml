@@ -155,6 +155,25 @@ Pane {
         var target = request.target || ({})
         return name + (target.kind === "new" ? " · " + target.name : target.instance_id ? " · Instance " + target.instance_id.slice(0,8) : "")
     }
+    // Containers a stack declares: official images pinned to an exact
+    // fingerprint, run by Elixir under its own sandbox (listed for approval).
+    function stackText() {
+        var review = (root.operation && root.operation.review) || ({})
+        var stack = review.stack || []
+        if (!stack.length) return ""
+        var lines = ["This extension runs these official app images, each locked to an exact fingerprint, in Elixir's sandbox:"]
+        for (var i=0; i<stack.length; ++i) {
+            var item = stack[i], image = String(item.image || ""), at = image.indexOf("@sha256:")
+            var folders = (item.folders || []).map(function(folder) {
+                var host = String(folder).split(":")[0]
+                return host === "{downloads}" ? "Downloads" : host.indexOf("{media}/") === 0 ? "Media library: " + host.slice(8) : host
+            })
+            lines.push("• " + (item.name || item.member) + ": " + (at > 0 ? image.slice(0, at) + " (fingerprint " + image.slice(at + 8, at + 20) + "…)" : image)
+                + (folders.length ? "; folders: " + folders.join(", ") : "; no folders")
+                + (item.web_port ? "; web page through Elixir only" : ""))
+        }
+        return lines.join("\n")
+    }
     function resourceText() {
         var runtime = scope.runtime
         if (!runtime) return ""
@@ -287,6 +306,8 @@ Pane {
                 text:root.secretKeys.length ? "Secret keys: " + root.secretKeys.join(", ") : "No secret keys requested." }
             Label { objectName:"marketplaceRequestedResources"; Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap
                 color:Theme.textSecondary; text:root.resourceText(); visible:text!=="" }
+            Label { objectName:"marketplaceStackContainers"; Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap
+                color:Theme.textPrimary; text:root.stackText(); visible:text!=="" }
             CheckBox { id:automaticUpdates; objectName:"marketplaceAutomaticUpdates"; text:"Allow automatic updates when enabled on this server"
                 enabled:!root.busy && !root.approvalAcknowledged; checked:false; Layout.fillWidth:true
                 contentItem: Label { text:automaticUpdates.text; textFormat:Text.PlainText; wrapMode:Text.Wrap
