@@ -885,6 +885,7 @@ bool ApiClient::animeInferenceSettingsLoading() const {
 
 QVariantMap ApiClient::marketplaceSettings() const { return m_marketplaceSettings; }
 bool ApiClient::marketplaceSettingsLoading() const { return m_marketplaceSettingsLoading; }
+bool ApiClient::marketplaceSettingsPolling() const { return m_marketplaceSettingsPolling; }
 
 QVariantMap ApiClient::playbackAdminDiagnostics() const {
     return m_playbackAdminDiagnostics;
@@ -3202,10 +3203,19 @@ void ApiClient::fetchAnimeInferenceSettings() {
         });
 }
 
-void ApiClient::setMarketplaceSettingsLoading(bool loading) {
-    if (m_marketplaceSettingsLoading == loading) return;
+void ApiClient::setMarketplaceSettingsLoading(bool loading, bool polling) {
+    polling = loading && polling;
+    if (m_marketplaceSettingsLoading == loading && m_marketplaceSettingsPolling == polling) return;
     m_marketplaceSettingsLoading = loading;
+    m_marketplaceSettingsPolling = polling;
     emit marketplaceSettingsLoadingChanged();
+}
+// A background status poll never holds up the owner's own reload or change:
+// the newer request replaces it and the poll's late reply is ignored.
+void ApiClient::supersedeMarketplaceSettingsPoll() {
+    if (!m_marketplaceSettingsPolling) return;
+    ++m_marketplaceSettingsRequestId;
+    setMarketplaceSettingsLoading(false);
 }
 
 void ApiClient::resetMarketplaceSettings() {
@@ -3619,13 +3629,14 @@ void ApiClient::invalidateMarketplaceRuntime() {
     emit marketplaceSettingsChanged();
 }
 void ApiClient::readMarketplaceSettings(bool preservePreferences) {
-    if (m_marketplaceSettingsLoading)
+    if (m_marketplaceSettingsLoading && (preservePreferences || !m_marketplaceSettingsPolling))
         return;
+    supersedeMarketplaceSettingsPoll();
     if (!preservePreferences) {
         m_marketplaceSettings.clear();
         emit marketplaceSettingsChanged();
     }
-    setMarketplaceSettingsLoading(true);
+    setMarketplaceSettingsLoading(true, preservePreferences);
     const quint64 requestId = ++m_marketplaceSettingsRequestId;
     QElapsedTimer elapsed; elapsed.start();
     sendRequest(
@@ -3650,7 +3661,7 @@ void ApiClient::readMarketplaceSettings(bool preservePreferences) {
 }
 
 void ApiClient::saveMarketplaceSettings(const QVariantMap &preferences) {
-    if (m_marketplaceSettingsLoading) return;
+    if (m_marketplaceSettingsLoading && !m_marketplaceSettingsPolling) return;
     const QJsonObject snapshot = QJsonObject::fromVariantMap(m_marketplaceSettings.value("settings").toMap());
     const QJsonObject selected = QJsonObject::fromVariantMap(preferences);
     if (!validMarketplaceRevision(snapshot.value("revision"))
@@ -3663,6 +3674,7 @@ void ApiClient::saveMarketplaceSettings(const QVariantMap &preferences) {
         {"mutation_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"preferences", selected}};
     // This UUID stays in the pending request through the single auth retry.
     // There is no optimistic role/consent change or automatic conflict retry.
+    supersedeMarketplaceSettingsPoll();
     setMarketplaceSettingsLoading(true);
     const quint64 requestId = ++m_marketplaceSettingsRequestId;
     QElapsedTimer elapsed; elapsed.start();

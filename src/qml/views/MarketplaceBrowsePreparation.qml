@@ -31,6 +31,10 @@ ColumnLayout {
         && (snapshot.startup || {}).retry_owner_present === true
     readonly property bool terminalConnection: snapshot.runtime_fresh === true && !recoveringConnection
         && ["failed", "stopped"].indexOf(snapshot.runtime_status) >= 0
+    // The server reports it has no marketplace startup configuration, so no
+    // connection is coming. Say so instead of waiting on it.
+    readonly property bool unconfigured: snapshot.runtime_fresh === true && !connected
+        && (snapshot.startup || {}).configured === false
     readonly property var response: client.marketplaceSearch || ({})
     readonly property var query: response.query || ({})
     readonly property var preparation: response.preparation || ({})
@@ -75,6 +79,7 @@ ColumnLayout {
         if (active && connected && !attempted && !busy && !response.phase) start()
     }
     function summary() {
+        if (unconfigured) return "Browsing can't start until this server is set up to connect to the marketplace."
         if (terminalConnection) return "Protected marketplace networking is unavailable. Review connection settings or use Elixir for now."
         if (recoveringConnection) return recoverySummary()
         if (!connected) return "Extension browsing will prepare after protected networking connects."
@@ -94,6 +99,7 @@ ColumnLayout {
         return "Prepare the first checked page before opening community extensions."
     }
     function compactSummary() {
+        if (unconfigured) return "The marketplace can't open on this server yet. You can save your choices now and use Elixir in the meantime."
         if (terminalConnection) return "Protected connection unavailable. Review connection settings, or use Elixir for now."
         if (recoveringConnection) return recoverySummary()
         if (!connected) return "Waiting for protected marketplace networking."

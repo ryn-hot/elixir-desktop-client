@@ -29,7 +29,10 @@ Item {
     readonly property var response: client.marketplaceSettings || ({})
     readonly property var snapshot: response.settings || ({})
     readonly property bool loaded: typeof snapshot.revision === "number" && snapshot.preferences !== undefined
+    // A background status poll is not shown as work: it must not blank the
+    // browse panel or flip the buttons every five seconds.
     readonly property bool busy: client.marketplaceSettingsLoading === true
+        && client.marketplaceSettingsPolling !== true
     readonly property bool canManage: client.homeRole === "owner"
         && client.activeProfileType === "account"
         && client.capabilities && client.capabilities.indexOf("server_admin") >= 0
@@ -45,6 +48,7 @@ Item {
     readonly property bool browsePrepared: browsePreparation.firstResultsReady
     readonly property bool browseNeedsRetry: browsePreparation.terminalEmpty || browsePreparation.terminalConnection
     readonly property bool browseRecovering: browsePreparation.recoveringConnection
+    readonly property bool marketplaceUnconfigured: browsePreparation.unconfigured
     readonly property bool canRetryBrowse: browsePreparation.active && browsePreparation.connected
         && !browsePreparation.busy && !browsePreparation.checking
     readonly property string browseSummary: browsePreparation.compactSummary()
@@ -110,7 +114,7 @@ Item {
         if (response.runtime_fresh === false) return "Connection status is unavailable. Refresh will retry while this page is open."
         var startup = response.startup
         if (!startup) return ""
-        if (!startup.configured) return "No marketplace startup connection is configured on this server."
+        if (!startup.configured) return "This server isn't set up to connect to the marketplace yet. That's done in the server's configuration, not in this app."
         if (!startup.retry_owner_present) return "Connection recovery is not running. Check the server before restarting it."
         if (typeof startup.retry_after_seconds === "number")
             return "Connection retry scheduled in up to " + startup.retry_after_seconds + " seconds. Cleanup and protection checks still apply."
@@ -219,7 +223,7 @@ Item {
             fullCatalog: root.setupMode
             snapshot: root.response
             allowed: root.prepareBrowsing && root.canManage && root.client.authToken !== ""
-                && (!root.setupMode || (root.loaded && root.response.runtime_fresh === true
+                && (!root.setupMode || (!browsePreparation.unconfigured && root.loaded && root.response.runtime_fresh === true
                     && !root.busy && !root.dirty && !root.revisionConflict
                     && (root.snapshot.preferences.contribution === "off"
                         || root.snapshot.preferences.contribution_disclosure_version === root.response.contribution_disclosure_version)))

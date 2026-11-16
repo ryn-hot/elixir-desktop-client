@@ -35,6 +35,8 @@ Item {
         && !settingsEditor.busy && !settingsEditor.dirty && !settingsEditor.revisionConflict
         && client.marketplaceConnectionSaving !== true
     readonly property bool canBrowse: canPrepare && settingsEditor.browsePrepared
+    // The server has no marketplace startup configuration: nothing to wait for.
+    readonly property bool unconfigured: offered && settingsEditor.marketplaceUnconfigured
     readonly property bool canRetryBrowse: canPrepare && settingsEditor.browseNeedsRetry && settingsEditor.canRetryBrowse
 
     function resetContext() {
@@ -177,26 +179,28 @@ Item {
                 objectName: "marketplaceSetupReadiness"
                 visible: root.offered
                 Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.textSecondary
-                text: root.canBrowse
+                text: root.unconfigured ? settingsEditor.browseSummary
+                    : root.canBrowse
                     ? "Checked listings are ready to browse. Remaining checks may continue in the background. This is not a complete network scan."
                     : root.canPrepare ? settingsEditor.browseSummary
                     : "Save your participation choice and wait for protected browsing to prepare, or use Elixir for now. An empty page does not prove the marketplace is fully synchronized."
             }
             ActionButton {
                 objectName: "marketplaceSetupRetryBrowse"; text: "Retry browse checks"
-                visible: root.offered && settingsEditor.browseNeedsRetry
+                visible: root.offered && !root.unconfigured && settingsEditor.browseNeedsRetry
                 Layout.fillWidth: true; enabled: root.canRetryBrowse
                 onClicked: root.retryBrowse()
             }
             ActionButton {
                 objectName: "marketplaceSetupBrowse"; text: "Open marketplace"
-                visible: root.offered
+                visible: root.offered && !root.unconfigured
                 variant: "primary"
                 Layout.fillWidth: true; enabled: root.canBrowse
                 onClicked: root.requestFinish("browse")
             }
             ActionButton {
                 objectName: "marketplaceSetupLater"; text: "Use Elixir for now"
+                variant: root.unconfigured ? "primary" : "secondary"
                 Layout.fillWidth: true; enabled: root.active
                 onClicked: root.requestFinish("home")
             }

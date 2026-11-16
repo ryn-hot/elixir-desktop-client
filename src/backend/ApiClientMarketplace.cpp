@@ -817,7 +817,8 @@ void ApiClient::retryMarketplaceConnection() {
       });
 }
 void ApiClient::saveMarketplaceProviderSetup(bool enabled, const QString &consentVersion) {
-  if (m_marketplaceConnectionSaving || m_marketplaceSettingsLoading || m_authToken.isEmpty()
+  if (m_marketplaceConnectionSaving || (m_marketplaceSettingsLoading && !m_marketplaceSettingsPolling)
+      || m_authToken.isEmpty()
       || !marketplaceOwner() || !capabilities().contains("secrets_manage")
       || !m_marketplaceSettings.value("runtime_fresh").toBool())
     return;
@@ -839,6 +840,7 @@ void ApiClient::saveMarketplaceProviderSetup(bool enabled, const QString &consen
       {"mutation_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
       {"enabled", enabled}, {"consent_version", enabled ? QJsonValue(consentVersion) : QJsonValue(QJsonValue::Null)}};
   QElapsedTimer elapsed; elapsed.start();
+  supersedeMarketplaceSettingsPoll();
   m_marketplaceConnectionSaving = true;
   m_marketplaceConnectionNotice = "Saving VPN choice; protection is not confirmed.";
   emit marketplaceConnectionChanged();

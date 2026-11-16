@@ -23,6 +23,7 @@ TestCase {
         property var capabilities: ["server_admin","extensions_manage","settings_manage","secrets_manage"]
         property var marketplaceSettings: ({})
         property bool marketplaceSettingsLoading: false
+        property bool marketplaceSettingsPolling: false
         property bool marketplaceConnectionSaving: false
         property string marketplaceConnectionNotice: ""
         property var marketplaceSearch: ({})
@@ -97,7 +98,7 @@ TestCase {
         client.homeId="home-one"; client.activeProfileId="account-one"; client.sessionId="session-one"; client.capabilityRevision=1
         client.homeRole="owner"; client.activeProfileType="account"
         client.capabilities=["server_admin","extensions_manage","settings_manage","secrets_manage"]
-        client.marketplaceSettings=({}); client.marketplaceSettingsLoading=false
+        client.marketplaceSettings=({}); client.marketplaceSettingsLoading=false; client.marketplaceSettingsPolling=false
         client.marketplaceSearch=({}); client.marketplaceSearchLoading=false; client.marketplaceSearchAvailableCount=0
         client.marketplaceConnectionSaving=false; client.marketplaceConnectionNotice=""
         client.fetchCalls=0; client.pollCalls=0; client.searchStarts=0; client.searchPolls=0
@@ -301,6 +302,52 @@ TestCase {
         var lost=snapshot("off",false,true); lost.runtime_fresh=false
         reply(lost); compare(view.canBrowse,false)
         view.requestFinish("browse"); wait(20); compare(navigation.replacements,0)
+    }
+    function test_unconfigured_server_says_so_instead_of_waiting() {
+        var view=createView()
+        var unconfigured=snapshot("auto",false,false)
+        unconfigured.startup={configured:false,retry_owner_present:false,retry_after_seconds:null}
+        reply(unconfigured); tryCompare(view,"offered",true)
+        compare(view.unconfigured,true)
+        verify(findChild(view,"marketplaceSetupReadiness").text.indexOf("can't open on this server")>=0)
+        verify(findChild(view,"marketplaceStartupStatus").text.indexOf("isn't set up to connect")>=0)
+        compare(findChild(view,"marketplaceSetupBrowse").visible,false)
+        compare(findChild(view,"marketplaceSetupRetryBrowse").visible,false)
+        compare(findChild(view,"marketplaceBrowsePreparation").visible,false)
+        compare(findChild(view,"marketplaceSetupLater").variant,"primary")
+        verify(findChild(view,"marketplaceSaveButton").visible)
+        // Still true after the owner saves a choice: no connection is coming.
+        var saved=JSON.parse(JSON.stringify(unconfigured)); saved.settings.preferences.contribution="off"
+        reply(saved)
+        compare(view.unconfigured,true); compare(view.canBrowse,false)
+        verify(findChild(view,"marketplaceSetupReadiness").text.indexOf("can't open on this server")>=0)
+        wait(20); compare(client.searchStarts,0); compare(client.retryCalls,0)
+        // A connected server is never reported as unconfigured.
+        var connected=snapshot("off",false,true)
+        connected.startup={configured:false,retry_owner_present:false,retry_after_seconds:null}
+        reply(connected)
+        compare(view.unconfigured,false)
+        compare(findChild(view,"marketplaceSetupBrowse").visible,true)
+        compare(findChild(view,"marketplaceSetupLater").variant,"secondary")
+        tryCompare(client,"searchStarts",1)
+    }
+    function test_background_status_poll_keeps_the_screen_steady() {
+        var view=createView()
+        reply(snapshot("auto",false,false)); tryCompare(view,"offered",true)
+        reply(snapshot("off",false,true)); tryCompare(client,"searchStarts",1)
+        page(1); tryCompare(view,"canBrowse",true)
+        var preparation=findChild(view,"marketplaceBrowsePreparation")
+        var save=findChild(view,"marketplaceSaveButton")
+        var readiness=findChild(view,"marketplaceSetupReadiness").text
+        client.marketplaceSettingsPolling=true; client.marketplaceSettingsLoading=true
+        compare(preparation.visible,true); compare(view.canBrowse,true)
+        compare(save.text,"Save preferences"); compare(findChild(view,"marketplaceSetupBrowse").enabled,true)
+        compare(findChild(view,"marketplaceSetupReadiness").text,readiness)
+        // The owner's own reload or save still shows as work.
+        client.marketplaceSettingsPolling=false
+        compare(view.canBrowse,false); compare(save.text,"Working…")
+        client.marketplaceSettingsLoading=false
+        tryCompare(view,"canBrowse",true)
     }
     function test_terminal_connection_is_actionable_not_an_indefinite_wait_data() {
         return [{tag:"failed",phase:"failed"},{tag:"stopped",phase:"stopped"}]

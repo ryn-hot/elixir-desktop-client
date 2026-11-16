@@ -1114,6 +1114,45 @@ private slots:
         QTest::qWait(150);QVERIFY(client.marketplaceSettings().isEmpty());
     }
 
+    void marketplace_status_poll_is_background_and_yields_to_owner_reloads_and_saves() {
+        FakeHttpServer server;QVERIFY(server.start());
+        int pollDelay=0;
+        server.setHandler([&](const HttpRequest &request)->HttpResponse {
+            if(request.method=="GET")return {200,QJsonDocument(marketplaceResponse(7,marketplacePreferences("off"))).toJson(),pollDelay};
+            const auto body=QJsonDocument::fromJson(request.body).object();
+            return {200,QJsonDocument(marketplaceResponse(8,body.value("preferences").toObject())).toJson(),0};
+        });
+        ApiClient client;client.setBaseUrl(server.baseUrl());client.setAuthToken("owner-token");
+        client.setSessionState(marketplaceOwnerSession().toVariantMap());
+        QSignalSpy saved(&client,&ApiClient::marketplaceSettingsSaved);
+        client.fetchMarketplaceSettings();
+        QVERIFY(client.marketplaceSettingsLoading());QVERIFY(!client.marketplaceSettingsPolling());
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSettingsLoading(),5000);
+        // A poll is in flight but marked as background work.
+        pollDelay=300;client.pollMarketplaceSettings();
+        QVERIFY(client.marketplaceSettingsLoading());QVERIFY(client.marketplaceSettingsPolling());
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSettingsLoading(),5000);
+        QVERIFY(!client.marketplaceSettingsPolling());
+        // A save replaces an in-flight poll; the poll's late reply is ignored.
+        auto requests=server.requests().size();
+        client.pollMarketplaceSettings();QVERIFY(client.marketplaceSettingsPolling());
+        client.saveMarketplaceSettings(marketplacePreferences("auto").toVariantMap());
+        QVERIFY(client.marketplaceSettingsLoading());QVERIFY(!client.marketplaceSettingsPolling());
+        QTRY_COMPARE_WITH_TIMEOUT(saved.count(),1,5000);
+        QTRY_COMPARE_WITH_TIMEOUT(server.requests().size(),requests+2,5000);
+        QTest::qWait(400);
+        QCOMPARE(client.marketplaceSettings().value("settings").toMap().value("revision").toInt(),8);
+        QCOMPARE(client.marketplaceSettings().value("settings").toMap().value("preferences").toMap().value("contribution").toString(),QString("auto"));
+        QVERIFY(!client.marketplaceSettingsLoading());
+        // A foreground reload replaces an in-flight poll too, but never another foreground read.
+        requests=server.requests().size();
+        client.pollMarketplaceSettings();client.fetchMarketplaceSettings();client.fetchMarketplaceSettings();
+        QVERIFY(client.marketplaceSettingsLoading());QVERIFY(!client.marketplaceSettingsPolling());
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSettingsLoading(),5000);
+        QCOMPARE(server.requests().size(),requests+2);
+        QCOMPARE(client.marketplaceSettings().value("settings").toMap().value("revision").toInt(),7);
+    }
+
     void marketplace_provider_choice_requires_current_consent_and_sends_no_identity_or_native_configuration() {
         FakeHttpServer server; QVERIFY(server.start());
         auto response=marketplaceResponse(1,marketplacePreferences("off"));

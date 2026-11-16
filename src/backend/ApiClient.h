@@ -85,6 +85,8 @@ class ApiClient : public QObject {
     Q_PROPERTY(bool animeInferenceSettingsLoading READ animeInferenceSettingsLoading NOTIFY animeInferenceSettingsLoadingChanged)
     Q_PROPERTY(QVariantMap marketplaceSettings READ marketplaceSettings NOTIFY marketplaceSettingsChanged)
     Q_PROPERTY(bool marketplaceSettingsLoading READ marketplaceSettingsLoading NOTIFY marketplaceSettingsLoadingChanged)
+    // True while the in-flight read is only a background status poll.
+    Q_PROPERTY(bool marketplaceSettingsPolling READ marketplaceSettingsPolling NOTIFY marketplaceSettingsLoadingChanged)
     Q_PROPERTY(bool marketplaceConnectionSaving READ marketplaceConnectionSaving NOTIFY marketplaceConnectionChanged)
     Q_PROPERTY(QString marketplaceConnectionNotice READ marketplaceConnectionNotice NOTIFY marketplaceConnectionChanged)
     Q_PROPERTY(QVariantMap marketplaceSearch READ marketplaceSearch NOTIFY marketplaceSearchChanged)
@@ -213,6 +215,7 @@ public:
     bool animeInferenceSettingsLoading() const;
     QVariantMap marketplaceSettings() const;
     bool marketplaceSettingsLoading() const;
+    bool marketplaceSettingsPolling() const;
     bool marketplaceConnectionSaving() const;
     QString marketplaceConnectionNotice() const;
     QVariantMap marketplaceSearch() const;
@@ -698,7 +701,8 @@ private:
     void updatePlaybackHardwareWarnings(const QJsonArray &warnings);
     void setAnimeInferenceSettingsLoading(bool loading);
     void updateAnimeInferenceSettings(const QJsonObject &obj);
-    void setMarketplaceSettingsLoading(bool loading);
+    void setMarketplaceSettingsLoading(bool loading, bool polling = false);
+    void supersedeMarketplaceSettingsPoll();
     bool updateMarketplaceSettings(const QJsonObject &obj, qint64 elapsedMs = 0);
     void resetMarketplaceSettings();
     void readMarketplaceSettings(bool preservePreferences);
@@ -839,6 +843,7 @@ private:
     QVariantMap m_marketplaceSettings;
     QTimer m_marketplaceRuntimeExpiry;
     bool m_marketplaceSettingsLoading = false;
+    bool m_marketplaceSettingsPolling = false;
     quint64 m_marketplaceSettingsRequestId = 0;
     bool m_marketplaceConnectionSaving = false;
     QString m_marketplaceConnectionNotice;
