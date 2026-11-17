@@ -25,6 +25,17 @@ Item {
     property double editorRevision: -1
     property string originalPreferences: ""
     property bool reloadRequested: false
+    // Set while "Save choices and enable VPN" waits for its preferences save.
+    property bool enableProviderAfterSave: false
+    // Last confirmed VPN choice, kept on screen while the status is out of
+    // date. Its buttons still require a fresh status before they act.
+    property var lastProviderSetup: ({})
+    // On screen, even while another app has keyboard focus: an owner often
+    // watches this beside another window. A minimized or hidden window and a
+    // hidden app do no status work.
+    readonly property bool onScreen: visible
+        && Qt.application.state !== Qt.ApplicationHidden && Qt.application.state !== Qt.ApplicationSuspended
+        && Window.visibility !== Window.Minimized && Window.visibility !== Window.Hidden
 
     readonly property var response: client.marketplaceSettings || ({})
     readonly property var snapshot: response.settings || ({})
@@ -52,9 +63,23 @@ Item {
     readonly property bool canRetryBrowse: browsePreparation.active && browsePreparation.connected
         && !browsePreparation.busy && !browsePreparation.checking
     readonly property string browseSummary: browsePreparation.compactSummary()
-    readonly property var providerSetup: response.provider_setup || ({})
+    readonly property var providerSetup: response.provider_setup
+        || (response.runtime_fresh === false ? lastProviderSetup : ({}))
+    // Enabling the VPN needs saved marketplace choices: the server binds the
+    // consent to them. A clear choice lets the one button save both.
+    readonly property bool contributionDecided: editContribution === "off" || contributionAccepted
+    readonly property bool choicesSaved: loaded && snapshot.revision > 0 && !dirty
+    readonly property bool enableSavesChoices: !choicesSaved && canSave && contributionDecided
 
+    onResponseChanged: rememberProviderSetup()
+
+    function rememberProviderSetup() {
+        if (response.provider_setup && response.provider_setup.schema_version === 1)
+            lastProviderSetup = response.provider_setup
+    }
     function resetEditor() {
+        enableProviderAfterSave = false
+        lastProviderSetup = ({})
         editorRevision = -1
         originalPreferences = ""
         reloadRequested = false
@@ -107,8 +132,23 @@ Item {
         client.saveMarketplaceSettings(draftPreferences())
     }
     function poll() {
-        if (visible && canManage && client.authToken !== "" && !busy)
+        if (onScreen && canManage && client.authToken !== "" && !busy)
             client.pollMarketplaceSettings()
+    }
+    function enableProvider() {
+        client.saveMarketplaceProviderSetup(true, String(providerSetup.consent_version))
+        providerConsentAccepted = false
+    }
+    function requestProviderEnable() {
+        if (choicesSaved) enableProvider()
+        else if (enableSavesChoices) { enableProviderAfterSave = true; save() }
+    }
+    function connectionHint() {
+        if (revisionConflict) return "Settings changed elsewhere. Reload before enabling the VPN."
+        if (!contributionDecided)
+            return "Before enabling, choose below: tick \"I understand the contribution limits and risks\", or turn off \"Help power the extension marketplace\"."
+        if (!canSave) return "Save your marketplace choices below before enabling the VPN."
+        return "Enabling the VPN also saves your marketplace choices below. VPN consent does not enable network contribution or paid support."
     }
     function startupSummary() {
         if (response.runtime_fresh === false) return "Connection status is unavailable. Refresh will retry while this page is open."
@@ -157,13 +197,15 @@ Item {
     }
 
     Component.onCompleted: {
+        rememberProviderSetup()
         syncEditor()
         if (manageInitialLoad) { if (loaded) poll(); else refresh() }
     }
     Timer {
-        interval: 5000; repeat: true
-        running: root.visible && root.canManage && root.client.authToken !== ""
-            && Qt.application.state === Qt.ApplicationActive
+        // Checks again at once when the window comes back on screen, so a
+        // returning owner never reads a status from minutes ago.
+        interval: 5000; repeat: true; triggeredOnStart: true
+        running: root.onScreen && root.canManage && root.client.authToken !== ""
         onTriggered: root.poll()
     }
     Connections {
@@ -172,6 +214,11 @@ Item {
         function onMarketplaceSettingsSaved() {
             root.syncEditor(true)
             root.notice = "Preferences saved. This is not confirmation that contribution is running."
+            if (!root.enableProviderAfterSave) return
+            root.enableProviderAfterSave = false
+            if (root.providerConsentAccepted && root.choicesSaved && root.response.runtime_fresh === true
+                && !(root.providerSetup.enabled === true && root.providerSetup.consent_current === true))
+                root.enableProvider()
         }
         function onSessionStateChanged() { root.resetEditor(); if (root.manageInitialLoad) root.refresh() }
         function onAuthTokenChanged() {
@@ -179,8 +226,10 @@ Item {
             else if (root.manageInitialLoad && !root.loaded) root.refresh()
         }
         function onRequestFailed(endpoint, error) {
-            if (endpoint === "/api/v1/marketplace/settings")
+            if (endpoint === "/api/v1/marketplace/settings") {
+                root.enableProviderAfterSave = false
                 root.notice = "Settings were not confirmed. Reload before retrying. " + error
+            }
         }
     }
 
@@ -271,14 +320,12 @@ Item {
             ActionButton {
                 objectName: "marketplaceProviderEnable"
                 visible: root.providerSetup.enabled !== true || root.providerSetup.consent_current !== true
-                text: "Enable free marketplace VPN"
+                text: root.choicesSaved ? "Enable free marketplace VPN" : "Save choices and enable VPN"
                 enabled: root.canConfigureConnection && root.response.runtime_fresh === true
-                    && root.loaded && root.snapshot.revision > 0 && !root.busy && !root.dirty && !root.revisionConflict
+                    && root.loaded && !root.busy && !root.revisionConflict && !root.enableProviderAfterSave
+                    && (root.choicesSaved || root.enableSavesChoices)
                     && root.providerConsentAccepted && root.client.marketplaceConnectionSaving !== true
-                onClicked: {
-                    root.client.saveMarketplaceProviderSetup(true, String(root.providerSetup.consent_version))
-                    root.providerConsentAccepted = false
-                }
+                onClicked: root.requestProviderEnable()
             }
             ActionButton {
                 objectName: "marketplaceProviderDisable"
@@ -289,10 +336,12 @@ Item {
                 onClicked: { root.client.saveMarketplaceProviderSetup(false, ""); root.providerConsentAccepted = false }
             }
             Label {
-                visible: root.snapshot.revision === 0 || root.dirty || root.revisionConflict
+                objectName: "marketplaceProviderHint"
+                visible: (root.providerSetup.enabled !== true || root.providerSetup.consent_current !== true)
+                    && (root.snapshot.revision === 0 || root.dirty || root.revisionConflict)
                 Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap
                 color: Theme.textSecondary
-                text: "Save your marketplace choices below before enabling the VPN. VPN consent does not enable network contribution or paid support."
+                text: root.connectionHint()
             }
         }
         ActionButton {

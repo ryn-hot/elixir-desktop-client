@@ -46,6 +46,11 @@ TestCase {
         }
         function pollMarketplaceSearch() { searchPolls++ }
         function saveMarketplaceWireguard(config) { connectionCalls++; connectionInput=config; marketplaceConnectionSaving=true }
+        property int providerCalls: 0
+        property var providerChoice: ({})
+        function saveMarketplaceProviderSetup(enabled, version) {
+            providerCalls++; providerChoice = {enabled:enabled,version:version}; marketplaceConnectionSaving = true
+        }
         function saveMarketplaceSettings(preferences) {
             saveCalls++
             lastPreferences = JSON.parse(JSON.stringify(preferences))
@@ -76,6 +81,7 @@ TestCase {
         client.marketplaceConnectionSaving=false; client.marketplaceConnectionNotice=""; client.connectionCalls=0; client.connectionInput=""
         client.marketplaceSettings = snapshot("auto", false)
         client.fetchCalls = 0; client.pollCalls = 0; client.retryCalls = 0; client.saveCalls = 0; client.lastPreferences = ({})
+        client.providerCalls = 0; client.providerChoice = ({})
         client.marketplaceSearch = ({}); client.marketplaceSearchLoading = false
         client.marketplaceSearchAvailableCount = 0; client.searchStarts = 0; client.searchPolls = 0; client.lastSearch = ({})
     }
@@ -107,6 +113,83 @@ TestCase {
         client.marketplaceSearchLoading = false
         client.marketplaceSearchAvailableCount = count
         client.marketplaceSearch = {phase:phase,query_id:"checked-first-page",query:{text:"",tags:[],limit:20}}
+    }
+    function vpnSnapshot(revision, enabled) {
+        var value = snapshot("auto", revision > 0)
+        value.settings.revision = revision
+        value.runtime_fresh = true
+        value.provider_setup = {schema_version:1,revision:enabled ? 1 : 0,enabled:enabled === true,
+            consent_current:enabled === true,consent_version:"elixir-marketplace-warp-v1"}
+        return value
+    }
+    function test_first_vpn_enable_saves_the_choices_then_enables_once() {
+        client.marketplaceSettings = vpnSnapshot(0, false)
+        var view = createView()
+        var enable = findChild(view, "marketplaceProviderEnable")
+        var hint = findChild(view, "marketplaceProviderHint")
+        compare(enable.visible, true); compare(enable.enabled, false)
+        view.providerConsentAccepted = true
+        compare(enable.enabled, false, "auto contribution still needs the owner's decision")
+        verify(hint.visible && hint.text.indexOf("I understand the contribution limits and risks") >= 0)
+        view.contributionAccepted = true
+        compare(enable.enabled, true)
+        compare(enable.text, "Save choices and enable VPN")
+        verify(hint.text.indexOf("also saves your marketplace choices") >= 0)
+        enable.clicked()
+        compare(client.saveCalls, 1); compare(client.providerCalls, 0)
+        compare(client.lastPreferences.contribution_disclosure_version, 1)
+        compare(enable.enabled, false, "no second click while the save is in flight")
+        var saved = vpnSnapshot(1, false)
+        saved.settings.preferences.contribution_disclosure_version = 1
+        client.marketplaceSettingsLoading = false
+        client.marketplaceSettings = saved
+        client.marketplaceSettingsSaved()
+        compare(client.providerCalls, 1)
+        compare(client.providerChoice.enabled, true)
+        compare(client.providerChoice.version, "elixir-marketplace-warp-v1")
+        compare(view.providerConsentAccepted, false)
+        client.marketplaceSettingsSaved()
+        compare(client.providerCalls, 1, "a later save never enables the VPN again")
+    }
+    function test_saved_choices_enable_the_vpn_directly_and_a_failed_save_enables_nothing() {
+        client.marketplaceSettings = vpnSnapshot(3, false)
+        var view = createView()
+        var enable = findChild(view, "marketplaceProviderEnable")
+        compare(findChild(view, "marketplaceProviderHint").visible, false)
+        view.providerConsentAccepted = true
+        compare(enable.text, "Enable free marketplace VPN")
+        enable.clicked()
+        compare(client.saveCalls, 0); compare(client.providerCalls, 1)
+        client.marketplaceConnectionSaving = false; client.providerCalls = 0
+        view.editMetering = 1
+        view.providerConsentAccepted = true
+        compare(enable.text, "Save choices and enable VPN")
+        enable.clicked()
+        compare(client.saveCalls, 1)
+        client.marketplaceSettingsLoading = false
+        client.requestFailed("/api/v1/marketplace/settings", "conflict")
+        client.marketplaceSettingsSaved()
+        compare(client.providerCalls, 0, "a failed save must not enable the VPN later")
+    }
+    function test_out_of_date_status_keeps_the_vpn_section_but_cannot_act() {
+        client.marketplaceSettings = vpnSnapshot(3, false)
+        var view = createView()
+        var section = findChild(view, "marketplaceFreeProviderSetup")
+        var enable = findChild(view, "marketplaceProviderEnable")
+        compare(section.visible, true)
+        view.providerConsentAccepted = true
+        compare(enable.enabled, true)
+        var stale = vpnSnapshot(3, false)
+        delete stale.provider_setup
+        stale.runtime_fresh = false
+        client.marketplaceSettings = stale
+        compare(section.visible, true, "the section must not vanish when the status ages")
+        compare(enable.enabled, false, "only a fresh status may enable")
+        client.marketplaceSettings = vpnSnapshot(3, false)
+        compare(enable.enabled, true)
+        client.marketplaceSettings = stale
+        client.sessionStateChanged()
+        compare(section.visible, false, "another session never sees the last session's VPN state")
     }
     function test_first_page_prepares_once_only_after_confirmed_consumer_connection() {
         var view = createView()

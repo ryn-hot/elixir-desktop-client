@@ -16,8 +16,11 @@ ColumnLayout {
     property var snapshot: ({})
     property bool attempted: false
     property string failure: ""
+    // On screen, even while another app has keyboard focus. A minimized or
+    // hidden window starts and polls nothing.
     readonly property bool active: visible && allowed && client.authToken !== ""
-        && Qt.application.state === Qt.ApplicationActive
+        && Qt.application.state !== Qt.ApplicationHidden && Qt.application.state !== Qt.ApplicationSuspended
+        && Window.visibility !== Window.Minimized && Window.visibility !== Window.Hidden
     readonly property bool connected: snapshot.runtime_fresh === true
         && snapshot.runtime_status === "running" && snapshot.participation_applied === true
         && ((snapshot.runtime || {}).participation || {}).phase === "running"
@@ -35,6 +38,11 @@ ColumnLayout {
     // connection is coming. Say so instead of waiting on it.
     readonly property bool unconfigured: snapshot.runtime_fresh === true && !connected
         && (snapshot.startup || {}).configured === false
+    // The server is set up for the free VPN but the owner has not turned it
+    // on: that, not a retry timer, is what the connection is waiting for.
+    readonly property bool needsProviderConsent: snapshot.runtime_fresh === true && !connected
+        && (snapshot.provider_setup || {}).schema_version === 1
+        && !(snapshot.provider_setup.enabled === true && snapshot.provider_setup.consent_current === true)
     readonly property var response: client.marketplaceSearch || ({})
     readonly property var query: response.query || ({})
     readonly property var preparation: response.preparation || ({})
@@ -80,6 +88,7 @@ ColumnLayout {
     }
     function summary() {
         if (unconfigured) return "Browsing can't start until this server is set up to connect to the marketplace."
+        if (needsProviderConsent) return "Turn on the free marketplace VPN to connect. Browsing starts once it connects."
         if (terminalConnection) return "Protected marketplace networking is unavailable. Review connection settings or use Elixir for now."
         if (recoveringConnection) return recoverySummary()
         if (!connected) return "Extension browsing will prepare after protected networking connects."
@@ -100,9 +109,10 @@ ColumnLayout {
     }
     function compactSummary() {
         if (unconfigured) return "The marketplace can't open on this server yet. You can save your choices now and use Elixir in the meantime."
+        if (needsProviderConsent) return "Turn on the free marketplace VPN to connect."
         if (terminalConnection) return "Protected connection unavailable. Review connection settings, or use Elixir for now."
         if (recoveringConnection) return recoverySummary()
-        if (!connected) return "Waiting for protected marketplace networking."
+        if (!connected) return "Connecting to the marketplace through its VPN. This usually takes a minute or two."
         if (failure !== "" || response.phase === "unavailable") return "Browse checks were not confirmed. Try again."
         if (terminalEmpty && firstPage && response.phase === "ready") return emptySummary()
         if (checking) return checkedCount > 0 ? checkedCount + " checked listings ready. Checking more listings…" : "Checking available extensions…"
@@ -115,10 +125,14 @@ ColumnLayout {
         return "Prepare the first checked browse page."
     }
     function recoverySummary() {
+        // Whole minutes: a seconds countdown rewrote this line on every
+        // five-second status check.
         var seconds = (snapshot.startup || {}).retry_after_seconds
-        return typeof seconds === "number" && seconds >= 0 && seconds <= 300
-            ? "Protected connection retry scheduled in up to " + Math.ceil(seconds) + " seconds. Browsing is not ready."
-            : "Protected connection recovery is active. Browsing is not ready."
+        if (typeof seconds !== "number" || seconds < 0 || seconds > 300)
+            return "Protected connection recovery is active. Browsing is not ready."
+        var minutes = Math.max(1, Math.ceil(seconds / 60))
+        return "The protected connection will retry within " + minutes + (minutes === 1 ? " minute" : " minutes")
+            + ". Browsing is not ready."
     }
     function emptySummary() {
         if (fullCatalog && preparation.phase === "unavailable")

@@ -33,8 +33,10 @@ Item {
     // Initial browse, misses and peer search keep the longer coalescing delay.
     readonly property int typingDelayMs: response.phase === "ready" && localSearchComplete
         && results.length > 0 ? 150 : 400
+    // On screen, even while another app has keyboard focus.
     readonly property bool viewActive: visible && canManage
-        && Qt.application.state === Qt.ApplicationActive
+        && Qt.application.state !== Qt.ApplicationHidden && Qt.application.state !== Qt.ApplicationSuspended
+        && Window.visibility !== Window.Minimized && Window.visibility !== Window.Hidden
     readonly property var preparation: response.preparation || ({})
     readonly property bool preparingCatalog: preparation.scope === "current_local_catalog"
         && ["checking", "discovering", "waiting"].indexOf(preparation.phase) >= 0
@@ -128,7 +130,11 @@ Item {
     onResponseChanged: observePollingQuery()
     onSearchFailureChanged: if (searchFailure !== "") stopSearchPollWindows()
     onViewActiveChanged: {
-        if (viewActive) Qt.callLater(initializeBrowse)
+        if (viewActive) {
+            // Check status at once when the window comes back on screen.
+            if (!client.marketplaceSettingsLoading) client.pollMarketplaceSettings()
+            Qt.callLater(initializeBrowse)
+        }
         else stopSearchPollWindows()
     }
     onVisibleChanged: {
@@ -149,10 +155,10 @@ Item {
         client.pollMarketplaceSettings()
         Qt.callLater(initializeBrowse)
     }
+    // Not triggeredOnStart: this timer restarts after every reply.
     Timer {
         interval: 5000; repeat: true
-        running: root.visible && root.canManage && !root.client.marketplaceSettingsLoading
-            && Qt.application.state === Qt.ApplicationActive
+        running: root.viewActive && !root.client.marketplaceSettingsLoading
         onTriggered: root.client.pollMarketplaceSettings()
     }
     Timer {

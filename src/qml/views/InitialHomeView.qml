@@ -22,8 +22,10 @@ Item {
     readonly property string scope: String(client.baseUrl || "") + "|" + String(client.homeId || "")
         + "|" + String(client.activeProfileId || "") + "|" + String(client.sessionId || "")
         + "|" + String(client.capabilityRevision || 0)
+    // On screen, even while another app has keyboard focus.
     readonly property bool active: visible && !completed && client.authToken !== ""
-        && Qt.application.state === Qt.ApplicationActive
+        && Qt.application.state !== Qt.ApplicationHidden && Qt.application.state !== Qt.ApplicationSuspended
+        && Window.visibility !== Window.Minimized && Window.visibility !== Window.Hidden
     readonly property bool canManage: settingsEditor.canManage
     readonly property var response: client.marketplaceSettings || ({})
     readonly property var preferences: (response.settings || {}).preferences || ({})

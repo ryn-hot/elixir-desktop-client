@@ -349,6 +349,34 @@ TestCase {
         client.marketplaceSettingsLoading=false
         tryCompare(view,"canBrowse",true)
     }
+    function test_status_names_what_the_connection_waits_for_without_a_ticking_countdown() {
+        var view=createView()
+        reply(snapshot("auto",false,false)); tryCompare(view,"offered",true)
+        var readiness=findChild(view,"marketplaceSetupReadiness")
+        var before=snapshot("off",false,false)
+        before.runtime_status="failed"; before.runtime={phase:"failed",participation:null}
+        before.startup={configured:true,retry_owner_present:true,retry_after_seconds:181}
+        before.provider_setup={schema_version:1,revision:0,enabled:false,consent_current:false,consent_version:"elixir-marketplace-warp-v1"}
+        reply(before)
+        verify(readiness.text.indexOf("Turn on the free marketplace VPN")>=0, readiness.text)
+        var connecting=JSON.parse(JSON.stringify(before))
+        connecting.runtime_status="starting"; connecting.runtime={phase:"starting",participation:null}
+        connecting.startup={configured:true,retry_owner_present:true,retry_after_seconds:null}
+        connecting.provider_setup.enabled=true; connecting.provider_setup.consent_current=true; connecting.provider_setup.revision=1
+        reply(connecting)
+        verify(readiness.text.indexOf("Connecting to the marketplace")>=0, readiness.text)
+        var recovering=JSON.parse(JSON.stringify(connecting))
+        recovering.runtime_status="failed"; recovering.runtime={phase:"failed",participation:null}
+        recovering.startup.retry_after_seconds=125
+        reply(recovering)
+        var first=readiness.text
+        verify(first.indexOf("within 3 minutes")>=0, first)
+        recovering.startup.retry_after_seconds=121; reply(JSON.parse(JSON.stringify(recovering)))
+        compare(readiness.text,first,"a five-second check must not rewrite the line")
+        recovering.startup.retry_after_seconds=40; reply(JSON.parse(JSON.stringify(recovering)))
+        verify(readiness.text.indexOf("within 1 minute.")>=0, readiness.text)
+        compare(client.searchStarts,0); compare(client.retryCalls,0)
+    }
     function test_terminal_connection_is_actionable_not_an_indefinite_wait_data() {
         return [{tag:"failed",phase:"failed"},{tag:"stopped",phase:"stopped"}]
     }
