@@ -1,6 +1,7 @@
 import QtQuick 6.5
 import QtQuick.Controls 6.5
 import QtQuick.Layouts 6.5
+import "../components"
 import Elixir 1.0
 
 Pane {
@@ -46,6 +47,35 @@ Pane {
     readonly property bool waitingForTargetReadiness: visible && canManage && hasChoice && matchingTargets
         && !busy && notice === "" && !reviewAvailable && targets.installation_ready === false
         && targetRefreshes < maximumTargetRefreshes
+    // "Try again": the listing to request again once the failed attempt is
+    // cleared. Starting still needs a fresh target check and the Install gates.
+    property var retryListing: null
+    property bool retryChecking: false
+    onRetryListingChanged: if (!retryListing) retryChecking = false
+    readonly property bool authorizationLost: !!operation.preparation && operation.preparation.authorization_lost === true
+    // The package never arrived or failed its source check, and nothing was
+    // configured or activated: cancelling it discards nothing.
+    readonly property bool downloadFailed: operation.phase === "recovery_required" && !authorizationLost
+        && !!operation.preparation && operation.preparation.phase === "failed"
+        && !operation.configured_instance && !operation.activation_request_id && actions.indexOf("cancel") >= 0
+    readonly property bool stoppedEarly: operation.phase === "stopped"
+        && !operation.configured_instance && !operation.activation_request_id
+    readonly property bool canTryAgain: canManage && !busy && hasOperation && !hasChoice && retryListing === null
+        && (downloadFailed || stoppedEarly) && !!originalListing().extension_id
+    readonly property bool approved: !!operation.latest_action && operation.latest_action.kind === "approve"
+        && operation.latest_action.status === "acknowledged"
+    // 1 Download and check, 2 Approve access, 3 Set up, 4 Activate, 5 done.
+    readonly property int step: {
+        if (hasChoice || !hasOperation) return 0
+        var phase = operation.phase
+        if (phase === "activated") return 5
+        if (phase === "cancelled" || phase === "cancelling") return 0
+        if (phase === "awaiting_commit" || phase === "activating") return 4
+        if (phase === "awaiting_setup" || phase === "installing") return 3
+        if (phase === "awaiting_approval") return 2
+        if (approved && (phase === "preparing" || phase === "staging")) return 3
+        return 1
+    }
     visible: canManage && (hasChoice || hasOperation || busy || notice !== "")
     padding: 12
     implicitHeight: content.implicitHeight + topPadding + bottomPadding
@@ -63,7 +93,7 @@ Pane {
         return {valid:true, keys:keys}
     }
     function targetChoices() {
-        var rows = [{name:"Create a new instance", instance_id:""}]
+        var rows = [{name:"A new instance", instance_id:""}]
         if (!matchingTargets) return rows
         var instances = targets.instances || []
         for (var i = 0; i < instances.length; ++i) {
@@ -73,8 +103,44 @@ Pane {
         }
         return rows
     }
+    // The search listing a failed attempt was for, as the Install button
+    // would request it. Developer references need their own consent again.
+    function originalListing() {
+        var request = operation.initial_request || ({})
+        if (request.direct_reference || !request.extension_id || !operation.release_id) return ({})
+        if (selectedListing.extension_id === request.extension_id && selectedListing.release_id === operation.release_id
+            && !selectedListing.direct_reference)
+            return selectedListing
+        var target = request.target || ({})
+        var id = String(request.extension_id)
+        return {extension_id:request.extension_id, release_id:operation.release_id,
+            name:target.name || id.slice(id.lastIndexOf("/") + 1)}
+    }
+    function tryAgain() {
+        if (!canTryAgain) return
+        retryListing = originalListing()
+        // Nothing was configured or activated; there is nothing to confirm.
+        if (downloadFailed) client.cancelMarketplaceInstallation()
+        else Qt.callLater(continueRetry)
+    }
+    function continueRetry() {
+        if (!retryListing || retryChecking || busy || (hasOperation && !terminal)) return
+        var card = retryListing
+        inspect(card)
+        retryListing = card
+        retryChecking = true
+    }
+    // Starts only from a FRESH target check for the same listing, through the
+    // same gates as pressing Install.
+    function autoStartRetry() {
+        if (!retryListing || !retryChecking || busy || !reviewAvailable
+            || selectedListing.extension_id !== retryListing.extension_id) return
+        retryListing = null; retryChecking = false
+        start()
+    }
     function inspect(card) {
         if (!canManage || busy || (hasOperation && !terminal)) return
+        retryListing = null
         targetRefreshes = 0; targetPageCursor = ({}); selectedTargetInstance = ""
         selectedListing = {extension_id:card.extension_id, release_id:card.release_id, name:card.name}
         targetChoice.currentIndex = 0
@@ -153,7 +219,8 @@ Pane {
         var id = request.extension_id || "Extension request"
         var name = id.slice(id.lastIndexOf("/") + 1)
         var target = request.target || ({})
-        return name + (target.kind === "new" ? " · " + target.name : target.instance_id ? " · Instance " + target.instance_id.slice(0,8) : "")
+        return "Installing " + (target.kind === "new" && target.name ? target.name
+            : name + (target.instance_id ? " · instance " + target.instance_id.slice(0,8) : ""))
     }
     // Containers a stack declares: official images pinned to an exact
     // fingerprint, run by Elixir under its own sandbox (listed for approval).
@@ -184,25 +251,48 @@ Pane {
             + " MiB saved state, " + temporary/1048576 + " MiB temporary storage."
     }
     function phaseText() {
-        if (operation.preparation && operation.preparation.authorization_lost === true)
+        if (hasChoice) {
+            if (retryListing) return "Trying again: checking the listing is still current…"
+            return "Choose where to install it, then press Install. Nothing runs until you approve what it can do."
+        }
+        if (authorizationLost)
             return "Owner authorization could not be confirmed. Sign in and check the original request before starting again."
+        if (approved && (operation.phase === "preparing" || operation.phase === "staging"))
+            return "Approved. Getting it ready for setup…"
         switch (operation.phase) {
         case "awaiting_approval": return approvalAcknowledged
-            ? "Approval received. Waiting for source preparation to finish…"
-            : "Review the access this version requests. Popularity is not a safety review."
-        case "awaiting_setup": return "Add the requested credentials, or leave blanks to keep existing values."
-        case "awaiting_commit": return "Setup checks passed. Activate this version when you are ready."
-        case "activated": return "This version was activated. Runtime availability is reported separately by your server."
-        case "cancelled": return "This request was cancelled. An already active version was kept."
-        case "stopped": return "This request stopped. Check status before starting another request."
+            ? "Approved. Getting it ready for setup…"
+            : "Check what this extension can do, then approve to continue. Popularity is not a safety review."
+        case "awaiting_setup": return secretKeys.length
+            ? "Fill in any settings you want, then continue. Blank fields keep their current values."
+            : "Nothing needs setting up. Continue to check the installation."
+        case "installing": return "Checking the installation…"
+        case "awaiting_commit": return "Ready. Activate to turn it on."
+        case "activating": return "Activating…"
+        case "activated": return "Installed and active. Whether it is running is shown with your other extensions."
+        case "cancelled": return "This install was cancelled. Anything already active was kept."
+        case "stopped": return "This install stopped before it finished. Nothing new was activated."
+        case "cancelling": return "Cancelling…"
         case "recovery_required":
-            if (operation.preparation && operation.preparation.phase === "failed"
-                && !operation.configured_instance && !operation.activation_request_id
-                && actions.indexOf("cancel") >= 0)
-                return "Download or source verification failed. Cancel this attempt before trying again. No new version was activated."
-            return "This request needs recovery. Check status, retry the original request, or cancel when available."
-        default: return hasOperation ? "Your server is checking this request. It may wait for free resources; playback starts and seeks take priority." : "Choose an instance for this exact version."
+            if (downloadFailed)
+                return "The download failed: no server sharing this extension could be reached, or the package did not match its public source. Nothing was installed."
+            return "This install needs recovery. Check status, retry this step, or cancel when available."
+        default: return hasOperation
+            ? "Downloading the package from a server that shares it, then checking it against its public source. This can take a few minutes. It may wait for free resources; playback starts and seeks take priority."
+            : "Choose a listing to install."
         }
+    }
+    function permissionText(name) {
+        var known = {
+            "network.egress": "Reach the internet",
+            "runtime.manage_containers": "Run its own app containers in Elixir's sandbox",
+            "drivers.configure.downloader.torrent": "Set up Elixir's torrent downloader",
+            "drivers.configure.downloader.nzb": "Set up Elixir's Usenet downloader",
+            "drivers.configure.indexer.registry": "Manage indexers",
+            "drivers.configure.media.manager.movies": "Manage your movie library",
+            "drivers.configure.media.manager.tv": "Manage your TV library"
+        }
+        return (known[name] || "Use " + name) + " (" + name + ")"
     }
     Component.onCompleted: {
         if (canManage && client.authToken !== "" && typeof client.fetchCurrentMarketplaceInstallation === "function")
@@ -214,10 +304,12 @@ Pane {
     onVisibleChanged: if (!visible) clearSecrets()
     onChoicesChanged: Qt.callLater(syncTargetChoice)
     onSelectedTargetInstanceChanged: Qt.callLater(syncTargetChoice)
+    onTargetsChanged: if (retryListing) Qt.callLater(autoStartRetry)
+    onNoticeChanged: if (notice !== "") retryListing = null
     Connections {
         target: root.client
         ignoreUnknownSignals: true
-        function onSessionStateChanged() { root.clearSecrets(); root.targetRefreshes = root.maximumTargetRefreshes; root.selectedTargetInstance = null; root.selectedListing = ({}) }
+        function onSessionStateChanged() { root.clearSecrets(); root.targetRefreshes = root.maximumTargetRefreshes; root.selectedTargetInstance = null; root.selectedListing = ({}); root.retryListing = null }
         function onMarketplaceInstallationChanged() {
             if (root.selectedListing.direct_reference && (root.client.marketplaceDirectReference || ({})).reference_id !== root.selectedListing.direct_reference) {
                 root.selectedListing = ({})
@@ -231,6 +323,9 @@ Pane {
                 cancelConfirmation.close()
             }
             root.lastOperation = operation; root.lastReview = review
+            // The failed attempt is now cleared: check the listing again.
+            if (root.retryListing && !root.retryChecking && root.hasOperation && root.terminal)
+                Qt.callLater(root.continueRetry)
         }
     }
     Timer {
@@ -254,17 +349,45 @@ Pane {
         spacing: 10
         RowLayout {
             Layout.fillWidth: true
-            Label { text: root.hasOperation ? root.operationLabel() : "Review installation"; textFormat: Text.PlainText; wrapMode: Text.Wrap
+            Label { objectName: "marketplaceInstallationTitle"
+                text: root.hasChoice ? "Install " + (root.selectedListing.name || "extension")
+                    : root.hasOperation ? root.operationLabel() : "Install"
+                textFormat: Text.PlainText; wrapMode: Text.Wrap
                 color: Theme.textPrimary; font.pixelSize: 18; Layout.fillWidth: true }
-            BusyIndicator { running: root.busy; visible: running; implicitWidth: 24; implicitHeight: 24 }
+            BusyIndicator { implicitWidth: 24; implicitHeight: 24; visible: running
+                running: root.busy || !!root.retryListing
+                    || (root.step === 1 && ["recovery_required", "stopped"].indexOf(root.operation.phase) < 0) }
         }
-        Label { Layout.fillWidth: true; text: root.phaseText(); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.textSecondary }
+        // Where this install is: done steps are ticked, the current one is
+        // highlighted. Display only; every step keeps its own explicit action.
+        Flow {
+            objectName: "marketplaceInstallationSteps"
+            Layout.fillWidth: true; spacing: 14
+            visible: !root.authorizationLost
+            Repeater {
+                model: ["Download and check", "Approve access", "Set up", "Activate"]
+                Label {
+                    required property int index
+                    required property string modelData
+                    readonly property bool done: root.step > index + 1
+                    readonly property bool current: root.step === index + 1
+                    text: (done ? "✓ " : (index + 1) + " ") + modelData
+                    textFormat: Text.PlainText
+                    font.bold: current
+                    color: done ? Theme.success
+                        : current ? (root.downloadFailed || root.operation.phase === "stopped" ? Theme.danger : Theme.accent)
+                        : Theme.textMuted
+                }
+            }
+        }
+        Label { objectName: "marketplaceInstallationStatus"; Layout.fillWidth: true; text: root.phaseText()
+            textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.textSecondary }
         Label { objectName:"marketplaceInstallationNotice"; Layout.fillWidth:true; visible:text!==""; text:root.notice
             textFormat:Text.PlainText; wrapMode:Text.Wrap; color:Theme.textSecondary }
         ColumnLayout {
             visible: root.hasChoice
             Layout.fillWidth: true
-            Label { text: root.selectedListing.name || ""; textFormat: Text.PlainText; wrapMode: Text.Wrap; Layout.fillWidth:true; color:Theme.textPrimary }
+            Label { text: "Install as"; textFormat: Text.PlainText; color: Theme.textSecondary }
             ComboBox { id:targetChoice; objectName:"marketplaceTargetChoice"; Layout.fillWidth:true; model:root.choices; textRole:"name"; enabled:!root.busy
                 onModelChanged: Qt.callLater(root.syncTargetChoice)
                 onActivated: function(index) {
@@ -274,7 +397,7 @@ Pane {
             }
             TextField { id:instanceName; objectName:"marketplaceInstanceName"; Layout.fillWidth:true; maximumLength:128
                 Accessible.name:"Instance name"
-                visible:targetChoice.currentIndex===0; placeholderText:"Instance name"; enabled:!root.busy }
+                visible:targetChoice.currentIndex===0; placeholderText:"Name for this instance"; enabled:!root.busy }
             CheckBox { id:unqualifiedConsent; objectName:"marketplaceUnqualifiedConsent"; visible:!!root.selectedListing.direct_reference; Layout.fillWidth:true
                 Layout.minimumWidth:0; text:"I accept this unqualified developer version."
                 enabled:root.canManage && !root.busy
@@ -286,14 +409,17 @@ Pane {
             Label { visible:!!root.selectedListing.direct_reference; Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap; color:Theme.textSecondary
                 text:"Paid adoption is unqualified. Signatures do not prove safe code; source and permission checks are still required." }
             Label { objectName:"marketplaceInstallationAdmission"; Layout.fillWidth:true; visible:!root.reviewAvailable
-                text:root.waitingForTargetReadiness ? "Waiting for protected source review. Choices refresh automatically; no installation has started."
-                    : root.matchingTargets ? "Source review is not ready. Check your server, then refresh choices." : "Refresh the listing and its instance choices before reviewing."
+                text:root.waitingForTargetReadiness ? "Getting ready: your server is confirming this listing. This refreshes on its own; nothing is installed yet."
+                    : root.matchingTargets ? "Your server isn't ready to install this yet. Check your server, then check again." : "Checking this listing with your server…"
                 textFormat:Text.PlainText; wrapMode:Text.Wrap; color:Theme.textSecondary }
             Flow {
                 Layout.fillWidth:true; spacing:8
-                Button { objectName:"marketplaceStartInstallation"; text:root.selectedListing.direct_reference ? "Review developer version" : "Review this version"; enabled:root.canManage && root.reviewAvailable && !root.busy && root.chosenTargetIndex >= 0 && targetChoice.currentIndex === root.chosenTargetIndex && root.directAccepted(); onClicked:root.start() }
-                Button { text:"Refresh choices"; enabled:!root.busy; onClicked:root.refreshChoices() }
-                Button { objectName:"marketplaceNextTargets"; text:"More instances"; visible:root.matchingTargets && !!root.targets.next_cursor
+                ActionButton { objectName:"marketplaceStartInstallation"; variant:"primary"
+                    text:root.selectedListing.direct_reference ? "Install developer version" : "Install"
+                    enabled:root.canManage && root.reviewAvailable && !root.busy && !root.retryListing && root.chosenTargetIndex >= 0 && targetChoice.currentIndex === root.chosenTargetIndex && root.directAccepted(); onClicked:root.start() }
+                ActionButton { objectName:"marketplaceRefreshTargets"; text:"Check again"; visible:!root.reviewAvailable && !root.waitingForTargetReadiness
+                    enabled:!root.busy; onClicked:root.refreshChoices() }
+                ActionButton { objectName:"marketplaceNextTargets"; text:"More instances"; visible:root.matchingTargets && !!root.targets.next_cursor
                     enabled:!root.busy; onClicked:root.refreshChoices(root.targets.next_cursor) }
             }
         }
@@ -301,9 +427,13 @@ Pane {
             visible:root.actions.indexOf("approve")>=0
             Layout.fillWidth:true
             Label { Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap; color:Theme.textPrimary
-                text:"Requested access: " + ((root.scope.permissions || []).length ? root.scope.permissions.join(", ") : "No extra permission names") }
+                text:"It can:" }
+            Label { objectName:"marketplaceRequestedPermissions"; Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap; color:Theme.textPrimary
+                text:(root.scope.permissions || []).length
+                    ? root.scope.permissions.map(function(name) { return "• " + root.permissionText(name) }).join("\n")
+                    : "• Nothing beyond running in its sandbox" }
             Label { Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap; color:Theme.textSecondary
-                text:root.secretKeys.length ? "Secret keys: " + root.secretKeys.join(", ") : "No secret keys requested." }
+                text:root.secretKeys.length ? "Settings it asks for: " + root.secretKeys.join(", ") : "It asks for no settings." }
             Label { objectName:"marketplaceRequestedResources"; Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap
                 color:Theme.textSecondary; text:root.resourceText(); visible:text!=="" }
             Label { objectName:"marketplaceStackContainers"; Layout.fillWidth:true; textFormat:Text.PlainText; wrapMode:Text.Wrap
@@ -313,7 +443,8 @@ Pane {
                 contentItem: Label { text:automaticUpdates.text; textFormat:Text.PlainText; wrapMode:Text.Wrap
                     leftPadding:automaticUpdates.indicator ? automaticUpdates.indicator.width+automaticUpdates.spacing : 0
                     verticalAlignment:Text.AlignVCenter; color:Theme.textPrimary } }
-            Button { objectName:"marketplaceApproveInstallation"; text:"Approve this access"; enabled:root.canManage && !root.busy && !root.approvalAcknowledged && root.keyReview.valid && (root.secretKeys.length===0 || root.canUseSecrets)
+            ActionButton { objectName:"marketplaceApproveInstallation"; variant:"primary"; text:"Approve and continue"
+                enabled:root.canManage && !root.busy && !root.approvalAcknowledged && root.keyReview.valid && (root.secretKeys.length===0 || root.canUseSecrets)
                 onClicked:root.client.approveMarketplaceInstallation(automaticUpdates.checked) }
         }
         ColumnLayout {
@@ -330,31 +461,37 @@ Pane {
                     Label { text:modelData; textFormat:Text.PlainText; color:Theme.textPrimary; Layout.fillWidth:true; wrapMode:Text.Wrap }
                     TextField { id:password; objectName:"marketplaceCredential_"+modelData; Layout.fillWidth:true
                         Accessible.name:modelData+" credential"
-                        echoMode:TextInput.Password; maximumLength:65536; enabled:root.canUseSecrets && !root.busy; placeholderText:"Keep existing or enter a value" }
+                        echoMode:TextInput.Password; maximumLength:65536; enabled:root.canUseSecrets && !root.busy; placeholderText:"Leave blank to keep the current value" }
                 }
             }
-            Button { objectName:"marketplaceSubmitSetup"; text:"Check setup"; enabled:root.canManage && !root.busy && root.keyReview.valid && (root.secretKeys.length===0 || root.canUseSecrets)
+            ActionButton { objectName:"marketplaceSubmitSetup"; variant:"primary"; text:root.secretKeys.length ? "Save and continue" : "Continue"
+                enabled:root.canManage && !root.busy && root.keyReview.valid && (root.secretKeys.length===0 || root.canUseSecrets)
                 onClicked:root.submitSetup() }
         }
         Flow {
             Layout.fillWidth:true; spacing:8
-            Button { objectName:"marketplaceActivateInstallation"; text:"Activate version"; visible:root.actions.indexOf("activate")>=0; enabled:root.canManage && !root.busy; onClicked:root.client.activateMarketplaceInstallation() }
-            Button { objectName:"marketplaceRetryStage"; text:"Retry original staging"; visible:root.actions.indexOf("retry_stage")>=0; enabled:root.canManage && !root.busy; onClicked:root.client.retryMarketplaceInstallationStage() }
-            Button { objectName:"marketplaceCancelInstallation"; text:"Cancel request"; visible:root.actions.indexOf("cancel")>=0; enabled:root.canManage && !root.busy; onClicked:root.confirmCancellation() }
-            Button { objectName:"marketplaceCheckInstallation"; text:"Check status"; enabled:root.canManage && !root.busy; onClicked:root.checkStatus() }
-            Button { objectName:"marketplaceRetryOriginalStart"; text:"Retry original start"; visible:!root.hasOperation && root.client.marketplaceInstallationHasOriginalStart===true; enabled:root.canManage && !root.busy; onClicked:root.client.retryMarketplaceInstallationStart() }
-            Button { objectName:"marketplaceRetrySavedDecision"; text:"Retry saved decision"; visible:root.notice!=="" && root.client.marketplaceInstallationHasOriginalAction===true; enabled:root.canManage && !root.busy; onClicked:root.client.retryMarketplaceInstallationAction() }
+            ActionButton { objectName:"marketplaceActivateInstallation"; variant:"primary"; text:"Activate"; visible:root.actions.indexOf("activate")>=0; enabled:root.canManage && !root.busy; onClicked:root.client.activateMarketplaceInstallation() }
+            ActionButton { objectName:"marketplaceTryAgain"; variant:"primary"; text:"Try again"; visible:root.canTryAgain || (!!root.retryListing && !root.hasChoice); enabled:root.canTryAgain; onClicked:root.tryAgain() }
+            ActionButton { objectName:"marketplaceRetryStage"; text:"Retry this step"; visible:root.actions.indexOf("retry_stage")>=0; enabled:root.canManage && !root.busy; onClicked:root.client.retryMarketplaceInstallationStage() }
+            ActionButton { objectName:"marketplaceCancelInstallation"; text:"Cancel install"; visible:root.actions.indexOf("cancel")>=0 && !root.retryListing; enabled:root.canManage && !root.busy; onClicked:root.confirmCancellation() }
+            // Normal steps refresh on their own; this is for a stuck or unclear state.
+            ActionButton { objectName:"marketplaceCheckInstallation"; text:"Check status"
+                visible:root.hasOperation && !root.hasChoice && (root.authorizationLost || root.notice !== ""
+                    || (root.operation.phase === "recovery_required" && !root.downloadFailed))
+                enabled:root.canManage && !root.busy; onClicked:root.checkStatus() }
+            ActionButton { objectName:"marketplaceRetryOriginalStart"; text:"Send the install request again"; visible:!root.hasOperation && root.client.marketplaceInstallationHasOriginalStart===true; enabled:root.canManage && !root.busy; onClicked:root.client.retryMarketplaceInstallationStart() }
+            ActionButton { objectName:"marketplaceRetrySavedDecision"; text:"Retry the last step"; visible:root.notice!=="" && root.client.marketplaceInstallationHasOriginalAction===true; enabled:root.canManage && !root.busy; onClicked:root.client.retryMarketplaceInstallationAction() }
         }
     }
     Dialog {
-        id:cancelConfirmation; objectName:"marketplaceCancelConfirmation"; modal:true; title:"Cancel this request?"
+        id:cancelConfirmation; objectName:"marketplaceCancelConfirmation"; modal:true; title:"Cancel this install?"
         parent:Overlay.overlay
         anchors.centerIn:parent
         // Use the normal width while the overlay has no window yet. A zero-
         // width wrapped body can feed back into the style's implicit sizing.
         width:parent && parent.width>32 ? Math.min(380,parent.width-32) : 380
         standardButtons:Dialog.Ok|Dialog.Cancel
-        contentItem: Label { text:"Discard this staged request? An already active version is kept."; textFormat:Text.PlainText; wrapMode:Text.Wrap }
+        contentItem: Label { text:"Stop this install? Anything already active is kept."; textFormat:Text.PlainText; wrapMode:Text.Wrap }
         onAccepted: {
             if (root.canManage && !root.busy && root.operation.operation_id===root.cancellationOperation && root.actions.indexOf("cancel")>=0)
                 root.client.cancelMarketplaceInstallation()

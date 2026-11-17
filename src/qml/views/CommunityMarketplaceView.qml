@@ -1,6 +1,7 @@
 import QtQuick 6.5
 import QtQuick.Controls 6.5
 import QtQuick.Layouts 6.5
+import "../components"
 import Elixir 1.0
 
 Item {
@@ -335,7 +336,7 @@ Item {
                         // Inspecting a still-current card is read-only. A status
                         // poll must not disable it; ApiClient rechecks freshness
                         // and query ownership, and installation has its own gates.
-                        Button { objectName:"communityReviewInstallation"; text:"Review installation"; enabled:root.canManage && !root.client.marketplaceInstallationLoading && root.searchFailure === ""
+                        ActionButton { objectName:"communityReviewInstallation"; variant:"primary"; text:"Install"; enabled:root.canManage && !root.client.marketplaceInstallationLoading && root.searchFailure === ""
                             onClicked: { installation.inspect(modelData); if (scroll.contentItem && scroll.contentItem.contentY !== undefined) scroll.contentItem.contentY=0 } }
                     }
                 }

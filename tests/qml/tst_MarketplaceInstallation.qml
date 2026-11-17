@@ -109,12 +109,82 @@ TestCase {
     function test_failed_preparation_explains_explicit_cancel_without_retrying_or_activating() {
         var pane = createPane()
         var state = operation("recovery_required",["cancel"],[])
-        state.preparation = {phase:"failed"}
+        state.preparation = {phase:"failed"}; state.release_id = listing().release_id
         client.marketplaceInstallation = state
-        compare(pane.phaseText(),"Download or source verification failed. Cancel this attempt before trying again. No new version was activated.")
+        verify(pane.phaseText().indexOf("The download failed") === 0)
+        verify(pane.phaseText().indexOf("Nothing was installed") >= 0)
         compare(client.starts,0); compare(client.cancellations,0); compare(client.stageRetries,0); compare(client.activations,0)
         verify(!pane.terminal); verify(!pane.hasChoice)
         verify(findChild(pane,"marketplaceCancelInstallation").enabled)
+        verify(findChild(pane,"marketplaceTryAgain").visible)
+        verify(!findChild(pane,"marketplaceCheckInstallation").visible, "a failed download needs no status check")
+    }
+    function test_try_again_clears_the_failed_download_and_restarts_only_from_a_fresh_check() {
+        var pane = createPane()
+        var state = operation("recovery_required",["cancel"],[])
+        state.preparation = {phase:"failed"}; state.release_id = listing().release_id
+        client.marketplaceInstallation = state
+        var again = findChild(pane,"marketplaceTryAgain")
+        verify(again.enabled)
+        waitForRendering(pane)
+        mouseClick(again)
+        compare(client.cancellations,1, "cancels the failed attempt directly")
+        verify(!findChild(pane,"marketplaceCancelConfirmation").visible, "nothing to confirm: nothing was installed")
+        compare(client.starts,0); compare(client.targetReads,0)
+        verify(!again.enabled, "one retry at a time")
+        var cancelled = operation("cancelled",[],[]); cancelled.release_id = listing().release_id
+        client.marketplaceInstallation = cancelled
+        tryCompare(client,"targetReads",1)
+        compare(client.lastRequest.extension,listing().extension_id)
+        compare(client.starts,0, "never starts from targets read before the fresh check")
+        client.marketplaceInstallTargets = targets(true)
+        tryCompare(client,"starts",1)
+        compare(client.lastRequest.extension,listing().extension_id)
+        compare(client.lastRequest.release,listing().release_id)
+        compare(client.lastRequest.instance,"", "a new instance, as the failed attempt asked")
+        compare(client.lastRequest.name,"My instance")
+        compare(pane.retryListing,null)
+        client.marketplaceInstallTargets = targets(true)
+        wait(20); compare(client.starts,1, "a later target refresh never starts another install")
+    }
+    function test_try_again_never_reuses_a_developer_reference_consent() {
+        var pane = createPane()
+        var state = operation("recovery_required",["cancel"],[])
+        state.preparation = {phase:"failed"}; state.release_id = listing().release_id
+        state.initial_request.direct_reference = "sha256:"+"e".repeat(64)
+        client.marketplaceInstallation = state
+        verify(!findChild(pane,"marketplaceTryAgain").enabled)
+        pane.tryAgain(); compare(client.cancellations,0)
+    }
+    function test_steps_follow_the_server_phase() {
+        var pane = createPane()
+        var expect = [["preparing",1],["awaiting_approval",2],["awaiting_setup",3],["installing",3],
+            ["awaiting_commit",4],["activating",4],["activated",5],["cancelled",0]]
+        for (var i = 0; i < expect.length; ++i) {
+            client.marketplaceInstallation = operation(expect[i][0],[],[])
+            compare(pane.step,expect[i][1],expect[i][0])
+        }
+        var staging = operation("staging",[],[])
+        staging.latest_action = {kind:"approve",status:"acknowledged"}
+        client.marketplaceInstallation = staging
+        compare(pane.step,3,"approved and preparing setup")
+        compare(pane.phaseText(),"Approved. Getting it ready for setup…")
+        verify(findChild(pane,"marketplaceInstallationSteps").visible)
+    }
+    function test_choosing_shows_one_install_button_and_hides_old_attempts() {
+        client.marketplaceInstallation = operation("cancelled",[],[])
+        var pane = createPane()
+        client.marketplaceInstallTargets = targets(true)
+        pane.inspect(listing())
+        verify(pane.hasChoice)
+        verify(pane.phaseText().indexOf("cancelled") < 0, "an old attempt never headlines a new choice")
+        compare(findChild(pane,"marketplaceInstallationTitle").text,"Install <b>Example</b>")
+        compare(findChild(pane,"marketplaceInstallationTitle").textFormat,Text.PlainText)
+        var install = findChild(pane,"marketplaceStartInstallation")
+        compare(install.text,"Install"); verify(install.visible)
+        verify(!findChild(pane,"marketplaceRefreshTargets").visible, "no refresh button when ready")
+        verify(!findChild(pane,"marketplaceCheckInstallation").visible)
+        verify(!findChild(pane,"marketplaceTryAgain").visible)
     }
     function test_failed_preparation_does_not_hide_unconfirmed_cleanup_or_activation() {
         var pane = createPane()
