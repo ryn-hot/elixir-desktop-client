@@ -282,9 +282,65 @@ bool resources(const QJsonObject &object) {
   }
   return total <= 256 * mib && total <= memory.toDouble() / 2;
 }
+// The containers a stack runs, as the server recomputed them from verified
+// manifest bytes: shown for approval only, never a grant. The server's stack
+// rules: at most 8 modules, plain member names, an image from an allowed
+// registry pinned by digest, and folder roles rather than host paths.
+bool stackFolder(const QJsonValue &value) {
+  static const QRegularExpression pattern(
+      "^(\\{downloads\\}|\\{media\\}/[a-z0-9_-]{1,64}):((/[a-z0-9_-]{1,64})+)$");
+  const auto match = pattern.match(value.toString());
+  return value.isString() && match.hasMatch() &&
+         match.captured(2).size() <= 128 && match.captured(2) != "/config";
+}
+bool stackReview(const QJsonValue &value) {
+  static const QRegularExpression member("^[a-z0-9]+(-[a-z0-9]+)*$");
+  static const QRegularExpression image(
+      "^(lscr\\.io|ghcr\\.io|docker\\.io)(/[a-z0-9][a-z0-9._-]*)+"
+      "@sha256:[a-f0-9]{64}$");
+  const auto rows = value.toArray();
+  if (!value.isArray() || rows.isEmpty() || rows.size() > 8)
+    return false;
+  QSet<QString> members;
+  for (const auto &row : rows) {
+    const auto item = row.toObject();
+    const auto id = item.value("member").toString();
+    const auto name = item.value("name").toString();
+    const auto reference = item.value("image").toString();
+    const auto folders = item.value("folders").toArray();
+    const auto port = item.value("web_port");
+    if (!row.isObject() ||
+        !keys(item, {"member", "name", "image", "folders", "web_port"}) ||
+        !item.value("member").isString() || id.size() > 32 ||
+        !member.match(id).hasMatch() || members.contains(id) ||
+        !item.value("name").isString() || name.trimmed().isEmpty() ||
+        name.toUtf8().size() > 128 || !item.value("image").isString() ||
+        reference.indexOf("@sha256:") > 255 ||
+        !image.match(reference).hasMatch() ||
+        !item.value("folders").isArray() || folders.size() > 16 ||
+        (!port.isNull() && (!revision(port) || port.toDouble() > 65535)))
+      return false;
+    for (const auto character : name)
+      if (character.category() == QChar::Other_Control)
+        return false;
+    for (const auto &folder : folders)
+      if (!stackFolder(folder))
+        return false;
+    members.insert(id);
+  }
+  return true;
+}
 bool grantReview(const QJsonObject &object, const QJsonObject &original) {
   const auto scope = object.value("scope").toObject();
-  if (!keys(object, {"release_id", "manifest_sha256", "scope"}) ||
+  // Only a source module declares a stack, so its review adds the list.
+  const bool stack = object.contains("stack");
+  if (stack && (scope.value("runtime_profile").toString() != "source-js-v1" ||
+                !stackReview(object.value("stack"))))
+    return false;
+  if (!keys(object, stack ? QStringList{"release_id", "manifest_sha256",
+                                        "scope", "stack"}
+                          : QStringList{"release_id", "manifest_sha256",
+                                        "scope"}) ||
       object.value("release_id") != original.value("release_id") ||
       !digest(object.value("manifest_sha256")) ||
       !keys(scope,

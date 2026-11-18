@@ -945,6 +945,66 @@ private slots:
         QVERIFY(!client.marketplaceInstallation().isEmpty());
     }
 
+    void marketplace_reviews_accept_a_container_stack_and_reject_unsupported_stack_shapes() {
+        // The server adds `stack` to a stack extension's review (Arr Stack).
+        FakeHttpServer server; QVERIFY(server.start());
+        auto valid=marketplaceOperationResponse(); marketplaceReview(valid);
+        marketplacePhase(valid,"awaiting_approval",QJsonArray{"approve","cancel"});
+        const auto container=[](const QString &member,const QString &name,const QString &image,
+                                const QJsonArray &folders,const QJsonValue &port) {
+            return QJsonObject{{"member",member},{"name",name},{"image",image},{"folders",folders},{"web_port",port}};
+        };
+        const QString digest="@sha256:"+QString(64,'f');
+        const QJsonArray stack{
+            container("sonarr","Sonarr","lscr.io/linuxserver/sonarr"+digest,QJsonArray{"{downloads}:/downloads","{media}/tv:/tv"},8989),
+            container("radarr","Radarr","lscr.io/linuxserver/radarr"+digest,QJsonArray{"{downloads}:/downloads","{media}/movies:/movies"},7878),
+            container("prowlarr","Prowlarr","lscr.io/linuxserver/prowlarr"+digest,QJsonArray{},QJsonValue::Null)};
+        const auto withStack=[&](const QJsonValue &value) {
+            auto review=valid.value("review").toObject(); review.insert("stack",value);
+            auto operation=valid; operation.insert("review",review); return operation;
+        };
+        auto response=withStack(stack);
+        server.setHandler([&](const HttpRequest &request)->HttpResponse {
+            if(request.method!="GET") return {503,"{}",0};
+            return {200,QJsonDocument(QJsonObject{{"schema_version",1},{"operation",response}}).toJson(),0};
+        });
+        ApiClient client; client.setBaseUrl(server.baseUrl()); client.setAuthToken("owner-token");
+        client.setSessionState(marketplaceOwnerSession().toVariantMap());
+        client.fetchCurrentMarketplaceInstallation();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceInstallationLoading(),5000);
+        const auto accepted=client.marketplaceInstallation();
+        QCOMPARE(accepted.value("review").toMap().value("stack").toList().size(),3);
+        QCOMPARE(accepted.value("review").toMap().value("stack").toList().first().toMap().value("member").toString(),QString("sonarr"));
+        QList<QJsonObject> invalid;
+        const auto badContainer=[&](const QString &field,const QJsonValue &value) {
+            auto first=stack.first().toObject(); first.insert(field,value);
+            auto changed=stack; changed.replace(0,first); invalid.append(withStack(changed));
+        };
+        invalid.append(withStack(QJsonArray{})); invalid.append(withStack(QJsonObject{}));
+        QJsonArray nine; for(int i=0;i<9;i++) nine.append(container("m"+QString::number(i),"M","lscr.io/a/b"+digest,QJsonArray{},QJsonValue::Null));
+        invalid.append(withStack(nine));
+        invalid.append(withStack(QJsonArray{stack.first(),stack.first()}));
+        badContainer("member","Sonarr"); badContainer("member","a--b"); badContainer("member",QString(33,'a'));
+        badContainer("name",""); badContainer("name","bad\nname"); badContainer("unexpected",true);
+        badContainer("image","lscr.io/linuxserver/sonarr:latest"); badContainer("image","evil.example/sonarr"+digest);
+        badContainer("image","lscr.io/linuxserver/sonarr@sha256:"+QString(64,'F'));
+        badContainer("folders",QJsonArray{"/srv/media:/tv"}); badContainer("folders",QJsonArray{"{downloads}:/config"});
+        badContainer("folders",QJsonArray{"{media}/../x:/tv"}); badContainer("folders","{downloads}:/downloads");
+        badContainer("web_port",65536); badContainer("web_port",-1); badContainer("web_port","8989");
+        auto declarative=withStack(stack); auto review=declarative.value("review").toObject();
+        auto scope=review.value("scope").toObject(); scope.insert("runtime_profile","reproducible-v1");
+        review.insert("scope",scope); declarative.insert("review",review); invalid.append(declarative);
+        for(const auto &candidate:invalid) {
+            response=candidate; client.fetchCurrentMarketplaceInstallation();
+            QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceInstallationLoading(),5000);
+            QVERIFY(client.marketplaceInstallation().isEmpty());
+        }
+        for(const auto &request:server.requests()) QCOMPARE(request.method,QByteArray("GET"));
+        response=valid; client.fetchCurrentMarketplaceInstallation();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceInstallationLoading(),5000);
+        QVERIFY(!client.marketplaceInstallation().isEmpty());
+    }
+
     void marketplace_install_lifecycle_builds_only_observed_inputs_and_does_not_cache_setup_values() {
         // HTTP transport/schema fixture only, NOT native/permission authority.
         FakeHttpServer server; QVERIFY(server.start());
