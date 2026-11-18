@@ -772,6 +772,10 @@ Item {
         if (severity === "disabled") {
             return Theme.textMuted
         }
+        // Optional and not set up yet: neither a problem nor working.
+        if (severity === "available") {
+            return Theme.accentInfo
+        }
         return Theme.accentSuccess
     }
 
@@ -798,6 +802,9 @@ Item {
         if (status.severity === "disabled") {
             return Theme.textMuted
         }
+        if (status.severity === "available") {
+            return Theme.accentInfo
+        }
         return Theme.accentSuccess
     }
 
@@ -823,6 +830,9 @@ Item {
         }
         if (status.severity === "disabled") {
             return Theme.accentMutedSoft
+        }
+        if (status.severity === "available") {
+            return Theme.accentInfoSoft
         }
         return Theme.accentSuccessSoft
     }
