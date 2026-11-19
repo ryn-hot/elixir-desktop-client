@@ -3756,7 +3756,7 @@ void ApiClient::stopPlaybackAdminSession(const QString &sessionId) {
         true);
 }
 
-void ApiClient::applyFirstRunDownloadSetup(const QString &choice, bool acceptedWarpDisclosure) {
+void ApiClient::applyFirstRunDownloadSetup(const QString &choice) {
     const QString trimmedChoice = choice.trimmed();
     if (trimmedChoice.isEmpty()) {
         emit requestFailed("/api/v1/network/protection/first-run", "First-run download setup choice is required.");
@@ -3766,7 +3766,6 @@ void ApiClient::applyFirstRunDownloadSetup(const QString &choice, bool acceptedW
     setNetworkProtectionLoading(true);
     QJsonObject body{
         {"choice", trimmedChoice},
-        {"acceptedWarpDisclosure", acceptedWarpDisclosure},
         {"apply", true}
     };
     sendRequest(
@@ -3799,9 +3798,9 @@ void ApiClient::applyFirstRunDownloadSetup(const QString &choice, bool acceptedW
         });
 }
 
-void ApiClient::createCloudflareWarpProfile(bool acceptedDisclosure) {
+void ApiClient::createCloudflareWarpProfile() {
     setNetworkProtectionLoading(true);
-    QJsonObject body{{"acceptedDisclosure", acceptedDisclosure}};
+    QJsonObject body;
     sendRequest(
         "POST",
         "/api/v1/network/protection/warp/profile",

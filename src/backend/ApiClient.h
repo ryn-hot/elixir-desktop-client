@@ -409,8 +409,8 @@ public:
     Q_INVOKABLE void retryMarketplaceInstallationAction();
     Q_INVOKABLE void fetchPlaybackAdminDiagnostics();
     Q_INVOKABLE void stopPlaybackAdminSession(const QString &sessionId);
-    Q_INVOKABLE void applyFirstRunDownloadSetup(const QString &choice, bool acceptedWarpDisclosure = false);
-    Q_INVOKABLE void createCloudflareWarpProfile(bool acceptedDisclosure);
+    Q_INVOKABLE void applyFirstRunDownloadSetup(const QString &choice);
+    Q_INVOKABLE void createCloudflareWarpProfile();
     Q_INVOKABLE void resetCloudflareWarpProfile(bool recreate = true);
     Q_INVOKABLE void importWireGuardProfile(const QString &name, const QString &config);
     Q_INVOKABLE void importWireGuardProfileWithOptions(

@@ -9,7 +9,6 @@ Item {
     id: root
     objectName: "settingsView"
     property StackView stackView: null
-    property bool warpDisclosureAccepted: false
     property string networkProtectionNotice: ""
     property string playbackHardwareNotice: ""
     property string animeInferenceNotice: ""
@@ -2119,7 +2118,7 @@ Item {
                 }
 
                 Label {
-                    text: "First-run choice"
+                    text: "Change download protection"
                     color: Theme.textSecondary
                     font.pixelSize: 12
                     font.family: Theme.fontBody
@@ -2132,12 +2131,12 @@ Item {
                     rowSpacing: Theme.spacingSmall
 
                     Button {
-                        text: "Protected downloads"
-                        enabled: apiClient.authToken !== "" && root.warpDisclosureAccepted && !apiClient.networkProtectionLoading
+                        text: "Cloudflare WARP (default)"
+                        enabled: apiClient.authToken !== "" && !apiClient.networkProtectionLoading
                         Layout.fillWidth: true
                         onClicked: {
                             root.networkProtectionNotice = ""
-                            apiClient.applyFirstRunDownloadSetup("protected_downloads", true)
+                            apiClient.applyFirstRunDownloadSetup("protected_downloads")
                         }
                         background: Rectangle {
                             radius: Theme.radiusSmall
@@ -2160,7 +2159,7 @@ Item {
                         Layout.fillWidth: true
                         onClicked: {
                             root.networkProtectionNotice = "Elixir will use external download clients and will not manage downloader VPN for this stack."
-                            apiClient.applyFirstRunDownloadSetup("existing_stack", false)
+                            apiClient.applyFirstRunDownloadSetup("existing_stack")
                         }
                         background: Rectangle {
                             radius: Theme.radiusSmall
@@ -2183,7 +2182,7 @@ Item {
                         Layout.fillWidth: true
                         onClicked: {
                             root.networkProtectionNotice = "Paste a WireGuard or OpenVPN profile below, then switch provider."
-                            apiClient.applyFirstRunDownloadSetup("custom_vpn", false)
+                            apiClient.applyFirstRunDownloadSetup("custom_vpn")
                         }
                         background: Rectangle {
                             radius: Theme.radiusSmall
@@ -2206,7 +2205,7 @@ Item {
                         Layout.fillWidth: true
                         onClicked: {
                             root.networkProtectionNotice = "Elixir will leave downloads unconfigured for now and keep playback/direct streaming separate."
-                            apiClient.applyFirstRunDownloadSetup("skip_downloads", false)
+                            apiClient.applyFirstRunDownloadSetup("skip_downloads")
                         }
                         background: Rectangle {
                             radius: Theme.radiusSmall
@@ -2222,22 +2221,6 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                         }
                     }
-                }
-
-                CheckBox {
-                    id: warpDisclosureCheck
-                    text: (apiClient.networkProtectionWarpDisclosure.requiredAcceptance || "I understand that WARP is a Cloudflare-powered best-effort downloader protection mode.")
-                    checked: root.warpDisclosureAccepted
-                    onToggled: root.warpDisclosureAccepted = checked
-                    contentItem: Label {
-                        text: parent.text
-                        color: Theme.textSecondary
-                        font.pixelSize: 11
-                        font.family: Theme.fontBody
-                        wrapMode: Text.WordWrap
-                        leftPadding: warpDisclosureCheck.indicator.width + warpDisclosureCheck.spacing
-                    }
-                    Layout.fillWidth: true
                 }
 
                 Label {
