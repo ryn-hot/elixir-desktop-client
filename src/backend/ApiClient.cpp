@@ -1996,6 +1996,64 @@ void ApiClient::uninstallExtension(const QString &extensionId) {
         });
 }
 
+namespace {
+QString installedExtensionDisplayName(const QVariantList &installed, const QString &extensionId) {
+    for (const QVariant &value : installed) {
+        const QVariantMap extension = value.toMap();
+        if (extension.value("extension_id").toString() != extensionId) {
+            continue;
+        }
+        const QString candidate = extension.value("name").toString().trimmed();
+        return candidate.isEmpty() ? extensionId : candidate;
+    }
+    return extensionId;
+}
+} // namespace
+
+void ApiClient::uninstallMarketplaceExtension(const QString &extensionId) {
+    const QString trimmed = extensionId.trimmed();
+    const QString endpoint = "/api/v1/marketplace/installations/uninstall";
+    if (trimmed.isEmpty()) {
+        emit requestFailed(endpoint, "Extension id is required.");
+        return;
+    }
+    if (m_extensionUninstallingIds.contains(trimmed)) {
+        return;
+    }
+    const QString displayName = installedExtensionDisplayName(m_extensionsInstalled, trimmed);
+    setExtensionUninstalling(trimmed, true);
+    sendRequest(
+        "POST",
+        endpoint,
+        QJsonObject{{"extension_id", trimmed}},
+        [this, trimmed, displayName](const QJsonDocument &) {
+            removeInstalledExtension(trimmed);
+            setExtensionUninstalling(trimmed, false);
+            emit extensionUninstalled(trimmed, displayName);
+            fetchExtensionsCatalog();
+            fetchExtensionInstances();
+            fetchExtensionStatusSummary();
+        },
+        [this, trimmed](const QString &) {
+            setExtensionUninstalling(trimmed, false);
+            fetchExtensionStatusSummary();
+        });
+}
+
+void ApiClient::retryExtensionSetup(const QString &extensionId) {
+    const QString trimmed = extensionId.trimmed();
+    if (trimmed.isEmpty()) {
+        emit requestFailed("/api/v1/extension-setup/retry", "Extension id is required.");
+        return;
+    }
+    sendRequest(
+        "POST",
+        "/api/v1/extension-setup/retry",
+        QJsonObject{{"extension_id", trimmed}},
+        [this](const QJsonDocument &) { fetchExtensionStatusSummary(); },
+        [this](const QString &) { fetchExtensionStatusSummary(); });
+}
+
 void ApiClient::fetchExtensionInstances(const QString &extensionId) {
     QString path = "/api/v1/extensions/instances";
     if (!extensionId.trimmed().isEmpty()) {

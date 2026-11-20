@@ -38,6 +38,12 @@ Item {
     property int postInstallPollAttempts: 0
     property int postInstallPollMaxAttempts: 45
     property var openLiveRequested: null
+    // Set when this page shows one bundle's parts (e.g. the Arr Stack's apps
+    // and connectors) instead of the whole list.
+    property string bundleId: ""
+    property string bundleName: ""
+    property string pendingUninstallId: ""
+    property string pendingUninstallName: ""
 
     function refreshLiveExtensionState() {
         if (apiClient.authToken === "") {
@@ -552,6 +558,78 @@ Item {
             stackView: stackView,
             focusExtensionId: extensionId || ""
         })
+    }
+
+    // A bundle's card opens the bundle's own page; any other card (and a
+    // bundle's card on its own page) opens the extension's controls.
+    function isBundleCard(card) {
+        return root.bundleId === "" && card && card.entry
+                && Number(card.entry.bundle_member_count || 0) > 0
+    }
+
+    function openCard(card) {
+        if (!card || !card.entry) {
+            return
+        }
+        if (isBundleCard(card)) {
+            openBundle(extensionIdFor(card.entry), extensionName(card.entry))
+        } else {
+            openControl(extensionIdFor(card.entry))
+        }
+    }
+
+    function openBundle(extensionId, name) {
+        if (!stackView || extensionId === "") {
+            return
+        }
+        stackView.push(Qt.resolvedUrl("ExtensionsView.qml"), {
+            stackView: stackView,
+            bundleId: extensionId,
+            bundleName: name || extensionId
+        })
+    }
+
+    function retrySetup(card) {
+        var extensionId = extensionIdFor(card.entry)
+        if (extensionId === "") {
+            return
+        }
+        apiClient.retryExtensionSetup(extensionId)
+        actionToast.show("Setting up " + extensionName(card.entry) + " again...")
+        scheduleStatusSummaryRefresh()
+    }
+
+    function canUninstallCard(card) {
+        return !!(card && card.entry && card.entry.can_uninstall === true)
+    }
+
+    function isCardUninstalling(card) {
+        var extensionId = card && card.entry ? extensionIdFor(card.entry) : ""
+        var uninstalling = apiClient.extensionUninstallingIds || []
+        return extensionId !== "" && uninstalling.indexOf(extensionId) >= 0
+    }
+
+    function requestUninstall(card) {
+        pendingUninstallId = extensionIdFor(card.entry)
+        pendingUninstallName = extensionName(card.entry)
+        if (pendingUninstallId !== "") {
+            uninstallConfirmDialog.open()
+        }
+    }
+
+    function confirmUninstall() {
+        var extensionId = pendingUninstallId
+        if (extensionId === "") {
+            return
+        }
+        // Marketplace installs (and their bundles) have their own uninstall.
+        if (extensionId.indexOf("elx:") === 0) {
+            apiClient.uninstallMarketplaceExtension(extensionId)
+        } else {
+            apiClient.uninstallExtension(extensionId)
+        }
+        actionToast.show("Uninstalling " + pendingUninstallName + "...")
+        scheduleStatusSummaryRefresh()
     }
 
     function openControl(extensionId) {
@@ -1098,6 +1176,18 @@ Item {
         var cards = []
         for (var i = 0; i < apiClient.extensionsStatusItems.length; ++i) {
             var item = apiClient.extensionsStatusItems[i]
+            var itemBundle = String(item.bundleId || "")
+            if (root.bundleId === "") {
+                if (itemBundle !== "") {
+                    continue
+                }
+            } else if (itemBundle !== root.bundleId
+                       && String(item.extensionId || "") !== root.bundleId) {
+                continue
+            } else if (itemBundle !== "" && String(item.kind || "") === "blueprint") {
+                // The bundle's own card already shows how its setup went.
+                continue
+            }
             var severity = String(item.severity || "ready")
             cards.push({
                 entry: {
@@ -1106,7 +1196,10 @@ Item {
                     version: String(item.version || ""),
                     kind: String(item.kind || ""),
                     trust_level: String(item.trustLevel || ""),
-                    enabled: item.enabled !== false
+                    enabled: item.enabled !== false,
+                    bundle_id: itemBundle,
+                    bundle_member_count: Number(item.bundleMemberCount || 0),
+                    can_uninstall: item.canUninstall === true
                 },
                 status: {
                     severity: severity,
@@ -1161,6 +1254,10 @@ Item {
     }
 
     function attentionSummaryText() {
+        if (root.bundleId !== "") {
+            var bundle = statusItemForExtension(root.bundleId)
+            return bundle ? String(bundle.description || "") : "This bundle is no longer installed."
+        }
         var runtimeStatus = apiClient.extensionsRuntimeStatus || {}
         var runtimeLabel = String(runtimeStatus.label || "")
         if (runtimeLabel !== "") {
@@ -1311,6 +1408,13 @@ Item {
 
     Connections {
         target: apiClient
+        function onExtensionUninstalled(extensionId, name) {
+            actionToast.show("Uninstalled " + (name !== "" ? name : extensionId) + ".")
+            // The bundle this page showed is gone: back to the list.
+            if (root.bundleId !== "" && extensionId === root.bundleId && root.stackView) {
+                root.stackView.pop()
+            }
+        }
         function onAuthTokenChanged() {
             if (apiClient.authToken !== "") {
                 scheduleInitialDataLoad()
@@ -1358,7 +1462,9 @@ Item {
                     error || "Repair failed."
                 )
             }
-            if (endpoint.indexOf("/api/v1/extensions/") === 0) {
+            if (endpoint.indexOf("/api/v1/extensions/") === 0
+                    || endpoint === "/api/v1/marketplace/installations/uninstall"
+                    || endpoint === "/api/v1/extension-setup/retry") {
                 actionToast.show(error)
             }
             if (endpoint === "/api/v1/extensions/install" &&
@@ -1594,6 +1700,50 @@ Item {
         onTriggered: apiClient.fetchExtensionRunDetail(apiClient.extensionsRunId)
     }
 
+    // Shown on every card the owner can uninstall (not built-ins, not a
+    // bundle's parts: uninstalling the bundle removes them).
+    component CardUninstallButton: Button {
+        property var card: null
+        objectName: "extensionsUninstallButton"
+        text: root.isCardUninstalling(card) ? "Uninstalling..." : "Uninstall"
+        visible: root.canUninstallCard(card)
+        enabled: apiClient.authToken !== "" && !root.isCardUninstalling(card)
+        onClicked: root.requestUninstall(card)
+        background: Rectangle {
+            radius: Theme.radiusSmall
+            color: "#3a2222"
+            border.color: Theme.border
+        }
+        contentItem: Label {
+            text: parent.text
+            color: Theme.textPrimary
+            font.pixelSize: 11
+            font.family: Theme.fontBody
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    Dialog {
+        id: uninstallConfirmDialog
+        objectName: "extensionsUninstallDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        title: "Uninstall " + root.pendingUninstallName + "?"
+        standardButtons: Dialog.Cancel | Dialog.Ok
+        onAccepted: root.confirmUninstall()
+        contentItem: Label {
+            text: root.pendingUninstallId.indexOf("elx:") === 0
+                  ? "This removes the extension and everything it set up, including any apps it runs. Your media and downloads stay."
+                  : "This removes the extension. Your media and downloads stay."
+            color: Theme.textSecondary
+            font.pixelSize: 12
+            font.family: Theme.fontBody
+            wrapMode: Text.WordWrap
+        }
+    }
+
     Flickable {
         id: pageScroller
         anchors.fill: parent
@@ -1617,7 +1767,7 @@ Item {
                     spacing: Theme.spacingSmall
 
                     Label {
-                        text: "Extensions"
+                        text: root.bundleId !== "" ? root.bundleName : "Extensions"
                         color: Theme.textPrimary
                         font.pixelSize: 24
                         font.family: Theme.fontDisplay
@@ -1628,6 +1778,30 @@ Item {
                         color: attentionCards().length > 0 ? Theme.accent : Theme.textSecondary
                         font.pixelSize: 12
                         font.family: Theme.fontBody
+                    }
+                }
+
+                Button {
+                    objectName: "extensionsBundleBackButton"
+                    text: "Back"
+                    visible: root.bundleId !== ""
+                    onClicked: {
+                        if (root.stackView) {
+                            root.stackView.pop()
+                        }
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusSmall
+                        color: Theme.backgroundCardRaised
+                        border.color: Theme.border
+                    }
+                    contentItem: Label {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.pixelSize: 11
+                        font.family: Theme.fontBody
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
                     }
                 }
 
@@ -1653,6 +1827,7 @@ Item {
 
                 Button {
                     text: "Advanced"
+                    visible: root.bundleId === ""
                     enabled: apiClient.authToken !== ""
                     onClicked: root.openAdvanced("")
                     background: Rectangle {
@@ -1780,7 +1955,7 @@ Item {
                             spacing: 2
 
                             Label {
-                                text: "Installed"
+                                text: root.bundleId !== "" ? "In this bundle" : "Installed"
                                 color: Theme.textPrimary
                                 font.pixelSize: 18
                                 font.family: Theme.fontDisplay
@@ -1951,6 +2126,34 @@ Item {
                                                     visible: modelData !== ""
                                                     text: modelData
                                                 }
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            spacing: Theme.spacingSmall
+                                            visible: root.isBundleCard(modelData) || root.canUninstallCard(modelData)
+
+                                            Button {
+                                                text: "Open"
+                                                visible: root.isBundleCard(modelData)
+                                                onClicked: root.openCard(modelData)
+                                                background: Rectangle {
+                                                    radius: Theme.radiusSmall
+                                                    color: Theme.backgroundCard
+                                                    border.color: Theme.border
+                                                }
+                                                contentItem: Label {
+                                                    text: parent.text
+                                                    color: Theme.textPrimary
+                                                    font.pixelSize: 11
+                                                    font.family: Theme.fontBody
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                            }
+
+                                            CardUninstallButton {
+                                                card: modelData
                                             }
                                         }
                                     }
@@ -2344,10 +2547,12 @@ Item {
                                                         apiClient.enableExtension(root.extensionIdFor(modelData.entry))
                                                     } else if (root.canCreateDefaultInstance(modelData, actionSpec)) {
                                                         root.createDefaultInstance(modelData)
+                                                    } else if (actionSpec.action === "retry_setup") {
+                                                        root.retrySetup(modelData)
                                                     } else if (root.canRunScopedFix(modelData, actionSpec)) {
                                                         root.runScopedFix(modelData)
                                                     } else {
-                                                        root.openControl(root.extensionIdFor(modelData.entry))
+                                                        root.openCard(modelData)
                                                     }
                                                 }
                                                 background: Rectangle {
@@ -2363,6 +2568,10 @@ Item {
                                                     horizontalAlignment: Text.AlignHCenter
                                                     verticalAlignment: Text.AlignVCenter
                                                 }
+                                            }
+
+                                            CardUninstallButton {
+                                                card: modelData
                                             }
                                         }
                                     }
@@ -2715,10 +2924,12 @@ Item {
                                                     apiClient.enableExtension(root.extensionIdFor(modelData.entry))
                                                 } else if (root.canCreateDefaultInstance(modelData, actionSpec)) {
                                                     root.createDefaultInstance(modelData)
+                                                } else if (actionSpec.action === "retry_setup") {
+                                                    root.retrySetup(modelData)
                                                 } else if (root.canRunScopedFix(modelData, actionSpec)) {
                                                     root.runScopedFix(modelData)
                                                 } else {
-                                                    root.openControl(root.extensionIdFor(modelData.entry))
+                                                    root.openCard(modelData)
                                                 }
                                             }
                                             background: Rectangle {
@@ -2755,6 +2966,10 @@ Item {
                                                 verticalAlignment: Text.AlignVCenter
                                             }
                                         }
+
+                                        CardUninstallButton {
+                                            card: modelData
+                                        }
                                     }
                                 }
                             }
@@ -2765,6 +2980,7 @@ Item {
 
             Rectangle {
                 id: marketplaceSection
+                visible: root.bundleId === ""
                 Layout.fillWidth: true
                 radius: Theme.radiusLarge
                 color: Theme.backgroundCard

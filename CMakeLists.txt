@@ -286,7 +286,9 @@ if(BUILD_TESTING)
             LiveBrowse::test_details_loading_error_and_long_metadata
             Extensions::test_ready_live_provider_can_open_live
             Extensions::test_live_provider_startup_is_dynamic_progress_not_needs_setup
-            Extensions::test_live_account_actions_target_the_exact_instance)
+            Extensions::test_live_account_actions_target_the_exact_instance
+            Extensions::test_bundle_parts_live_on_the_bundle_page_with_uninstall_on_top_level_cards
+            Extensions::test_failed_stack_setup_offers_retry)
     add_test(
         NAME c21-live-player-qml
         COMMAND elixir-client-qml-tests

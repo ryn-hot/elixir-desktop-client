@@ -40,6 +40,11 @@ TestCase {
         signal extensionsStatusSummaryChanged()
         signal extensionsCatalogChanged()
         signal extensionsPlanChanged()
+        signal extensionUninstalled(string extensionId, string name)
+        property var extensionUninstallingIds: []
+        property string lastUninstallId: ""
+        property string lastUninstallRoute: ""
+        property string lastRetrySetupId: ""
         property string authToken: ""
         property string homeRole: "member"
         property string activeProfileType: "account"
@@ -145,6 +150,15 @@ TestCase {
             lastInstanceId = instanceId
         }
         function checkExtensionAccountSetup() {}
+        function uninstallExtension(extensionId) {
+            lastUninstallId = extensionId
+            lastUninstallRoute = "extensions"
+        }
+        function uninstallMarketplaceExtension(extensionId) {
+            lastUninstallId = extensionId
+            lastUninstallRoute = "marketplace"
+        }
+        function retryExtensionSetup(extensionId) { lastRetrySetupId = extensionId }
     }
 
     Component {
@@ -186,6 +200,104 @@ TestCase {
         apiClient.lastInstanceId = ""
         apiClient.lastActionId = ""
         apiClient.lastUpdateValues = ({})
+        apiClient.lastUninstallId = ""
+        apiClient.lastUninstallRoute = ""
+        apiClient.lastRetrySetupId = ""
+    }
+
+    function bundleStatusItems() {
+        function item(id, name, kind, severity, extra) {
+            var value = {
+                "extensionId": id, "name": name, "version": "1.0.0", "kind": kind,
+                "trustLevel": "community", "enabled": true, "severity": severity,
+                "statusCode": severity, "label": severity, "description": name + " status",
+                "primaryAction": "open", "primaryActionLabel": "Open", "canUninstall": false
+            }
+            for (var key in extra) {
+                value[key] = extra[key]
+            }
+            return value
+        }
+        return [
+            item("elx:fixture/arr-stack", "Arr Stack", "module", "ready",
+                 {"bundleMemberCount": 2, "canUninstall": true}),
+            item("stack.abc12345.sonarr", "Sonarr", "module", "ready",
+                 {"bundleId": "elx:fixture/arr-stack"}),
+            item("stack.abc12345.setup", "Arr Stack", "blueprint", "ready",
+                 {"bundleId": "elx:fixture/arr-stack"}),
+            item("elixir.modules.qbittorrent", "qBittorrent", "module", "ready", {})
+        ]
+    }
+
+    function visibleUninstallButtons(view) {
+        var found = []
+        function walk(node) {
+            if (!node) {
+                return
+            }
+            if (node.objectName === "extensionsUninstallButton" && node.visible) {
+                found.push(node)
+            }
+            var children = node.children || []
+            for (var i = 0; i < children.length; ++i) {
+                walk(children[i])
+            }
+        }
+        walk(view)
+        return found
+    }
+
+    function test_bundle_parts_live_on_the_bundle_page_with_uninstall_on_top_level_cards() {
+        apiClient.authToken = "owner-access"
+        apiClient.extensionsStatusItems = bundleStatusItems()
+        var stack = createTemporaryObject(stackViewComponent, host, {width: 1000, height: 800})
+        stack.push(extensionsViewComponent, {stackView: stack})
+        var view = stack.currentItem
+        verify(view)
+
+        // The list shows the bundle's card, not its parts.
+        var ids = view.installedCards().map(function(card) { return card.entry.extension_id })
+        compare(ids.sort(), ["elixir.modules.qbittorrent", "elx:fixture/arr-stack"])
+        // Uninstall is offered on the bundle, never on a built-in.
+        tryVerify(function() { return visibleUninstallButtons(view).length === 1 })
+
+        // Opening the bundle shows its parts on their own page.
+        var bundleCard = view.installedCards().filter(function(card) {
+            return card.entry.extension_id === "elx:fixture/arr-stack"
+        })[0]
+        verify(view.isBundleCard(bundleCard))
+        view.openCard(bundleCard)
+        tryCompare(stack, "depth", 2)
+        var page = stack.currentItem
+        compare(page.bundleId, "elx:fixture/arr-stack")
+        // The bundle and its app; its setup step is shown on the bundle's card.
+        compare(page.installedCards().length, 2)
+        verify(!page.isBundleCard(bundleCard))
+
+        // A marketplace bundle uninstalls through the marketplace's route.
+        page.requestUninstall(bundleCard)
+        page.confirmUninstall()
+        compare(apiClient.lastUninstallId, "elx:fixture/arr-stack")
+        compare(apiClient.lastUninstallRoute, "marketplace")
+        apiClient.extensionUninstalled("elx:fixture/arr-stack", "Arr Stack")
+        tryCompare(stack, "depth", 1)
+    }
+
+    function test_failed_stack_setup_offers_retry() {
+        apiClient.authToken = "owner-access"
+        var items = bundleStatusItems()
+        items[0].severity = "attention"
+        items[0].statusCode = "stack_setup_failed"
+        items[0].primaryAction = "retry_setup"
+        items[0].primaryActionLabel = "Retry setup"
+        apiClient.extensionsStatusItems = items
+        var view = createTemporaryObject(extensionsViewComponent, host, {"width": 1000, "height": 800})
+        verify(view)
+        var card = view.attentionCards()[0]
+        compare(card.entry.extension_id, "elx:fixture/arr-stack")
+        compare(view.primaryActionFor(card).label, "Retry setup")
+        view.retrySetup(card)
+        compare(apiClient.lastRetrySetupId, "elx:fixture/arr-stack")
     }
 
     function test_ready_live_provider_can_open_live() {

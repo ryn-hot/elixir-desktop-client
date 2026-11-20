@@ -318,6 +318,10 @@ public:
     Q_INVOKABLE void enableExtension(const QString &extensionId);
     Q_INVOKABLE void disableExtension(const QString &extensionId);
     Q_INVOKABLE void uninstallExtension(const QString &extensionId);
+    // A marketplace install (`elx:` id, including a stack and all its parts).
+    Q_INVOKABLE void uninstallMarketplaceExtension(const QString &extensionId);
+    // Runs a stack's automatic setup again after it failed.
+    Q_INVOKABLE void retryExtensionSetup(const QString &extensionId);
     Q_INVOKABLE void fetchExtensionInstances(const QString &extensionId = QString());
     Q_INVOKABLE void createExtensionInstance(const QString &extensionId, const QString &instanceName, const QString &configJson);
     Q_INVOKABLE void updateExtensionInstanceConfig(const QString &instanceId, const QString &configJson);
