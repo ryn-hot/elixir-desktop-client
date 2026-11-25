@@ -172,7 +172,7 @@ Item {
 
                     Label {
                         text: root.filterActive ? (root.activeCount + " item" + (root.activeCount === 1 ? "" : "s")) : root.heroMeta()
-                        color: Theme.accent
+                        color: Theme.accentText
                         font.family: Theme.fontBody
                         font.pixelSize: 12
                         font.weight: Font.Bold

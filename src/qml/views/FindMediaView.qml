@@ -1599,7 +1599,7 @@ Item {
                                     contentItem: Label {
                                         text: addResultButton.text
                                         color: addResultButton.enabled
-                                               ? "#17120A"
+                                               ? Theme.textOnAccent
                                                : (resultRow.addComplete ? Theme.textPrimary : Theme.textDisabled)
                                         font.pixelSize: 12
                                         font.family: Theme.fontBody

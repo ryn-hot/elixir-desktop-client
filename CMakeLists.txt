@@ -25,6 +25,10 @@ option(
     "Allow development-only plaintext refresh-token storage on platforms without a credential vault"
     OFF)
 option(
+    ELIXIR_BUILD_PREVIEW
+    "Build elixir-client-preview: a development-only launcher that runs the app with private settings against the stand-in server. Never packaged."
+    OFF)
+option(
     ELIXIR_ENABLE_CLIENT_COVERAGE
     "Instrument client unit-test targets and enable the elixir-client-coverage report target"
     OFF)
@@ -135,6 +139,22 @@ set_target_properties(elixir-client PROPERTIES
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
 )
+
+if(ELIXIR_BUILD_PREVIEW)
+    # Same application code and resources as elixir-client. Only the entry point differs:
+    # it supplies private settings, a process-local credential store and a network guard.
+    qt_add_executable(elixir-client-preview
+        ${SOURCES}
+        tools/preview/PreviewMain.cpp
+    )
+    elixir_configure_application(elixir-client-preview)
+    target_compile_definitions(elixir-client-preview
+        PRIVATE ELIXIR_CLIENT_TEST_ENTRY=1)
+    set_target_properties(elixir-client-preview PROPERTIES MACOSX_BUNDLE FALSE)
+    # The preview's tours press buttons and keys through Qt's own test helpers.
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    target_link_libraries(elixir-client-preview PRIVATE Qt6::Test)
+endif()
 
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test QuickTest)
@@ -342,6 +362,18 @@ if(BUILD_TESTING)
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_Extensions.qml"
             Extensions::test_community_marketplace_navigation_preserves_owner_scope)
     add_test(
+        NAME shared-buttons-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_SharedButtons.qml")
+    add_test(
+        NAME connect-sign-in-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_ConnectSignIn.qml")
+    set_tests_properties(shared-buttons-qml connect-sign-in-qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+        TIMEOUT 30
+        LABELS "client;qml")
+    add_test(
         NAME marketplace-packaged-native-qml
         COMMAND elixir-marketplace-real-server-tests packaged_views_have_no_authority_without_login)
     add_test(
@@ -368,6 +400,9 @@ if(BUILD_TESTING)
         c31-live-admin-qml
         n12-live-network-qml
         PROPERTIES TIMEOUT 30)
+    # c10-qml runs every QML test file in one go. That takes longer than the 30 seconds the
+    # other tests are given, which went unnoticed while it stopped early on a QML warning.
+    set_tests_properties(c10-qml PROPERTIES TIMEOUT 120)
     set_tests_properties(
         c10-qml
         c12-live-qml

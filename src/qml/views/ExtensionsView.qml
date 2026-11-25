@@ -845,7 +845,7 @@ Item {
 
     function severityColor(severity) {
         if (severity === "attention") {
-            return Theme.accent
+            return Theme.attention
         }
         if (severity === "disabled") {
             return Theme.textMuted
@@ -866,7 +866,7 @@ Item {
             return Theme.accentInfo
         }
         if (code === "runtime_status_stale" || code === "runtime_status_recovering") {
-            return Theme.accent
+            return Theme.attention
         }
         if (code === "provider_setup_required") {
             return Theme.accentInfo
@@ -875,7 +875,7 @@ Item {
             return Theme.accentDanger
         }
         if (status.severity === "attention") {
-            return Theme.accent
+            return Theme.attention
         }
         if (status.severity === "disabled") {
             return Theme.textMuted
@@ -895,7 +895,7 @@ Item {
             return Theme.accentInfoSoft
         }
         if (code === "runtime_status_stale" || code === "runtime_status_recovering") {
-            return Theme.accentSoft
+            return Theme.attentionSoft
         }
         if (code === "provider_setup_required") {
             return Theme.accentInfoSoft
@@ -904,7 +904,7 @@ Item {
             return Theme.accentDangerSoft
         }
         if (status.severity === "attention") {
-            return Theme.accentSoft
+            return Theme.attentionSoft
         }
         if (status.severity === "disabled") {
             return Theme.accentMutedSoft
@@ -1290,7 +1290,7 @@ Item {
         if (state === "degraded" || state === "reboot_required") {
             return Theme.accentDanger
         }
-        return Theme.accent
+        return Theme.attention
     }
 
     function runtimeStatusTint() {
@@ -1299,7 +1299,7 @@ Item {
         if (state === "degraded" || state === "reboot_required") {
             return Theme.accentDangerSoft
         }
-        return Theme.accentSoft
+        return Theme.attentionSoft
     }
 
     function runtimeStatusDescription() {
@@ -1729,6 +1729,9 @@ Item {
         objectName: "extensionsUninstallDialog"
         parent: Overlay.overlay
         anchors.centerIn: parent
+        // A width of its own: without one, the wrapped text below and the dialog each wait for
+        // the other's width, and Qt reports a binding loop.
+        width: Math.min(440, Math.max(280, (parent ? parent.width : 440) - 32))
         modal: true
         title: "Uninstall " + root.pendingUninstallName + "?"
         standardButtons: Dialog.Cancel | Dialog.Ok
@@ -1775,7 +1778,7 @@ Item {
 
                     Label {
                         text: attentionSummaryText()
-                        color: attentionCards().length > 0 ? Theme.accent : Theme.textSecondary
+                        color: attentionCards().length > 0 ? Theme.attention : Theme.textSecondary
                         font.pixelSize: 12
                         font.family: Theme.fontBody
                     }
@@ -2501,7 +2504,7 @@ Item {
                                                                     }
                                                                     contentItem: Label {
                                                                         text: parent.text
-                                                                        color: "#141414"
+                                                                        color: Theme.textOnAccent
                                                                         font.pixelSize: 11
                                                                         font.family: Theme.fontBody
                                                                         horizontalAlignment: Text.AlignHCenter
@@ -2869,7 +2872,7 @@ Item {
                                                                     }
                                                                     contentItem: Label {
                                                                         text: parent.text
-                                                                        color: "#141414"
+                                                                        color: Theme.textOnAccent
                                                                         font.pixelSize: 11
                                                                         font.family: Theme.fontBody
                                                                         horizontalAlignment: Text.AlignHCenter
@@ -2959,7 +2962,7 @@ Item {
                                             }
                                             contentItem: Label {
                                                 text: parent.text
-                                                color: "#141414"
+                                                color: Theme.textOnAccent
                                                 font.pixelSize: 11
                                                 font.family: Theme.fontBody
                                                 horizontalAlignment: Text.AlignHCenter
@@ -3174,7 +3177,7 @@ Item {
                                             }
                                             contentItem: Label {
                                                 text: parent.text
-                                                color: "#141414"
+                                                color: Theme.textOnAccent
                                                 font.pixelSize: 11
                                                 font.family: Theme.fontBody
                                                 horizontalAlignment: Text.AlignHCenter

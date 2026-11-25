@@ -9,16 +9,29 @@ QtObject {
     property color surface: "#202124"
     property color surfaceRaised: "#292B30"
     property color surfaceHover: "#363941"
+    // A control while it is pushed in: darker than anything it sits on.
+    property color surfacePressed: "#141518"
     property color panelSoft: "#1B1D21"
     property color borderSubtle: "#34363D"
 
     property color bgMain: appBg
     property color bgSidebar: sidebarBg
     property color bgCard: surface
-    property color accent: "#F2A93B"
-    property color accentHover: "#FFC15A"
-    property color accentPressed: "#D8901F"
-    property color accentDeep: "#A76512"
+    // The brand colour is the Glasshouse blue.
+    property color accent: "#0A84FF"
+    property color accentHover: "#379BFF"
+    property color accentPressed: "#0558B8"
+    property color accentDeep: "#0A46C4"
+    // Words and icons drawn on an accent-coloured fill.
+    property color textOnAccent: "#FFFFFF"
+    // The ring round a control that has keyboard focus.
+    property color focusRing: "#8CC6FF"
+    // The brand colour as words on a dark surface: lighter than the fill, so small text reads.
+    property color accentText: "#4DA5FF"
+    // Something that needs the person. Never the brand blue, so it cannot be mistaken for
+    // "in progress".
+    property color attention: "#FF9F0A"
+    property color attentionSoft: "#2EFF9F0A"
     property color accentDanger: "#D95F5F"
     property color accentDangerSoft: "#33d86b6b"
     property color accentSuccess: "#4CBF7A"
@@ -78,7 +91,7 @@ QtObject {
     property color backgroundMid: bgSidebar
     property color backgroundCard: bgCard
     property color backgroundCardRaised: surfaceRaised
-    property color accentSoft: "#40F2A93B"
+    property color accentSoft: "#2E0A84FF"
     property color overlayWeak: "#33000000"
     property color overlayMedium: "#88000000"
     property color overlayStrong: "#CC000000"

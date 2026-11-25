@@ -210,7 +210,7 @@ Item {
             return "#5fbf5a"
         }
         if (state === "degraded") {
-            return Theme.accent
+            return Theme.attention
         }
         if (state === "unhealthy") {
             return "#D95C5C"
@@ -358,7 +358,7 @@ Item {
     }
 
     function desiredStatusColor(applied) {
-        return applied ? "#5fbf5a" : Theme.accent
+        return applied ? "#5fbf5a" : Theme.accentText
     }
 
     function reconcileHasRun() {
@@ -1252,7 +1252,7 @@ Item {
                             return ""
                         }
                         color: apiClient.extensionsDownloaderPendingUpdateCount > 0
-                               ? Theme.accent
+                               ? Theme.accentText
                                : Theme.textMuted
                         font.pixelSize: 11
                         font.family: Theme.fontBody

@@ -93,7 +93,7 @@ Item {
                 id: badgeLabel
                 anchors.centerIn: parent
                 text: root.badgeCount > 99 ? "99+" : String(root.badgeCount)
-                color: "#141414"
+                color: Theme.textOnAccent
                 font.family: Theme.bodyFont.family
                 font.pixelSize: 10
                 font.weight: Font.Bold

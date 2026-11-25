@@ -17,6 +17,57 @@ Item {
     property bool autoSelectEnabled: true
     property bool advancedOpen: false
     property bool wideLayout: width >= 1060
+    // True from the moment a sign-in or sign-up is sent until its result arrives. While it is
+    // true the button that started it shows busy, and neither a click nor Enter sends another.
+    property bool accountAuthBusy: false
+    property string accountAuthAction: ""
+
+    function beginAccountAuth(action) {
+        if (accountAuthBusy) return false
+        accountAuthBusy = true
+        accountAuthAction = action
+        accountAuthGiveUp.restart()
+        return true
+    }
+
+    function endAccountAuth() {
+        accountAuthBusy = false
+        accountAuthAction = ""
+        accountAuthGiveUp.stop()
+    }
+
+    // What the Sign in button does. Enter in the account fields does the same.
+    function submitSignIn() {
+        if (!beginAccountAuth("signin")) return
+        statusText = "Signing in..."
+        apiClient.login(sessionManager.email, passwordField.text)
+    }
+
+    function submitSignUp() {
+        if (!beginAccountAuth("signup")) return
+        statusText = "Creating account..."
+        apiClient.signup(sessionManager.email, passwordField.text)
+    }
+
+    // Plain Enter in the email or password field signs in, once both are filled. Enter that
+    // only finishes a composed character, or is pressed with Shift, Ctrl, Alt or Cmd, is left
+    // alone. A held key does not repeat the sign-in.
+    function submitFromKeyboard(event) {
+        if (emailField.inputMethodComposing || passwordField.inputMethodComposing
+                || (event.modifiers & ~Qt.KeypadModifier)) {
+            event.accepted = false
+            return
+        }
+        event.accepted = true
+        if (event.isAutoRepeat) return
+        if (emailField.text.trim() === "") {
+            emailField.forceActiveFocus()
+        } else if (passwordField.text === "") {
+            passwordField.forceActiveFocus()
+        } else {
+            submitSignIn()
+        }
+    }
 
     function normalizeEndpoint(endpoint) {
         var trimmed = (endpoint || "").trim()
@@ -75,7 +126,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#232017" }
+            GradientStop { position: 0.0; color: "#161C28" }
             GradientStop { position: 0.45; color: Theme.appBg }
             GradientStop { position: 1.0; color: "#0D0D0F" }
         }
@@ -118,7 +169,7 @@ Item {
                             Label {
                                 anchors.centerIn: parent
                                 text: "E"
-                                color: "#17120A"
+                                color: Theme.textOnAccent
                                 font.family: Theme.fontDisplay
                                 font.pixelSize: 24
                                 font.weight: Font.Bold
@@ -249,6 +300,7 @@ Item {
                             font.weight: Font.DemiBold
                         }
                         TextField {
+                            id: emailField
                             Layout.fillWidth: true
                             text: sessionManager.email
                             objectName: "connectAccountEmail"
@@ -258,6 +310,8 @@ Item {
                             placeholderTextColor: Theme.textMuted
                             selectByMouse: true
                             onTextChanged: sessionManager.email = text
+                            Keys.onReturnPressed: (event) => root.submitFromKeyboard(event)
+                            Keys.onEnterPressed: (event) => root.submitFromKeyboard(event)
                             background: Rectangle {
                                 radius: Theme.radius6
                                 color: Theme.surface
@@ -273,6 +327,8 @@ Item {
                             color: Theme.textPrimary
                             placeholderTextColor: Theme.textMuted
                             selectByMouse: true
+                            Keys.onReturnPressed: (event) => root.submitFromKeyboard(event)
+                            Keys.onEnterPressed: (event) => root.submitFromKeyboard(event)
                             background: Rectangle {
                                 radius: Theme.radius6
                                 color: Theme.surface
@@ -302,17 +358,13 @@ Item {
                             text: "Sign in"
                             objectName: "connectSignIn"
                             variant: "primary"
-                            onClicked: {
-                                statusText = "Signing in..."
-                                apiClient.login(sessionManager.email, passwordField.text)
-                            }
+                            busy: root.accountAuthBusy && root.accountAuthAction === "signin"
+                            onClicked: root.submitSignIn()
                         }
                         ActionButton {
                             text: "Create account"
-                            onClicked: {
-                                statusText = "Creating account..."
-                                apiClient.signup(sessionManager.email, passwordField.text)
-                            }
+                            busy: root.accountAuthBusy && root.accountAuthAction === "signup"
+                            onClicked: root.submitSignUp()
                         }
                         Item { Layout.fillWidth: true }
                     }
@@ -557,6 +609,7 @@ Item {
     Connections {
         target: apiClient
         function onLoginSucceeded() {
+            root.endAccountAuth()
             statusText = "Login successful. Preparing Elixir..."
             apiClient.fetchLibrary()
             if (root.stackView) {
@@ -564,7 +617,10 @@ Item {
                 root.stackView.push(Qt.resolvedUrl("InitialHomeView.qml"), { stackView: root.stackView })
             }
         }
-        function onLoginFailed(error) { statusText = "Login failed: " + error }
+        function onLoginFailed(error) {
+            root.endAccountAuth()
+            statusText = "Login failed: " + error
+        }
         function onRequestFailed(endpoint, error) {
             if (endpoint.indexOf("/api/v1/auth") === 0) statusText = "Request failed: " + error
         }
@@ -612,6 +668,26 @@ Item {
         target: sessionManager
         function onSelectedServerIdChanged() { requestAutoSelect() }
         function onNetworkTypeChanged() { requestAutoSelect() }
+        // Changing the server address drops a sign-in that is on its way, and no result
+        // arrives for it. The buttons must not stay busy, and the line must not keep saying
+        // that a sign-in is under way.
+        function onBaseUrlChanged() {
+            if (root.accountAuthBusy) statusText = "The server address changed. Sign in again."
+            root.endAccountAuth()
+        }
+    }
+
+    // Nothing sets a time limit on a sign-in request. If no result has arrived after this
+    // long, the buttons work again, so the person is never locked out of trying once more.
+    Timer {
+        id: accountAuthGiveUp
+        objectName: "accountAuthGiveUp"
+        interval: 30000
+        repeat: false
+        onTriggered: {
+            statusText = "Still no answer from the server. You can try again."
+            root.endAccountAuth()
+        }
     }
 
     Timer {

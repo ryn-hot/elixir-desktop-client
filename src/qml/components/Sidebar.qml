@@ -55,7 +55,7 @@ Rectangle {
                         font.family: Theme.headerFont.family
                         font.pixelSize: 20
                         font.bold: true
-                        color: "#111"
+                        color: Theme.textOnAccent
                     }
 
                     MouseArea {

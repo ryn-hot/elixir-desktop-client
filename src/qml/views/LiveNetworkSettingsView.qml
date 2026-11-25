@@ -164,7 +164,7 @@ Item {
             Label {
                 objectName: "liveEgressEnabledStatus"
                 text: !root.statusLoaded ? "Not loaded" : (status.enabled ? "Enabled" : "Disabled")
-                color: status.enabled ? Theme.accent : Theme.textMuted
+                color: status.enabled ? Theme.accentText : Theme.textMuted
                 font.pixelSize: 12
                 font.family: Theme.fontBody
                 font.weight: Font.DemiBold
@@ -178,7 +178,7 @@ Item {
             Label {
                 objectName: "liveEgressReadyStatus"
                 text: !root.statusLoaded ? "Not loaded" : (status.ready ? "Ready" : "Unavailable")
-                color: status.ready ? Theme.accent : "#D96B6B"
+                color: status.ready ? Theme.accentText : "#D96B6B"
                 font.pixelSize: 12
                 font.family: Theme.fontBody
                 font.weight: Font.DemiBold

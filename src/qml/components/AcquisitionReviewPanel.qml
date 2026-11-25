@@ -1401,7 +1401,7 @@ ColumnLayout {
                                 }
                                 contentItem: Label {
                                     text: openReviewButton.text
-                                    color: "#111111"
+                                    color: Theme.textOnAccent
                                     font.pixelSize: 11
                                     font.family: Theme.fontBody
                                     horizontalAlignment: Text.AlignHCenter
@@ -2080,7 +2080,7 @@ ColumnLayout {
                                 }
                                 contentItem: Label {
                                     text: inspectEmptyFilesButton.text
-                                    color: inspectEmptyFilesButton.enabled ? "#111111" : Theme.textDisabled
+                                    color: inspectEmptyFilesButton.enabled ? Theme.textOnAccent : Theme.textDisabled
                                     font.pixelSize: 11
                                     font.family: Theme.fontBody
                                     horizontalAlignment: Text.AlignHCenter

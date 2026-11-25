@@ -616,7 +616,7 @@ Item {
                     textFormat: Text.PlainText
                     color: !providerTab.enabled ? Theme.textDisabled
                                                 : (providerTab.checked
-                                                   ? Theme.accent : Theme.textPrimary)
+                                                   ? Theme.accentText : Theme.textPrimary)
                     font.pixelSize: 13
                     font.weight: providerTab.checked ? Font.DemiBold : Font.Normal
                     horizontalAlignment: Text.AlignHCenter
@@ -664,7 +664,7 @@ Item {
                     id: tabLabel
                     text: catalogTab.text
                     textFormat: Text.PlainText
-                    color: catalogTab.checked ? "#17120A" : Theme.textPrimary
+                    color: catalogTab.checked ? Theme.textOnAccent : Theme.textPrimary
                     font.pixelSize: 12
                     font.weight: catalogTab.checked ? Font.DemiBold : Font.Normal
                     horizontalAlignment: Text.AlignHCenter

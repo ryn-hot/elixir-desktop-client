@@ -260,12 +260,12 @@ Item {
 
     function blockerBorderColor(blocker) {
         var severity = String((blocker && blocker.severity) || "").toLowerCase()
-        return severity === "warning" ? Theme.accent : Theme.accentDanger
+        return severity === "warning" ? Theme.attention : Theme.accentDanger
     }
 
     function blockerFillColor(blocker) {
         var severity = String((blocker && blocker.severity) || "").toLowerCase()
-        return severity === "warning" ? Theme.accentSoft : Theme.accentDangerSoft
+        return severity === "warning" ? Theme.attentionSoft : Theme.accentDangerSoft
     }
 
     function phaseBorderColor(phase) {
@@ -1059,8 +1059,8 @@ Item {
                         }
                         background: Rectangle {
                             radius: Theme.radiusSmall
-                            color: Theme.accent
-                            border.color: Theme.accent
+                            color: Theme.attention
+                            border.color: Theme.attention
                         }
                         contentItem: Label {
                             text: openFirstReviewButton.text
@@ -1279,7 +1279,7 @@ Item {
                                         border.color: modelData.tone === "success"
                                                       ? Theme.accentSuccess
                                                       : (modelData.tone === "warning"
-                                                         ? Theme.accent
+                                                         ? Theme.attention
                                                          : Theme.border)
                                         implicitHeight: 28
                                         implicitWidth: metricLabel.implicitWidth + 18
@@ -1439,7 +1439,7 @@ Item {
                                                             border.color: modelData.tone === "success"
                                                                           ? Theme.accentSuccess
                                                                           : (modelData.tone === "warning"
-                                                                             ? Theme.accent
+                                                                             ? Theme.attention
                                                                              : Theme.border)
                                                             implicitHeight: 24
                                                             implicitWidth: transferMetricLabel.implicitWidth + 14

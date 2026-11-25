@@ -64,7 +64,7 @@ Item {
                     spacing: 10
                     Label {
                         text: root.title.length > 0 ? root.title.charAt(0).toUpperCase() : "E"
-                        color: Theme.accent
+                        color: Theme.accentText
                         font.family: Theme.fontDisplay
                         font.pixelSize: 42
                         font.weight: Font.Bold

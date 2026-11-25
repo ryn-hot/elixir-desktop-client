@@ -140,7 +140,7 @@ ApplicationWindow {
         height: parent.height * 0.35
         opacity: 0.45
         gradient: Gradient {
-            GradientStop { position: 0.0; color: "#2D271C" }
+            GradientStop { position: 0.0; color: "#161C28" }
             GradientStop { position: 1.0; color: "#090A0C" }
         }
     }

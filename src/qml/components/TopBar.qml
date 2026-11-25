@@ -119,7 +119,7 @@ Item {
                 Label {
                     anchors.centerIn: parent
                     text: root.profileInitial
-                    color: "#111"
+                    color: Theme.textOnAccent
                     font.bold: true
                     font.pixelSize: 14
                 }

@@ -1412,7 +1412,7 @@ Item {
                         Label {
                             text: upNextStatusText()
                             color: playerController.upNextCountdownRemaining >= 0
-                                ? Theme.accent
+                                ? Theme.accentText
                                 : Theme.textSecondary
                             font.pixelSize: 12
                             font.family: Theme.fontBody

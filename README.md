@@ -27,6 +27,20 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+On a Mac that is also used day to day, run them through the guarded runner instead. It builds
+`build/tests` if needed and runs `ctest` inside a macOS sandbox: this computer's network only,
+writing only to the build folder and temp folders, and no access to the everyday app's settings,
+data, cache or keychain files. No test it runs needs a real Elixir server.
+
+```sh
+tools/run_tests_sandboxed.py                 # every registered test
+tools/run_tests_sandboxed.py -R sign-in      # ctest options pass through
+tools/run_tests_sandboxed.py --program elixir-client-qml-tests   # every QML test function, warnings not fatal
+```
+
+Most QML runs treat a QML warning as fatal, so one warning in a screen stops every test that
+loads it. The `--program` form runs without that rule and shows each test function's own result.
+
 For an LLVM source-coverage report, use a separate Clang build:
 
 ```sh

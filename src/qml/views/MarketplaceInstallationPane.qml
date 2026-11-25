@@ -375,7 +375,7 @@ Pane {
                     textFormat: Text.PlainText
                     font.bold: current
                     color: done ? Theme.success
-                        : current ? (root.downloadFailed || root.operation.phase === "stopped" ? Theme.danger : Theme.accent)
+                        : current ? (root.downloadFailed || root.operation.phase === "stopped" ? Theme.danger : Theme.accentText)
                         : Theme.textMuted
                 }
             }

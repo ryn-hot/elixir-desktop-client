@@ -599,7 +599,7 @@ Item {
             return Theme.accentSuccess
         }
         if (health === "missing_account" || health === "unsupported" || health === "unhealthy") {
-            return Theme.accent
+            return Theme.attention
         }
         return Theme.border
     }
@@ -663,7 +663,7 @@ Item {
         }
         if (status === "driver_too_old" || status === "driver_runtime_incompatible" ||
                 status === "ffmpeg_missing_support" || status === "permission_denied") {
-            return Theme.accent
+            return Theme.attention
         }
         return Theme.accentDanger
     }
@@ -944,7 +944,7 @@ Item {
             return Theme.accentDanger
         }
         if (status === "pending") {
-            return Theme.accent
+            return Theme.accentText
         }
         return Theme.textMuted
     }
@@ -986,7 +986,7 @@ Item {
 
     function mediaSegmentJobStatusColor(status) {
         if (status === "running" || status === "queued") {
-            return Theme.accent
+            return Theme.accentText
         }
         if (status === "succeeded") {
             return Theme.accentSuccess
@@ -1440,10 +1440,10 @@ Item {
 
     function reachabilityToneColor(state) {
         if (state === "forwarded_port") {
-            return Theme.accent
+            return Theme.accentText
         }
         if (state === "no_forwarded_port" || state === "unknown") {
-            return "#E6B85C"
+            return Theme.attention
         }
         return Theme.textPrimary
     }
@@ -1453,9 +1453,9 @@ Item {
             return "#D96B6B"
         }
         if (state === "direct" || state === "externally_managed") {
-            return "#E6B85C"
+            return Theme.attention
         }
-        return Theme.accent
+        return Theme.accentText
     }
 
     function refreshNetworkProtection() {
@@ -1720,7 +1720,7 @@ Item {
 
                 Label {
                     text: controlPlaneClient.authToken !== "" ? "Control plane authenticated" : "Control plane not signed in"
-                    color: controlPlaneClient.authToken !== "" ? Theme.accent : Theme.textMuted
+                    color: controlPlaneClient.authToken !== "" ? Theme.accentText : Theme.textMuted
                     font.pixelSize: 11
                     font.family: Theme.fontBody
                 }
@@ -2058,7 +2058,7 @@ Item {
                     }
                     contentItem: Label {
                         text: parent.text
-                        color: parent.enabled ? "#17120A" : Theme.textMuted
+                        color: parent.enabled ? Theme.textOnAccent : Theme.textMuted
                         font.pixelSize: 11
                         font.family: Theme.fontBody
                         horizontalAlignment: Text.AlignHCenter
@@ -2145,7 +2145,7 @@ Item {
                         }
                         contentItem: Label {
                             text: parent.text
-                            color: parent.enabled ? "#17120A" : Theme.textMuted
+                            color: parent.enabled ? Theme.textOnAccent : Theme.textMuted
                             font.pixelSize: 11
                             font.family: Theme.fontBody
                             horizontalAlignment: Text.AlignHCenter
@@ -2343,7 +2343,7 @@ Item {
                             delegate: Label {
                                 text: modelData.detail || modelData.code || ""
                                 color: modelData.status === "fail" ? "#D96B6B"
-                                       : modelData.status === "warn" ? "#E6B85C"
+                                       : modelData.status === "warn" ? Theme.attention
                                        : Theme.textMuted
                                 font.pixelSize: 11
                                 font.family: Theme.fontBody
@@ -2733,7 +2733,7 @@ Item {
                     placeholderText: root.importProviderIndex === 0 ? "Paste wg0.conf" : "Paste .ovpn"
                     wrapMode: TextEdit.NoWrap
                     color: Theme.textPrimary
-                    selectedTextColor: "#17120A"
+                    selectedTextColor: Theme.textOnAccent
                     selectionColor: Theme.accent
                     font.family: "Menlo"
                     font.pixelSize: 11
@@ -2772,7 +2772,7 @@ Item {
                         }
                         contentItem: Label {
                             text: parent.text
-                            color: parent.enabled ? "#17120A" : Theme.textMuted
+                            color: parent.enabled ? Theme.textOnAccent : Theme.textMuted
                             font.pixelSize: 11
                             font.family: Theme.fontBody
                             horizontalAlignment: Text.AlignHCenter
@@ -2809,8 +2809,8 @@ Item {
                         Label {
                             text: root.titleLabel(modelData.status)
                             color: modelData.status === "fail" ? "#D96B6B"
-                                   : modelData.status === "warn" ? "#E6B85C"
-                                   : Theme.accent
+                                   : modelData.status === "warn" ? Theme.attention
+                                   : Theme.accentText
                             font.pixelSize: 11
                             font.family: Theme.fontBody
                             Layout.preferredWidth: 112
@@ -2865,8 +2865,8 @@ Item {
                         Label {
                             text: root.titleLabel(modelData.status)
                             color: modelData.status === "fail" ? "#D96B6B"
-                                   : modelData.status === "warn" ? "#E6B85C"
-                                   : Theme.accent
+                                   : modelData.status === "warn" ? Theme.attention
+                                   : Theme.accentText
                             font.pixelSize: 11
                             font.family: Theme.fontBody
                             Layout.preferredWidth: 84
@@ -2892,8 +2892,8 @@ Item {
                         Label {
                             text: "WARP " + root.titleLabel(modelData.status)
                             color: modelData.status === "fail" ? "#D96B6B"
-                                   : modelData.status === "warn" ? "#E6B85C"
-                                   : Theme.accent
+                                   : modelData.status === "warn" ? Theme.attention
+                                   : Theme.accentText
                             font.pixelSize: 11
                             font.family: Theme.fontBody
                             Layout.preferredWidth: 112
@@ -4076,7 +4076,7 @@ Item {
                         border.color: root.sourceSuiteProviderEnabled(providerData)
                                       ? (root.sourceSuiteProviderHealth(providerData) === "healthy"
                                          ? Theme.accentSuccess
-                                         : Theme.accent)
+                                         : Theme.attention)
                                       : Theme.border
                         implicitHeight: suiteProviderRow.implicitHeight + Theme.spacingMedium * 2
 
@@ -4285,7 +4285,7 @@ Item {
                                  || animeSlowHardwareSwitch.checked
                         text: root.animeInferenceState().slowHardwareWarning
                               || "Enabling local AI on slower hardware can greatly increase acquisition times and resource use."
-                        color: Theme.accent
+                        color: Theme.attention
                         font.pixelSize: 11
                         font.family: Theme.fontBody
                         wrapMode: Text.WordWrap
@@ -4346,7 +4346,7 @@ Item {
                     Layout.fillWidth: true
                     radius: Theme.radiusMedium
                     color: Theme.backgroundCardRaised
-                    border.color: root.playbackHardwareWarnings().length > 0 ? Theme.accent : Theme.border
+                    border.color: root.playbackHardwareWarnings().length > 0 ? Theme.attention : Theme.border
                     implicitHeight: hardwareColumn.implicitHeight + Theme.spacingMedium * 2
 
                     ColumnLayout {
@@ -4360,7 +4360,7 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             text: root.playbackHardwareSummary()
-                            color: root.playbackHardwareWarnings().length > 0 ? Theme.accent : Theme.textSecondary
+                            color: root.playbackHardwareWarnings().length > 0 ? Theme.attention : Theme.textSecondary
                             font.pixelSize: 12
                             font.family: Theme.fontBody
                             wrapMode: Text.WordWrap

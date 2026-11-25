@@ -1062,14 +1062,14 @@ Item {
         if (tone === "success") return Theme.accentSuccessSoft
         if (tone === "danger") return Theme.accentDangerSoft
         if (tone === "info") return Theme.accentInfoSoft
-        return Theme.accentSoft
+        return Theme.attentionSoft
     }
 
     function summaryChipBorder(tone) {
         if (tone === "success") return Theme.accentSuccess
         if (tone === "danger") return Theme.accentDanger
         if (tone === "info") return Theme.accentInfo
-        return Theme.accent
+        return Theme.attention
     }
 
     function openAcquisitionProgress(subscriptionId) {
@@ -2051,7 +2051,7 @@ Item {
                             Layout.preferredWidth: 8
                             Layout.fillHeight: true
                             radius: 4
-                            color: Theme.accent
+                            color: Theme.attention
                         }
 
                         ColumnLayout {
@@ -2865,11 +2865,11 @@ Item {
                     }
                     background: Rectangle {
                         radius: Theme.radiusSmall
-                        color: Theme.accent
+                        color: Theme.accentDanger
                     }
                     contentItem: Label {
                         text: parent.text
-                        color: "#111111"
+                        color: Theme.textOnAccent
                         font.pixelSize: 12
                         font.family: Theme.fontBody
                         horizontalAlignment: Text.AlignHCenter
@@ -2986,11 +2986,11 @@ Item {
                     }
                     background: Rectangle {
                         radius: Theme.radiusSmall
-                        color: Theme.accent
+                        color: Theme.accentDanger
                     }
                     contentItem: Label {
                         text: parent.text
-                        color: "#111111"
+                        color: Theme.textOnAccent
                         font.pixelSize: 12
                         font.family: Theme.fontBody
                         horizontalAlignment: Text.AlignHCenter
@@ -3217,7 +3217,7 @@ Item {
                                         }
                                         contentItem: Label {
                                             text: parent.text
-                                            color: "#111111"
+                                            color: Theme.textOnAccent
                                             font.pixelSize: 12
                                             font.family: Theme.fontBody
                                             horizontalAlignment: Text.AlignHCenter

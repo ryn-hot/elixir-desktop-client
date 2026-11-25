@@ -191,7 +191,7 @@ Item {
             return Theme.accentDanger
         }
         if (code === "attention" || code === "needs_setup" || code === "needs_attention") {
-            return Theme.accent
+            return Theme.attention
         }
         if (code === "disabled") {
             return Theme.textMuted
@@ -208,7 +208,7 @@ Item {
             return Theme.accentDangerSoft
         }
         if (code === "attention" || code === "needs_setup" || code === "needs_attention") {
-            return Theme.accentSoft
+            return Theme.attentionSoft
         }
         if (code === "disabled") {
             return Theme.accentMutedSoft
@@ -222,7 +222,7 @@ Item {
             return Theme.accentDanger
         }
         if (code === "warning" || code === "attention") {
-            return Theme.accent
+            return Theme.attention
         }
         return Theme.accentInfo
     }
@@ -233,7 +233,7 @@ Item {
             return Theme.accentDangerSoft
         }
         if (code === "warning" || code === "attention") {
-            return Theme.accentSoft
+            return Theme.attentionSoft
         }
         return Theme.accentInfoSoft
     }
@@ -269,7 +269,7 @@ Item {
     function actionTextColor(kind) {
         var code = String(kind || "")
         if (code === "primary" || code === "info") {
-            return "#141414"
+            return code === "primary" ? Theme.textOnAccent : "#141414"
         }
         return Theme.textPrimary
     }
@@ -280,7 +280,7 @@ Item {
             return Theme.accentInfo
         }
         if (key === "seeded") {
-            return Theme.accent
+            return Theme.accentText
         }
         if (key === "observed") {
             return Theme.textMuted
@@ -2179,7 +2179,7 @@ Item {
                             onTextChanged: root.setActionPromptValue(parent.fieldKey, text)
                             color: Theme.textPrimary
                             placeholderTextColor: Theme.textMuted
-                            selectedTextColor: Theme.background
+                            selectedTextColor: Theme.textOnAccent
                             selectionColor: Theme.accent
                             background: Rectangle {
                                 radius: Theme.radiusMedium
@@ -2326,7 +2326,7 @@ Item {
                         onTextChanged: root.setActionSecretValue(parent.secretKey, text)
                         color: Theme.textPrimary
                         placeholderTextColor: Theme.textMuted
-                        selectedTextColor: Theme.background
+                        selectedTextColor: Theme.textOnAccent
                         selectionColor: Theme.accent
                         background: Rectangle {
                             radius: Theme.radiusMedium

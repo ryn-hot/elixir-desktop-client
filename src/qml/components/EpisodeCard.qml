@@ -44,13 +44,13 @@ Rectangle {
     function stateColor() {
         if (root.blocked || root.recoveryState === "blocked") return Theme.accentInfo
         if (root.available || root.recoveryState === "available") return Theme.accentSuccess
-        if (root.recoveryState === "review_needed") return Theme.accent
+        if (root.recoveryState === "review_needed") return Theme.attention
         if (root.recoveryState === "no_results" || root.recoveryState === "failed") return Theme.accentDanger
         if (root.recoveryState === "queued" ||
                 root.recoveryState === "searching" ||
                 root.recoveryState === "downloading" ||
                 root.recoveryState === "post_processing") return Theme.accentInfo
-        return Theme.accent
+        return Theme.attention
     }
 
     function stateFill() {
@@ -61,7 +61,7 @@ Rectangle {
                 root.recoveryState === "downloading" ||
                 root.recoveryState === "post_processing" ||
                 root.recoveryState === "blocked") return Theme.accentInfoSoft
-        return Theme.accentSoft
+        return Theme.attentionSoft
     }
 
     radius: Theme.radius4
