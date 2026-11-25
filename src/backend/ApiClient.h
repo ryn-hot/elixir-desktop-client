@@ -675,6 +675,8 @@ private:
         bool attachAuthorization = true;
         int retryCount = 0;
         quint64 generation = 0;
+        quint64 ticket = 0;
+        bool ticketFollowUp = false;
     };
 
     QString normalizeBaseUrl(const QString &value) const;
@@ -756,7 +758,7 @@ private:
     void finishRefreshSuccess(const QJsonObject &response, bool restoring);
     void finishRefreshFailure(const QString &error, bool restoring);
     void replayPendingRequests();
-    void failPendingRequests(const QString &error);
+    void failPendingRequests(const QString &error, bool dropped = false);
     void cancelOutstandingRequests(const QString &reason);
     void clearAuthenticationState(bool clearRefreshToken);
     bool applyTokenResponse(const QJsonObject &response, QString *error);
@@ -919,4 +921,39 @@ private:
     QString m_acquisitionReleasesQueuedState;
     QString m_acquisitionReleasesQueuedSubscriptionId;
     int m_acquisitionReleasesQueuedLimit = 50;
+
+    // Request tickets tie the requests one user action causes to one "finished" signal.
+    // How they work and what `result` holds is at the top of ApiClientTickets.cpp.
+public:
+    Q_INVOKABLE quint64 beginRequestTicket();
+    Q_INVOKABLE void endRequestTicket(quint64 ticket);
+
+signals:
+    void requestFinished(quint64 ticket, bool ok, const QVariantMap &result);
+
+private:
+    struct TicketState {
+        int outstanding = 0;
+        int requests = 0;
+        bool open = true;
+        bool cancelled = false;
+        QVariantList failures;
+    };
+    // What is in force right now: a ticket a screen opened, or the handlers of a request.
+    struct TicketScope {
+        quint64 ticket = 0;
+        bool followUp = false;
+        bool handler = false;
+    };
+
+    void adoptTicket(PendingRequest &request);
+    void finishTicketRequest(const PendingRequest &request, const std::function<void()> &handlers);
+    void settleTicketRequest(const PendingRequest &request, bool cancelled);
+    void noteTicketFailure(const QString &endpoint, const QString &error);
+    void finishTicketIfDone(quint64 ticket);
+
+    QHash<quint64, TicketState> m_tickets;
+    QList<TicketScope> m_ticketScopes;
+    quint64 m_lastTicket = 0;
+    bool m_ticketFailuresWatched = false;
 };

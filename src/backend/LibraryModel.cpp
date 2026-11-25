@@ -1,11 +1,37 @@
 #include "backend/LibraryModel.h"
 
+#include "backend/KeyedDiff.h"
+
 #include <QJsonValue>
 #include <QMetaType>
 #include <QQmlEngine>
 #include <QUrl>
 
 #include <algorithm>
+
+namespace {
+
+// The roles whose values differ between two versions of the same item.
+QList<int> changedRoles(const MediaItem &before, const MediaItem &after) {
+    QList<int> roles;
+    if (before.title != after.title) roles.append(MediaRoles::TitleRole);
+    if (before.type != after.type) roles.append(MediaRoles::TypeRole);
+    if (before.year != after.year) roles.append(MediaRoles::YearRole);
+    if (before.posterUrl != after.posterUrl) roles.append(MediaRoles::PosterRole);
+    if (before.backdropUrl != after.backdropUrl) roles.append(MediaRoles::BackdropRole);
+    if (before.overview != after.overview) roles.append(MediaRoles::OverviewRole);
+    if (before.genres != after.genres) roles.append(MediaRoles::GenresRole);
+    if (before.progress != after.progress) roles.append(MediaRoles::ProgressRole);
+    if (before.runtimeSeconds != after.runtimeSeconds) roles.append(MediaRoles::RuntimeRole);
+    if (before.lastPlayedAt != after.lastPlayedAt) roles.append(MediaRoles::LastPlayedAtRole);
+    if (before.updatedAt != after.updatedAt) roles.append(MediaRoles::UpdatedAtRole);
+    if (before.trackedByManager != after.trackedByManager) roles.append(MediaRoles::TrackedByManagerRole);
+    if (before.canStopTracking != after.canStopTracking) roles.append(MediaRoles::CanStopTrackingRole);
+    if (before.managerLabel != after.managerLabel) roles.append(MediaRoles::ManagerLabelRole);
+    return roles;
+}
+
+}  // namespace
 
 MediaFilterModel::MediaFilterModel(QObject *parent)
     : QSortFilterProxyModel(parent) {
@@ -87,6 +113,38 @@ bool MediaFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &source
         }
     }
     return true;
+}
+
+// Items that compare equal (the same update time, year or title) keep the order the server sent
+// them in. Sorting everything at once already gives that order; saying it here makes a row that
+// is put in or changed on its own land in the same place, so a shelf shows one order however it
+// got there.
+bool MediaFilterModel::lessThan(const QModelIndex &sourceLeft, const QModelIndex &sourceRight) const {
+    if (QSortFilterProxyModel::lessThan(sourceLeft, sourceRight)) {
+        return true;
+    }
+    if (QSortFilterProxyModel::lessThan(sourceRight, sourceLeft)) {
+        return false;
+    }
+    // For a descending sort Qt asks the question with the two rows swapped.
+    return sortOrder() == Qt::AscendingOrder ? sourceLeft.row() < sourceRight.row()
+                                             : sourceLeft.row() > sourceRight.row();
+}
+
+bool MediaFilterModel::isOutOfOrder(int sourceRow) const {
+    const QModelIndex source = sourceModel()->index(sourceRow, 0);
+    const QModelIndex shown = mapFromSource(source);
+    if (!shown.isValid() || !filterAcceptsRow(sourceRow, QModelIndex())) {
+        // Not shown here, or about to leave: its place here does not matter.
+        return false;
+    }
+    const auto sortsBefore = [this](const QModelIndex &first, const QModelIndex &second) {
+        return sortOrder() == Qt::AscendingOrder ? lessThan(first, second) : lessThan(second, first);
+    };
+    if (shown.row() > 0 && sortsBefore(source, mapToSource(index(shown.row() - 1, 0)))) {
+        return true;
+    }
+    return shown.row() + 1 < rowCount() && sortsBefore(mapToSource(index(shown.row() + 1, 0)), source);
 }
 
 LibraryModel::LibraryModel(QObject *parent)
@@ -297,17 +355,111 @@ void LibraryModel::setFilterMode(const QString &value) {
     emit filterModeChanged();
 }
 
+// Takes the server's list and ends with exactly the rows, in exactly the order, that replacing
+// everything would give. It gets there by row: items that left are removed, new ones are put in,
+// and an item that is still there keeps its row and is told which of its values changed. So a
+// shelf keeps its cards and its place when the library is fetched again.
+//
+// An item that changed place in the server's order is taken out and put back, never moved. The
+// shelves read this model through sorting proxies, and a proxy answers a move in its source with
+// a layout change that views treat as a reset.
+//
+// The same is done for an item whose new values change its place on a shelf (watched again, so
+// first in Continue Watching). Told only "this row changed", a proxy re-sorts with a layout
+// change; a view keeps its cards through that but hands them different items, so every card
+// between the old and the new place swaps its picture. Taken out and put back, only that one
+// item's card is made again and the others keep what they show.
+//
+// Should a handler hand in another list while this one is still being taken in, that list waits
+// and is taken in next; only the newest one waiting is kept.
 void LibraryModel::setItems(const QVariantList &items) {
-    beginResetModel();
-    m_items.clear();
-    m_items.reserve(items.size());
+    if (m_applying) {
+        m_waitingList = items;
+        m_listWaiting = true;
+        return;
+    }
+    m_applying = true;
+    applyItems(items);
+    while (m_listWaiting) {
+        const QVariantList waiting = m_waitingList;
+        m_listWaiting = false;
+        m_waitingList.clear();
+        applyItems(waiting);
+    }
+    m_applying = false;
+}
+
+void LibraryModel::applyItems(const QVariantList &items) {
+    QVector<MediaItem> next;
+    next.reserve(items.size());
     for (const QVariant &value : items) {
         const QVariantMap map = value.toMap();
         if (!map.isEmpty()) {
-            m_items.push_back(itemFromVariant(map));
+            next.push_back(itemFromVariant(map));
         }
     }
-    endResetModel();
+
+    QStringList before;
+    before.reserve(m_items.size());
+    for (const MediaItem &item : std::as_const(m_items)) {
+        before.append(item.id);
+    }
+    QStringList after;
+    after.reserve(next.size());
+    for (const MediaItem &item : std::as_const(next)) {
+        after.append(item.id);
+    }
+
+    const KeyedDiff::Plan plan = KeyedDiff::plan(before, after, KeyedDiff::Reorder::RemoveAndInsert);
+    if (plan.reset) {
+        // Nothing to keep: the first list, an emptied library, another server, or ids that
+        // cannot tell items apart.
+        beginResetModel();
+        m_items = next;
+        endResetModel();
+        emit countChanged();
+        return;
+    }
+
+    for (const KeyedDiff::Op &op : plan.ops) {
+        if (op.kind == KeyedDiff::Op::Remove) {
+            beginRemoveRows(QModelIndex(), op.first, op.last);
+            m_items.remove(op.first, op.last - op.first + 1);
+            endRemoveRows();
+        } else if (op.kind == KeyedDiff::Op::Insert) {
+            beginInsertRows(QModelIndex(), op.first, op.last);
+            for (int row = op.first; row <= op.last; ++row) {
+                m_items.insert(row, next.at(row));
+            }
+            endInsertRows();
+        }
+    }
+
+    // Every row is now in its final place. Each kept row whose values changed is handled on its
+    // own, so the shelves are in step with the model before the next row is looked at.
+    for (int row = 0; row < next.size(); ++row) {
+        if (plan.fresh.at(row)) {
+            continue;
+        }
+        const QList<int> roles = changedRoles(m_items.at(row), next.at(row));
+        if (roles.isEmpty()) {
+            continue;
+        }
+        m_items[row] = next.at(row);
+        if (!outOfOrderOnAnyShelf(row)) {
+            emit dataChanged(index(row), index(row), roles);
+            continue;
+        }
+        const MediaItem item = m_items.at(row);
+        beginRemoveRows(QModelIndex(), row, row);
+        m_items.removeAt(row);
+        endRemoveRows();
+        beginInsertRows(QModelIndex(), row, row);
+        m_items.insert(row, item);
+        endInsertRows();
+    }
+
+    // Sent after every list, as before: Home reads its first item again when this fires.
     emit countChanged();
 }
 
@@ -562,6 +714,15 @@ QStringList LibraryModel::extractGenres(const QVariantMap &map, const QVariantMa
     }
 
     return genres;
+}
+
+bool LibraryModel::outOfOrderOnAnyShelf(int row) const {
+    for (const MediaFilterModel *shelf : {&m_allModel, &m_moviesModel, &m_seriesModel, &m_animeModel, &m_continueModel, &m_searchModel}) {
+        if (shelf->isOutOfOrder(row)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void LibraryModel::applySearchQuery() {

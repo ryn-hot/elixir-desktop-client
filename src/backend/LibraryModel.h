@@ -48,6 +48,10 @@ public:
 
     int count() const;
 
+    // True when this model shows the source row and the row no longer sits between its
+    // neighbours in this model's order.
+    bool isOutOfOrder(int sourceRow) const;
+
 signals:
     void typeFilterChanged();
     void searchQueryChanged();
@@ -56,6 +60,7 @@ signals:
 
 protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override;
+    bool lessThan(const QModelIndex &sourceLeft, const QModelIndex &sourceRight) const override;
 
 private:
     QString m_typeFilter;
@@ -123,6 +128,8 @@ private:
     void applySearchQuery();
     void applySortMode();
     void applyFilterMode();
+    void applyItems(const QVariantList &items);
+    bool outOfOrderOnAnyShelf(int row) const;
 
     QVector<MediaItem> m_items;
     MediaFilterModel m_allModel;
@@ -135,4 +142,7 @@ private:
     QString m_searchQuery;
     QString m_sortMode = "recent";
     QString m_filterMode = "all";
+    bool m_applying = false;
+    bool m_listWaiting = false;
+    QVariantList m_waitingList;
 };

@@ -12,6 +12,8 @@
 #include <QtQml>
 #include <QtQuickTest/quicktest.h>
 
+#include "backend/LibraryModel.h"
+
 // Test-only monotonic timing. Never client telemetry or a source/permission fact.
 class MarketplaceRenderClock final : public QObject {
   Q_OBJECT
@@ -37,6 +39,10 @@ public slots:
                               QStringLiteral("/../../src/qml/Theme.qml");
     qmlRegisterSingletonType(QUrl::fromLocalFile(themePath), "Elixir", 1, 0,
                              "Theme");
+    // The app hands its one library model to QML by name. A test makes its own, so that the
+    // real model, its sorted shelves and the real screens are tested together.
+    // KeyedListModel needs no line here: it registers itself wherever it is built in.
+    qmlRegisterType<LibraryModel>("Elixir.Testing", 1, 0, "LibraryModel");
   }
 
   void qmlEngineAvailable(QQmlEngine *engine) {

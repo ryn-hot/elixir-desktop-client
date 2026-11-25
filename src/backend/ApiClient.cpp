@@ -5972,6 +5972,7 @@ void ApiClient::sendRequest(
     request.allowNonJson = allowNonJson;
     request.attachAuthorization = !isPublicAuthPath(path);
     request.generation = m_requestGeneration;
+    adoptTicket(request);
 
     const bool isProfileSelection = path.startsWith("/api/v1/profiles/")
         && path.endsWith("/select");
@@ -6008,6 +6009,7 @@ void ApiClient::sendRequest(
 
 void ApiClient::dispatchRequest(PendingRequest request) {
     if (request.generation != m_requestGeneration) {
+        settleTicketRequest(request, true);
         return;
     }
 
@@ -6072,6 +6074,7 @@ void ApiClient::dispatchRequest(PendingRequest request) {
         [this, reply, boundedMarketplace, request = std::move(request)]() mutable {
             m_activeReplies.remove(reply);
             if (request.generation != m_requestGeneration) {
+                settleTicketRequest(request, true);
                 reply->deleteLater();
                 return;
             }
@@ -6105,6 +6108,7 @@ void ApiClient::dispatchRequest(PendingRequest request) {
             }
 
             if (!request.onSuccess) {
+                settleTicketRequest(request, false);
                 reply->deleteLater();
                 return;
             }
@@ -6115,7 +6119,7 @@ void ApiClient::dispatchRequest(PendingRequest request) {
                 if (request.allowNonJson) {
                     qInfo() << "API response (non-JSON)" << request.path << "bytes"
                             << payload.size();
-                    request.onSuccess(QJsonDocument());
+                    finishTicketRequest(request, [&request]() { request.onSuccess(QJsonDocument()); });
                     reply->deleteLater();
                     return;
                 }
@@ -6130,13 +6134,14 @@ void ApiClient::dispatchRequest(PendingRequest request) {
                 return;
             }
 
-            request.onSuccess(doc);
+            finishTicketRequest(request, [&request, &doc]() { request.onSuccess(doc); });
             reply->deleteLater();
         });
 }
 
 void ApiClient::queueForRefresh(PendingRequest request) {
     if (request.generation != m_requestGeneration) {
+        settleTicketRequest(request, true);
         return;
     }
     if (m_pendingRequests.size() >= kMaxPendingAuthRequests) {
@@ -6248,13 +6253,14 @@ void ApiClient::replayPendingRequests() {
     m_pendingRequests.clear();
     for (PendingRequest &request : pending) {
         if (request.generation != m_requestGeneration) {
+            settleTicketRequest(request, true);
             continue;
         }
         dispatchRequest(std::move(request));
     }
 }
 
-void ApiClient::failPendingRequests(const QString &error) {
+void ApiClient::failPendingRequests(const QString &error, bool dropped) {
     QList<PendingRequest> pending = std::move(m_pendingRequests);
     m_pendingRequests.clear();
     for (const PendingRequest &request : pending) {
@@ -6263,6 +6269,16 @@ void ApiClient::failPendingRequests(const QString &error) {
             {"code", "auth_refresh_failed"},
             {"message", error},
         };
+        if (dropped) {
+            // Signed out, or the profile or server changed, while this request waited. Callers
+            // hear the same error as before; a ticket is told it was cancelled, as it is for a
+            // request that was already on its way.
+            PendingRequest untracked = request;
+            untracked.ticket = 0;
+            emitRequestError(untracked, detail, error);
+            settleTicketRequest(request, true);
+            continue;
+        }
         emitRequestError(request, detail, error);
     }
 }
@@ -6300,7 +6316,7 @@ void ApiClient::cancelOutstandingRequests(const QString &reason) {
             reply->abort();
         }
     }
-    failPendingRequests(reason);
+    failPendingRequests(reason, true);
 }
 
 void ApiClient::clearAuthenticationState(bool clearRefreshToken) {
@@ -6445,12 +6461,14 @@ void ApiClient::emitRequestError(
     const PendingRequest &request,
     const QVariantMap &errorDetail,
     const QString &message) {
-    if (request.onError) {
-        request.onError(message);
-    }
-    if (request.path == "/api/v1/play") {
-        emit playbackFailed(errorDetail);
-    }
-    emit requestFailedDetailed(request.path, errorDetail);
-    emit requestFailed(request.path, message);
+    finishTicketRequest(request, [this, &request, &errorDetail, &message]() {
+        if (request.onError) {
+            request.onError(message);
+        }
+        if (request.path == "/api/v1/play") {
+            emit playbackFailed(errorDetail);
+        }
+        emit requestFailedDetailed(request.path, errorDetail);
+        emit requestFailed(request.path, message);
+    });
 }

@@ -50,6 +50,10 @@
 //                   "frames": true, because taking pictures stalls the drawing. Its wait_for
 //                   is counted from the end of the actions, and "actions_ms" says how long
 //                   they took. A step may take at most 400 pictures.
+//                   A step may also have "record": an object of names and QML expressions.
+//                   Each expression is worked out once the step has settled, just before its
+//                   picture, and its value is saved under "recorded" in the step's result: a
+//                   scroll position, a count, anything that turns into JSON.
 //   --stay          keep the app open after the plan has run.
 //   --size          window size for the plan, for example 1280x720.
 
@@ -63,6 +67,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJSValue>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -169,6 +174,7 @@ struct Step {
   bool capture = true;
   bool frames = true;
   QJsonArray actions;
+  QJsonObject record;
 };
 
 struct Config {
@@ -535,7 +541,8 @@ bool readPlan(const QString &path, QString *why) {
   static const QRegularExpression safeName(
       QStringLiteral("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"));
   static const QSet<QString> known{"name",       "eval",    "wait_for", "settle_ms",
-                                   "timeout_ms", "capture", "frames",   "do"};
+                                   "timeout_ms", "capture", "frames",   "do",
+                                   "record"};
   QSet<QString> names;
   int number = 0;
   for (const QJsonValue &value : document.array()) {
@@ -594,6 +601,17 @@ bool readPlan(const QString &path, QString *why) {
       }
       if (pictures > 400) {
         return bad(QStringLiteral("more than 400 pictures in one step"));
+      }
+    }
+    if (object.contains("record")) {
+      if (!object.value("record").isObject()) {
+        return bad(QStringLiteral("\"record\" must be an object of names and expressions"));
+      }
+      step.record = object.value("record").toObject();
+      for (auto it = step.record.begin(); it != step.record.end(); ++it) {
+        if (!safeName.match(it.key()).hasMatch() || !it.value().isString()) {
+          return bad(QStringLiteral("\"record\" needs plain names, each with an expression as text"));
+        }
       }
     }
     if (!safeName.match(step.name).hasMatch() || step.name == QLatin1String(kAfterThePlan)) {
@@ -698,6 +716,21 @@ void settleAndCapture(QQuickWindow *window, int index, QJsonObject result) {
       stopMeter(&result);
     }
     result.insert("window_shown_at_end", window->isExposed());
+    if (!step.record.isEmpty()) {
+      QJsonObject recorded;
+      for (auto it = step.record.begin(); it != step.record.end(); ++it) {
+        QString error;
+        QVariant value = evaluate(window, it.value().toString(), &error);
+        if (!error.isEmpty()) {
+          addError(&result, QStringLiteral("record %1: %2").arg(it.key(), error));
+        }
+        if (value.userType() == qMetaTypeId<QJSValue>()) {
+          value = value.value<QJSValue>().toVariant();
+        }
+        recorded.insert(it.key(), QJsonValue::fromVariant(value));
+      }
+      result.insert("recorded", recorded);
+    }
     if (step.capture) {
       const QImage image = window->grabWindow();
       const QString path = g.captureDir + '/' + step.name + ".png";

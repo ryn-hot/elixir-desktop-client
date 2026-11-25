@@ -48,6 +48,23 @@ cmake -S . -B build-coverage -DBUILD_TESTING=ON -DELIXIR_ENABLE_CLIENT_COVERAGE=
 cmake --build build-coverage --target elixir-client-coverage
 ```
 
+## Building blocks for screens
+
+Two parts of the C++ layer exist so that a screen does not jump or go grey when its data is
+fetched again.
+
+- **Lists that keep their rows.** `KeyedListModel` (in QML: `import Elixir 1.0`) is given the
+  whole list again after every refresh. It matches rows to the old ones by key and tells the
+  view only what changed, so a row that is still there keeps its item on screen and the view
+  keeps its scroll position. A plain list handed to a `Repeater` or `ListView` rebuilds every
+  row instead. How to use it is at the top of `src/backend/KeyedListModel.h`. The library model
+  behind Home updates the same way.
+- **Request tickets.** Wrap any existing `apiClient` call in `beginRequestTicket()` and
+  `endRequestTicket(ticket)`, and `requestFinished(ticket, ok, result)` arrives once when
+  everything that call caused has finished. That ties an answer to the click that asked for it,
+  where the shared `requestFailed` signal and the shared busy flags cannot. The rules and the
+  fields of `result` are at the top of `src/backend/ApiClientTickets.cpp`.
+
 ## Run
 
 ```

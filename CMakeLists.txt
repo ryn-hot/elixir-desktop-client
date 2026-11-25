@@ -38,6 +38,7 @@ qt_standard_project_setup()
 set(SOURCES
     src/main.cpp
     src/backend/ControlPlaneClient.cpp
+    src/backend/KeyedListModel.cpp
     src/backend/LibraryModel.cpp
     src/backend/PlayerController.cpp
     src/backend/ServerDiscovery.cpp
@@ -48,6 +49,7 @@ set(SOURCES
 add_library(elixir-client-auth STATIC
     src/backend/ApiClient.cpp
     src/backend/ApiClientMarketplace.cpp
+    src/backend/ApiClientTickets.cpp
     src/backend/CredentialStore.cpp
     src/backend/SessionManager.cpp
 )
@@ -170,12 +172,24 @@ if(BUILD_TESTING)
     qt_add_executable(elixir-client-foundation-tests
         tests/TestFoundationTests.cpp
     )
+    # The models are built into the test programs from source, as they are into the app.
+    qt_add_executable(elixir-client-model-tests
+        tests/ModelTests.cpp
+        src/backend/KeyedListModel.cpp
+        src/backend/LibraryModel.cpp
+    )
     qt_add_executable(elixir-client-qml-tests
         tests/QmlTestRunner.cpp
+        src/backend/KeyedListModel.cpp
+        src/backend/LibraryModel.cpp
         resources/qml.qrc
     )
     qt_add_executable(elixir-auth-tests
         tests/AuthTransportTests.cpp
+    )
+    qt_add_executable(elixir-client-ticket-tests
+        tests/RequestTicketTests.cpp
+        tests/support/LocalHttpServer.h
     )
     qt_add_executable(elixir-auth-real-server-tests
         tests/RealServerAuthTests.cpp
@@ -207,6 +221,11 @@ if(BUILD_TESTING)
     qt_add_executable(elixir-client-live-playback-real-server-tests
         tests/RealServerLivePlaybackTests.cpp
     )
+    target_include_directories(elixir-client-model-tests PRIVATE src)
+    target_include_directories(elixir-client-qml-tests PRIVATE src)
+    target_link_libraries(
+        elixir-client-model-tests
+        PRIVATE Qt6::Test Qt6::Core Qt6::Gui Qt6::Qml)
     target_include_directories(elixir-auth-tests PRIVATE src)
     target_include_directories(elixir-auth-real-server-tests PRIVATE src)
     target_link_libraries(
@@ -219,6 +238,8 @@ if(BUILD_TESTING)
         elixir-client-qml-tests
         PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/qml")
     target_link_libraries(elixir-auth-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
+    target_include_directories(elixir-client-ticket-tests PRIVATE src tests)
+    target_link_libraries(elixir-client-ticket-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
     target_link_libraries(
         elixir-auth-real-server-tests
         PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
@@ -241,6 +262,8 @@ if(BUILD_TESTING)
                 Qt6::Quick Qt6::Network)
     set_target_properties(
         elixir-client-foundation-tests
+        elixir-client-model-tests
+        elixir-client-ticket-tests
         elixir-client-qml-tests
         elixir-auth-tests
         elixir-auth-real-server-tests
@@ -259,6 +282,10 @@ if(BUILD_TESTING)
 
     add_test(NAME c10-foundation COMMAND elixir-client-foundation-tests)
     add_test(NAME c10-qml COMMAND elixir-client-qml-tests)
+    add_test(NAME keyed-models COMMAND elixir-client-model-tests)
+    set_tests_properties(keyed-models PROPERTIES TIMEOUT 60 LABELS "client;foundation")
+    add_test(NAME request-tickets COMMAND elixir-client-ticket-tests)
+    set_tests_properties(request-tickets PROPERTIES TIMEOUT 60 LABELS "client;auth")
     add_test(NAME a13-auth-transport COMMAND elixir-auth-tests)
     add_test(NAME marketplace-full-app-offline
         COMMAND elixir-marketplace-full-app-tests --offline)
@@ -372,6 +399,14 @@ if(BUILD_TESTING)
     set_tests_properties(shared-buttons-qml connect-sign-in-qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 30
+        LABELS "client;qml")
+    add_test(
+        NAME pages-keep-their-place-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_PagesKeepTheirPlace.qml")
+    set_tests_properties(pages-keep-their-place-qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+        TIMEOUT 60
         LABELS "client;qml")
     add_test(
         NAME marketplace-packaged-native-qml
