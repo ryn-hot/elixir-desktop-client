@@ -48,6 +48,31 @@ cmake -S . -B build-coverage -DBUILD_TESTING=ON -DELIXIR_ENABLE_CLIENT_COVERAGE=
 cmake --build build-coverage --target elixir-client-coverage
 ```
 
+## Two looks
+
+The app has two looks while its screens are being rebuilt, and a switch between them that is
+remembered between runs (off by default):
+
+- **The classic look** is the frame the app has always had: `src/qml/ClassicFrame.qml`, with
+  `components/Sidebar.qml` and `components/TopBar.qml`.
+- **The Glasshouse look** is the new frame: `src/qml/glasshouse/Frame.qml`, a frosted sidebar and
+  toolbar around the same pages. Each sidebar destination has its own page stack, kept when you
+  leave it. The files beside it (`Tokens`, `Glass`, `Icon`, `NavItem` and the rest) are the
+  approved design's building blocks, for the frame now and the rebuilt screens later.
+
+`src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
+new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar
+switches back. Both frames offer `main.qml` the same few names (`navigationStack`, `sidebarItem`,
+`goHome()` and so on), so tests and tools work with either.
+
+The window reads the stored choice before it builds a frame, so only one frame is ever built at
+a start. If the new frame cannot be loaded it goes back to the classic look and remembers that.
+A switch builds the other frame from nothing: pages and the library search start again; which
+downloads you have already seen is carried over.
+
+The blur needs the graphics card; without one (the software renderer the tests use) the glass is
+a plain tint. On a Mac the new frame runs under the title bar when Qt is 6.9 or newer.
+
 ## Building blocks for screens
 
 Two parts of the C++ layer exist so that a screen does not jump or go grey when its data is

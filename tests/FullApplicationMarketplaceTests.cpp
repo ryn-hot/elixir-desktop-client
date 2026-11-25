@@ -71,6 +71,7 @@ public:
 };
 struct Fixture {
   bool live = false;
+  bool newLook = false; // start with the new look already stored
   QString server = QStringLiteral("http://127.0.0.1:1");
   QString email, extension, release, captures, privateRoot;
   std::shared_ptr<VolatileFixtureVault> vault =
@@ -540,6 +541,77 @@ private slots:
     std::fflush(stdout);
   }
 
+  // The look switch in the real window, signed out: the other frame is loaded from the app's
+  // own resources, the same sign-in page opens inside it, and the choice is stored in this
+  // test's private settings.
+  void offline_look_switch_swaps_the_frame_and_is_remembered() {
+    QVERIFY(!fixture.live);
+    const auto frame = [&] { return window->property("frame").value<QObject *>(); };
+    const auto frameName = [&] {
+      return frame() ? frame()->objectName() : QStringLiteral("none");
+    };
+    const auto stored = [&] {
+      QSettings preferences(QSettings::IniFormat, QSettings::UserScope,
+                            "ElixirMedia", "Elixir");
+      preferences.setFallbacksEnabled(false);
+      return preferences.value("appearance/glasshouse");
+    };
+    QCOMPARE(frameName(), QString("classicFrame"));
+    QVERIFY(!window->property("glasshouseLook").toBool());
+    QVERIFY(!stored().toBool());
+    QCOMPARE(window->property("framesBuilt").toInt(), 1);
+    // A library search in force: each look has a box of its own, so a switch ends it.
+    auto *library = qmlEngine(window)
+                        ->rootContext()
+                        ->contextProperty("libraryModel")
+                        .value<QObject *>();
+    QVERIFY(library && library->setProperty("searchQuery", "tide"));
+    // What the classic sidebar's "Try the new look" row asks of its frame.
+    QVERIFY(QMetaObject::invokeMethod(frame(), "lookRequested",
+                                      Q_ARG(bool, true)));
+    QVERIFY(until(
+        [&] {
+          return frameName() == "glasshouseFrame" &&
+                 currentPage() == "connectView" && navigationIdle();
+        },
+        5000));
+    QVERIFY(window->property("glasshouseLook").toBool());
+    QCOMPARE(window->property("framesBuilt").toInt(), 2);
+    QCOMPARE(library->property("searchQuery").toString(), QString());
+    QVERIFY(item("connectAccountEmail") && item("connectAccountPassword") &&
+            item("connectSignIn"));
+    QVERIFY(client->authToken().isEmpty() && !client->hasRefreshToken());
+    QVERIFY(until([&] { return stored().toBool(); }, 5000));
+    // And back, as the new sidebar's "Classic look" row asks.
+    QVERIFY(QMetaObject::invokeMethod(frame(), "lookRequested",
+                                      Q_ARG(bool, false)));
+    QVERIFY(until(
+        [&] {
+          return frameName() == "classicFrame" &&
+                 currentPage() == "connectView" && navigationIdle();
+        },
+        5000));
+    QVERIFY(!window->property("glasshouseLook").toBool());
+    QCOMPARE(window->property("framesBuilt").toInt(), 3);
+    QVERIFY(item("connectSignIn"));
+    QVERIFY(until([&] { return stored().isValid() && !stored().toBool(); },
+                  5000));
+  }
+
+  // Started with the new look stored: the window builds that frame and no other. (The first
+  // version built the classic frame first, at every start, and threw it away.)
+  void offline_stored_new_look_builds_one_frame() {
+    QVERIFY(!fixture.live && fixture.newLook);
+    auto *frame = window->property("frame").value<QObject *>();
+    QVERIFY(frame);
+    QCOMPARE(frame->objectName(), QString("glasshouseFrame"));
+    QVERIFY(window->property("glasshouseLook").toBool());
+    QCOMPARE(window->property("framesBuilt").toInt(), 1);
+    QCOMPARE(currentPage(), QString("connectView"));
+    QTest::qWait(100);
+    QCOMPARE(window->property("framesBuilt").toInt(), 1);
+  }
+
 private:
   bool navigationIdle() const {
     const auto *stack = window->property("navigationStack").value<QObject *>();
@@ -697,12 +769,18 @@ namespace {
 void scheduleTests() {
   QTimer::singleShot(0, QCoreApplication::instance(), [] {
     FullApplicationMarketplaceTests tests;
-    const QStringList arguments{
+    QStringList arguments{
         QStringLiteral("elixir-marketplace-full-app-tests"),
         fixture.live
             ? QStringLiteral(
                   "protected_owner_setup_navigation_and_install_opt_in")
             : QStringLiteral("offline_real_bootstrap_is_credential_isolated")};
+    if (fixture.newLook)
+      arguments = {arguments.first(),
+                   QStringLiteral("offline_stored_new_look_builds_one_frame")};
+    else if (!fixture.live)
+      arguments << QStringLiteral(
+          "offline_look_switch_swaps_the_frame_and_is_remembered");
     QCoreApplication::exit(QTest::qExec(&tests, arguments));
   });
 }
@@ -711,10 +789,13 @@ Q_COREAPP_STARTUP_FUNCTION(scheduleTests)
 
 int main(int argc, char *argv[]) {
   if (argc != 2 || (QByteArray(argv[1]) != "--offline" &&
+                    QByteArray(argv[1]) != "--offline-new-look" &&
                     QByteArray(argv[1]) != "--protected" &&
                     QByteArray(argv[1]) != "--validate-input"))
     return 2;
-  fixture.live = QByteArray(argv[1]) != "--offline";
+  // --offline-new-look is --offline with the new look already chosen in the stored settings.
+  fixture.newLook = QByteArray(argv[1]) == "--offline-new-look";
+  fixture.live = QByteArray(argv[1]) != "--offline" && !fixture.newLook;
   // Inherited production automation must never override the explicit fixture
   // URL or introduce real credentials/playback into this test process.
   const auto environment = QProcessEnvironment::systemEnvironment();
@@ -748,6 +829,8 @@ int main(int argc, char *argv[]) {
   preferences.setFallbacksEnabled(false);
   preferences.setValue("session/baseUrl", fixture.server);
   preferences.setValue("session/registryUrl", fixture.server);
+  if (fixture.newLook)
+    preferences.setValue("appearance/glasshouse", true);
   preferences.sync();
   if (preferences.status() != QSettings::NoError)
     return 2;

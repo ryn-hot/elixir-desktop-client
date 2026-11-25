@@ -19,6 +19,7 @@ Rectangle {
     signal acquisitionRequested()
     signal extensionsRequested()
     signal settingsRequested()
+    signal newLookRequested()
 
     property string currentView: "home"
     property int acquisitionBadgeCount: 0
@@ -167,6 +168,16 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 0
             
+            SidebarItem {
+                objectName: "navigation_new_look"
+                Layout.fillWidth: true
+                label: "Try the new look"
+                iconSource: "qrc:/icons/animation.svg"
+                collapsed: root.collapsed
+                isActive: false
+                onClicked: root.newLookRequested()
+            }
+
             SidebarItem {
                 objectName: "navigation_settings"
                 Layout.fillWidth: true

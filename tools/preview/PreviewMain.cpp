@@ -19,11 +19,15 @@
 // It is built only with -DELIXIR_BUILD_PREVIEW=ON and is never packaged.
 //
 // usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] [--signed-out]
+//                             [--look classic|glasshouse]
 //                              [--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]
 //
 //   --server        the stand-in server. Must be http://127.0.0.1:<port>, and not port 44301.
 //   --root          private folder for settings and the log (default: <temp>/elixir-client-preview).
 //                   It must be new, or a folder an earlier preview run made.
+//   --look          which look to start in: classic (the default) or glasshouse. It is written
+//                   to the private settings before the app starts, where the app itself keeps
+//                   the choice.
 //   --signed-out    start at the sign-in screen. Without it the app starts signed in as the
 //                   stand-in's sample person.
 //   --capture-plan  a JSON list of steps to run once the window is up. Each step may have:
@@ -181,6 +185,7 @@ struct Config {
   QUrl server;
   QString root;
   bool signedOut = false;
+  bool glasshouseLook = false;
   bool stay = false;
   QString captureDir;
   QList<Step> steps;
@@ -204,13 +209,17 @@ const char kAfterThePlan[] = "after-the-plan";
 // figures are for comparing one build with another on the same computer, not absolutes.
 struct FrameMeter {
   bool running = false;
+  qint64 started = 0;
   qint64 last = 0;
   QList<qint64> gaps; // nanoseconds
+  QList<qint64> ends; // when each gap ended, nanoseconds since the meter started
 } g_meter;
 
 void startMeter(QQuickWindow *window) {
   g_meter.gaps.clear();
+  g_meter.ends.clear();
   g_meter.last = g_clock.nsecsElapsed();
+  g_meter.started = g_meter.last;
   g_meter.running = true;
   window->update();
 }
@@ -220,16 +229,27 @@ void stopMeter(QJsonObject *result) {
   const double interval = g_frameIntervalMs * 1000000.0;
   const qint64 tail = g_clock.nsecsElapsed() - g_meter.last;
   QList<qint64> gaps = g_meter.gaps;
+  QList<qint64> ends = g_meter.ends;
   const int drawn = int(gaps.size());
   // The time since the last frame counts as a gap when it is already late, or when nothing
   // was drawn at all: a freeze that outlasts the step must show up as the worst result.
   if (gaps.isEmpty() || tail > 1.5 * interval) {
     gaps.append(tail);
+    ends.append(g_clock.nsecsElapsed() - g_meter.started);
   }
-  std::sort(gaps.begin(), gaps.end());
   const auto milliseconds = [](qint64 nanoseconds) {
     return qRound(nanoseconds / 100000.0) / 10.0;
   };
+  // The late gaps in the order they happened, with when each ended, counted from the start of
+  // the step. Says what the app was doing when it was too busy to draw. The first twelve.
+  QJsonArray lateGaps;
+  for (int i = 0; i < gaps.size() && i < ends.size() && lateGaps.size() < 12; ++i) {
+    if (gaps.at(i) > 1.5 * interval) {
+      lateGaps.append(QJsonObject{{"ended_at_ms", milliseconds(ends.at(i))},
+                                  {"gap_ms", milliseconds(gaps.at(i))}});
+    }
+  }
+  std::sort(gaps.begin(), gaps.end());
   int late = 0;
   int over100 = 0;
   qint64 missed = 0;
@@ -249,6 +269,7 @@ void stopMeter(QJsonObject *result) {
                              {"late_gaps", late},
                              {"missed_frames", int(missed)},
                              {"over_100ms", over100},
+                             {"late", lateGaps},
                              {"tail_ms", milliseconds(tail)}});
 }
 
@@ -1071,6 +1092,7 @@ void attach(QQuickWindow *window) {
     if (g_meter.running) {
       const qint64 now = g_clock.nsecsElapsed();
       g_meter.gaps.append(now - g_meter.last);
+      g_meter.ends.append(now - g_meter.started);
       g_meter.last = now;
       window->update();
     }
@@ -1176,12 +1198,19 @@ int main(int argc, char *argv[]) {
       g.height = parts.at(1).toInt();
     } else if (argument == "--signed-out") {
       g.signedOut = true;
+    } else if (argument == "--look" && hasValue) {
+      const QByteArray look = argv[++i];
+      if (look != "classic" && look != "glasshouse") {
+        return fail("--look must be classic or glasshouse");
+      }
+      g.glasshouseLook = look == "glasshouse";
     } else if (argument == "--stay") {
       g.stay = true;
     } else {
       std::fprintf(stderr,
                    "usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] "
-                   "[--signed-out] [--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]\n"
+                   "[--signed-out] [--look classic|glasshouse] "
+                   "[--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]\n"
                    "Start it through docs/client-contract/standin/preview.py.\n");
       return 2;
     }
@@ -1280,6 +1309,7 @@ int main(int argc, char *argv[]) {
     }
     preferences.setValue("session/baseUrl", serverText);
     preferences.setValue("session/registryUrl", serverText);
+    preferences.setValue("appearance/glasshouse", g.glasshouseLook);
     preferences.sync();
     if (preferences.status() != QSettings::NoError) {
       return fail("the private settings file could not be written");

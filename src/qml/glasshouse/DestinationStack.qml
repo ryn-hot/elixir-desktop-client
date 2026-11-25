@@ -1,0 +1,51 @@
+import QtQuick
+import QtQuick.Controls
+import Elixir 1.0
+
+// The page stack of one sidebar destination. It is made the first time the destination is
+// opened and kept, so the page is as you left it when you come back.
+//
+// The pages it holds are still the classic ones. They are handed this stack as their
+// `stackView` and push, pop and replace on it just as they did on the one stack of the classic
+// frame; the transitions are the classic frame's too.
+StackView {
+    id: stack
+    property string destination: ""
+    // True for a destination whose first page sits on an empty base page. Such a page's own Back
+    // button then has something to go back to: the base, which tells the frame to return to
+    // where the person came from.
+    property bool hasBase: false
+    property bool seeded: false
+    signal emptied()
+
+    initialItem: hasBase ? baseComponent : null
+    onCurrentItemChanged: {
+        if (hasBase && seeded && currentItem && currentItem.objectName === "destinationBase") {
+            emptied()
+        }
+    }
+
+    Component {
+        id: baseComponent
+        Item { objectName: "destinationBase" }
+    }
+
+    pushEnter: Transition {
+        NumberAnimation { property: "x"; from: stack.width * 0.03; to: 0; duration: 150; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 130 }
+    }
+    pushExit: Transition {
+        NumberAnimation { property: "opacity"; from: 1.0; to: 0.97; duration: 90 }
+    }
+    popEnter: Transition {
+        NumberAnimation { property: "opacity"; from: 0.97; to: 1.0; duration: 110 }
+    }
+    popExit: Transition {
+        NumberAnimation { property: "x"; from: 0; to: stack.width * 0.02; duration: 120; easing.type: Easing.InCubic }
+        NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 120 }
+    }
+
+    background: Rectangle {
+        color: Theme.appBg
+    }
+}

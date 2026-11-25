@@ -292,6 +292,12 @@ if(BUILD_TESTING)
     set_tests_properties(marketplace-full-app-offline PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
         TIMEOUT 30)
+    # The same real app, started with the new look already chosen: one frame is built, not two.
+    add_test(NAME full-app-starts-in-the-new-look
+        COMMAND elixir-marketplace-full-app-tests --offline-new-look)
+    set_tests_properties(full-app-starts-in-the-new-look PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        TIMEOUT 30 LABELS "client")
     add_test(NAME c11-live-client COMMAND elixir-client-live-tests)
     add_test(NAME c20-live-player COMMAND elixir-client-live-player-tests)
     add_test(
@@ -405,6 +411,14 @@ if(BUILD_TESTING)
         COMMAND elixir-client-qml-tests
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_PagesKeepTheirPlace.qml")
     set_tests_properties(pages-keep-their-place-qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+        TIMEOUT 60
+        LABELS "client;qml")
+    add_test(
+        NAME glasshouse-frame-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_GlasshouseFrame.qml")
+    set_tests_properties(glasshouse-frame-qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 60
         LABELS "client;qml")

@@ -1,0 +1,1039 @@
+import QtQuick
+import QtQuick.Controls
+import QtTest
+import Elixir 1.0
+import Elixir.Testing 1.0
+import "../../src/qml/glasshouse" as Glasshouse
+import "../../src/qml/components" as Classic
+import "../../src/qml/views" as Views
+
+// The Glasshouse frame: where each sidebar entry leads, that pages are kept when you leave them,
+// that sign-in, setup and both players take the whole window, and that the sign-in, playback
+// and badge rules of the classic frame still hold. Most tests use small stand-in pages; the last
+// ones put the real Home screen and the real library model inside the frame.
+TestCase {
+    id: testCase
+    name: "GlasshouseFrame"
+    when: windowShown
+
+    LibraryModel { id: libraryModel }
+
+    QtObject {
+        id: apiClient
+        property string authToken: "token"
+        property bool hasRefreshToken: false
+        property bool refreshInFlight: false
+        property string baseUrl: "http://192.168.1.20:44301"
+        property string activeProfileName: ""
+        property var networkProtectionStatus: ({})
+        property var mediaAcquisitionItems: []
+        property var acquisitionReviewReleases: []
+        property int libraryFetches: 0
+        property int acquisitionFetches: 0
+        property int reviewFetches: 0
+        signal mediaAcquisitionChanged()
+        signal acquisitionReviewChanged()
+        signal playbackStarted(var info)
+        signal playbackFailed(var error)
+        signal authExpired(string message)
+        signal sessionRestored()
+        signal scanCompleted()
+        signal libraryReceived(var items)
+        signal requestFailed(string endpoint, string error)
+        function fetchLibrary() { libraryFetches += 1 }
+        function fetchMediaAcquisition() { acquisitionFetches += 1 }
+        function fetchAcquisitionReleases(state, subscription, limit) { reviewFetches += 1 }
+        function accessTokenNearExpiry(seconds) { return false }
+        property int refreshes: 0
+        // As the real client: one refresh at a time, over when the token is back.
+        function refreshAuth() { refreshes += 1; refreshInFlight = true }
+        onAuthTokenChanged: if (authToken !== "") refreshInFlight = false
+        function runScan(forceMetadata) {}
+        function startPlayback(mediaId, fileId) {}
+    }
+    QtObject {
+        id: sessionManager
+        property int authCleared: 0
+        property int controlPlaneCleared: 0
+        function clearAuth() { authCleared += 1; apiClient.authToken = "" }
+        function clearControlPlaneAuth() { controlPlaneCleared += 1 }
+    }
+    QtObject {
+        id: controlPlaneClient
+        signal authExpired(string message)
+    }
+    QtObject {
+        id: playerController
+        property int begun: 0
+        property int ended: 0
+        function beginPlayback(info) { begun += 1 }
+        function endSession() { ended += 1 }
+    }
+    QtObject { id: liveCatalogModel }
+    QtObject { id: livePlayerController }
+
+    Window {
+        id: testWindow
+        width: 1280
+        height: 720
+        visible: true
+
+        Item {
+            id: host
+            anchors.fill: parent
+        }
+    }
+
+    // A stand-in page: it holds what a classic page is handed and can do what one does.
+    component Page: Item {
+        property StackView stackView: null
+        property string sectionFilter: "all"
+        property string notice: ""
+        property var liveModel: null
+        property var client: null
+        property var playerController: null
+        property string serverBaseUrl: ""
+        property var openLiveRequested: null
+        property string note: ""            // a test writes here, then checks the page was kept
+        property string lastSearch: ""
+        function setSearchQuery(text) { lastSearch = text }
+        property int presses: 0             // clicks that reached the page
+        TapHandler { onTapped: parent.presses += 1 }
+    }
+    Component { id: connectPage; Page { objectName: "connectView" } }
+    Component { id: setupPage; Page { objectName: "marketplaceSetupView" } }
+    Component { id: libraryPage; Page { objectName: "homeView" } }
+    Component { id: livePage; Page { objectName: "liveView" } }
+    Component { id: findPage; Page { objectName: "findMediaView" } }
+    Component { id: downloadsPage; Page { objectName: "acquisitionView" } }
+    Component { id: addonsPage; Page { objectName: "extensionsView" } }
+    Component { id: settingsPage; Page { objectName: "settingsView" } }
+    Component { id: playerPage; Page { objectName: "playerView" } }
+    Component { id: livePlayerPage; Page { objectName: "livePlayerView" } }
+    Component { id: detailsPage; Page { objectName: "detailsView" } }
+    Component { id: reviewPage; Page { objectName: "acquisitionReviewView" } }
+    Component { id: advancedPage; Page { objectName: "advancedExtensionsView" } }
+    Component { id: controlPage; Page { objectName: "extensionControlView" } }
+    Component { id: marketplacePage; Page { objectName: "communityMarketplaceView" } }
+
+    readonly property var standIns: ({
+        "connect": connectPage, "setup": setupPage, "library": libraryPage, "live": livePage,
+        "find_media": findPage, "acquisition": downloadsPage, "extensions": addonsPage,
+        "settings": settingsPage, "player": playerPage
+    })
+
+    Component {
+        id: frameComponent
+        Glasshouse.Frame { anchors.fill: parent }
+    }
+
+    SignalSpy { id: lookSpy; signalName: "lookRequested" }
+    SignalSpy { id: newLookSpy; signalName: "newLookRequested" }
+    Component { id: classicSidebar; Classic.Sidebar { height: 700 } }
+
+    function init() {
+        apiClient.authToken = "token"
+        apiClient.hasRefreshToken = false
+        apiClient.refreshInFlight = false
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+        apiClient.activeProfileName = ""
+        apiClient.networkProtectionStatus = ({})
+        apiClient.mediaAcquisitionItems = []
+        apiClient.acquisitionReviewReleases = []
+        apiClient.libraryFetches = 0
+        apiClient.acquisitionFetches = 0
+        apiClient.reviewFetches = 0
+        apiClient.refreshes = 0
+        sessionManager.authCleared = 0
+        sessionManager.controlPlaneCleared = 0
+        playerController.begun = 0
+        playerController.ended = 0
+        libraryModel.searchQuery = ""
+        libraryModel.setItems([])
+    }
+
+    function makeFrame(pages) {
+        var frame = createTemporaryObject(frameComponent, host, { pageSources: pages || standIns })
+        verify(frame !== null)
+        lookSpy.target = frame
+        lookSpy.clear()
+        return frame
+    }
+
+    // A frame past the first-run setup page, on Home, as after the setup check has passed.
+    function frameOnHome() {
+        var frame = makeFrame()
+        compare(frame.topName, "marketplaceSetupView")
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        return frame
+    }
+
+    function child(frame, name) {
+        var found = findChild(frame, name)
+        verify(found !== null, "nothing called " + name)
+        return found
+    }
+
+    function settle(frame) {
+        tryVerify(function() { return frame.navigationStack !== null && !frame.navigationStack.busy })
+    }
+
+    function test_signed_out_starts_on_the_sign_in_page_alone() {
+        apiClient.authToken = ""
+        var frame = makeFrame()
+        compare(frame.topName, "connectView")
+        verify(frame.covered)
+        verify(!child(frame, "glasshouseSidebar").visible)
+        verify(!child(frame, "glasshouseToolbar").visible)
+        compare(child(frame, "glasshousePages").x, 0)
+        compare(child(frame, "glasshousePages").width, frame.width)
+        verify(!frame.polling)                       // nothing is polled on the sign-in page
+    }
+
+    function test_signed_in_starts_with_the_setup_check_then_home() {
+        var frame = makeFrame()
+        compare(frame.topName, "marketplaceSetupView")
+        verify(frame.covered)                        // the setup page takes the whole window, as before
+        verify(frame.polling)
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        verify(!frame.covered)
+        verify(child(frame, "glasshouseSidebar").visible)
+        verify(child(frame, "glasshouseToolbar").visible)
+        compare(frame.lit, "home")
+        compare(child(frame, "glasshouseTitle").text, "Home")
+        compare(child(frame, "glasshousePages").x, Glasshouse.Tokens.sidebarW)
+        compare(child(frame, "glasshousePages").y, Glasshouse.Tokens.toolbarH)
+    }
+
+    function test_every_entry_opens_its_page_data() {
+        return [
+            { tag: "movies", row: "navigation_movies", page: "homeView", section: "movies", title: "Movies", word: "Movies" },
+            { tag: "tv shows", row: "navigation_series", page: "homeView", section: "series", title: "TV Shows", word: "TV Shows" },
+            { tag: "anime", row: "navigation_anime", page: "homeView", section: "anime", title: "Anime", word: "Anime" },
+            { tag: "live", row: "navigation_live", page: "liveView", section: "", title: "Live TV", word: "Live TV" },
+            { tag: "find", row: "navigation_find_media", page: "findMediaView", section: "", title: "Find & Add", word: "Find & Add" },
+            { tag: "downloads", row: "navigation_acquisition", page: "acquisitionView", section: "", title: "Downloads", word: "Downloads" },
+            { tag: "add-ons", row: "navigation_extensions", page: "extensionsView", section: "", title: "Add-ons", word: "Add-ons" },
+            { tag: "settings", row: "navigation_settings", page: "settingsView", section: "", title: "Settings", word: "Settings" }
+        ]
+    }
+
+    function test_every_entry_opens_its_page(data) {
+        var frame = frameOnHome()
+        var row = child(frame, data.row)
+        compare(row.label, data.word)
+        verify(!row.selected)
+        mouseClick(row)
+        settle(frame)
+        compare(frame.topName, data.page)
+        if (data.section !== "") {
+            compare(frame.topItem.sectionFilter, data.section)
+        }
+        verify(frame.topItem.stackView === frame.navigationStack, "the page was not handed its own stack")
+        verify(row.selected)
+        verify(!child(frame, "navigation_home").selected)
+        compare(child(frame, "glasshouseTitle").text, data.title)
+        verify(!frame.covered)
+    }
+
+    function test_the_logo_goes_home() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        mouseClick(child(frame, "glasshouseBrand"))
+        settle(frame)
+        compare(frame.topName, "homeView")
+        compare(frame.lit, "home")
+    }
+
+    function test_a_page_is_kept_when_you_go_elsewhere_and_come_back() {
+        var frame = frameOnHome()
+        var home = frame.topItem
+        home.note = "scrolled half way down"
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        settings.note = "a field half filled in"
+        var settingsStack = frame.navigationStack
+        settingsStack.push(detailsPage, { stackView: settingsStack })     // a page opened from Settings
+        settle(frame)
+
+        frame.open("home")
+        settle(frame)
+        verify(frame.topItem === home, "Home was built again")
+        compare(home.note, "scrolled half way down")
+        verify(!settingsStack.visible)               // a hidden page really is hidden, so its own timers stop
+
+        frame.open("settings")
+        settle(frame)
+        verify(frame.navigationStack === settingsStack)
+        compare(frame.topName, "detailsView")        // still on the page that was open there
+        frame.navigationStack.pop()
+        settle(frame)
+        verify(frame.topItem === settings, "Settings was built again")
+        compare(settings.note, "a field half filled in")
+    }
+
+    function test_clicking_where_you_are_goes_back_to_its_first_page() {
+        var frame = frameOnHome()
+        frame.open("movies")
+        settle(frame)
+        var films = frame.topItem
+        frame.navigationStack.push(detailsPage, { stackView: frame.navigationStack })
+        settle(frame)
+        compare(frame.topName, "detailsView")
+        compare(frame.lit, "movies")                 // a film's page keeps Movies lit
+        var fetches = apiClient.libraryFetches
+
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        verify(frame.topItem === films, "the films page was built again instead of returned to")
+        compare(apiClient.libraryFetches, fetches + 1)   // and the library is asked for, as a click always did
+
+        // On the first page already: a library page is built afresh, as every click did before.
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        compare(frame.topName, "homeView")
+        verify(frame.topItem !== films)
+        compare(frame.topItem.sectionFilter, "movies")
+
+        // Any other page is left alone, as before.
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(frame.topItem === settings)
+    }
+
+    function test_coming_back_to_a_library_page_asks_for_the_library_again() {
+        var frame = frameOnHome()
+        compare(apiClient.libraryFetches, 0)
+        frame.open("settings")
+        settle(frame)
+        compare(apiClient.libraryFetches, 0)
+        frame.open("home")
+        settle(frame)
+        compare(apiClient.libraryFetches, 1)         // the page is kept; its rows update in place
+        frame.open("movies")                         // first visit: the page asks by itself when it is made
+        settle(frame)
+        compare(apiClient.libraryFetches, 1)
+    }
+
+    function test_back_on_a_first_page_returns_to_where_you_came_from() {
+        var frame = frameOnHome()
+        var back = child(frame, "glasshouseBack")
+        verify(!back.enabled)                        // nowhere to go back to from Home
+        frame.open("movies")
+        settle(frame)
+        var films = frame.topItem
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        verify(back.enabled)
+
+        // The page's own Back button pops its stack, as in the classic frame.
+        frame.navigationStack.pop()
+        tryCompare(frame, "current", "movies")
+        settle(frame)
+        verify(frame.topItem === films)
+
+        // Settings is made anew the next time; the toolbar's Back does the same.
+        frame.open("settings")
+        settle(frame)
+        verify(frame.topItem !== settings)
+        mouseClick(back)
+        tryCompare(frame, "current", "movies")
+
+        // Back inside a destination closes the page on top.
+        frame.navigationStack.push(detailsPage, { stackView: frame.navigationStack })
+        settle(frame)
+        verify(back.enabled)
+        mouseClick(back)
+        settle(frame)
+        verify(frame.topItem === films)
+        verify(!back.enabled)
+    }
+
+    function test_a_film_takes_the_whole_window_and_gives_it_back() {
+        var frame = frameOnHome()
+        frame.open("movies")
+        settle(frame)
+        var films = frame.topItem
+        apiClient.playbackStarted({ session_id: "s1", mode: "direct" })
+        tryCompare(frame, "topName", "playerView")
+        settle(frame)
+        compare(playerController.begun, 1)
+        verify(frame.covered)
+        verify(!child(frame, "glasshouseSidebar").visible)   // no glass over video
+        verify(!child(frame, "glasshouseToolbar").visible)
+        compare(child(frame, "glasshousePages").x, 0)
+        compare(child(frame, "glasshousePages").height, frame.height)
+        verify(frame.topItem.stackView === frame.navigationStack)
+        var depth = frame.navigationStack.depth
+
+        apiClient.playbackStarted({ session_id: "s2", mode: "direct" })   // a second start does not stack a second player
+        wait(50)
+        compare(frame.navigationStack.depth, depth)
+        compare(playerController.begun, 2)
+
+        frame.navigationStack.pop()                  // the player's own Back
+        settle(frame)
+        verify(frame.topItem === films)
+        verify(!frame.covered)
+        verify(child(frame, "glasshouseSidebar").visible)
+
+        apiClient.playbackFailed({ message: "no stream" })   // a failed start opens the player too, to show why
+        tryCompare(frame, "topName", "playerView")
+        compare(playerController.begun, 2)
+    }
+
+    function test_the_live_player_takes_the_whole_window() {
+        var frame = frameOnHome()
+        frame.openLive()
+        settle(frame)
+        compare(frame.topName, "liveView")
+        frame.navigationStack.push(livePlayerPage, { stackView: frame.navigationStack })
+        settle(frame)
+        verify(frame.covered)
+        compare(frame.lit, "live")
+        frame.navigationStack.pop()
+        settle(frame)
+        verify(!frame.covered)
+    }
+
+    function test_a_lost_session_leaves_only_the_sign_in_page() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        frame.open("movies")
+        settle(frame)
+        compare(Object.keys(frame.stacks).length, 3)
+
+        apiClient.authExpired("Your session ended.")
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.topItem.notice, "Your session ended.")
+        compare(playerController.ended, 1)
+        compare(sessionManager.authCleared, 1)
+        compare(Object.keys(frame.stacks).length, 1)   // nothing of the old account is left behind
+        compare(frame.current, "home")
+        verify(frame.covered)
+        var signIn = frame.topItem
+        wait(50)
+        verify(frame.topItem === signIn, "the sign-in page was built twice")
+
+        // Signing in: the sign-in page clears its stack and opens the setup check, as it always has.
+        apiClient.authToken = "new-token"
+        frame.navigationStack.clear()
+        frame.navigationStack.push(setupPage, { stackView: frame.navigationStack })
+        settle(frame)
+        compare(frame.topName, "marketplaceSetupView")
+        compare(apiClient.acquisitionFetches, 1)     // a new token loads the badge's data
+
+        apiClient.authToken = ""
+        apiClient.authExpired("")
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.topItem.notice, "Session expired. Please sign in again.")
+    }
+
+    function test_signing_out_from_a_page_resets_everything() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        // What Settings does when another server is chosen: sign out, then put the sign-in page
+        // on the stack it holds.
+        sessionManager.clearAuth()
+        frame.navigationStack.clear()
+        frame.navigationStack.push(connectPage, { stackView: frame.navigationStack })
+        tryCompare(frame, "current", "home")
+        tryCompare(frame, "topName", "connectView")
+        compare(Object.keys(frame.stacks).length, 1)
+        verify(frame.covered)
+    }
+
+    function test_signed_out_inside_settings_you_stay_until_you_leave() {
+        var frame = frameOnHome()
+        frame.open("find_media")
+        settle(frame)
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        // Typing a new server address in Settings signs you out at the first letter.
+        apiClient.authToken = ""
+        wait(50)
+        verify(frame.topItem === settings, "Settings was closed under the person's hands")
+        compare(Object.keys(frame.stacks).length, 3)
+        verify(!frame.polling)
+        compare(frame.acquisitionUnreadCount, 0)
+
+        mouseClick(child(frame, "navigation_settings"))      // already there: stay
+        wait(50)
+        verify(frame.topItem === settings)
+
+        mouseClick(child(frame, "navigation_find_media"))    // leaving: nothing of the old sign-in is kept
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.current, "home")
+        compare(Object.keys(frame.stacks).length, 1)
+        var signIn = frame.topItem
+        wait(50)
+        verify(frame.topItem === signIn, "the sign-in page was built twice")
+    }
+
+    function test_signed_out_inside_settings_its_back_button_leads_to_sign_in() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        apiClient.authToken = ""
+        wait(50)
+        compare(frame.topName, "settingsView")
+        frame.navigationStack.pop()                          // the page's own Back
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.current, "home")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    function test_signed_out_inside_settings_its_own_pages_still_open() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        var stack = frame.navigationStack
+        apiClient.authToken = ""
+        stack.push(advancedPage, { stackView: stack })       // a page Settings opens over itself
+        settle(frame)
+        wait(50)
+        compare(frame.topName, "advancedExtensionsView")     // still in Settings: nothing is thrown away yet
+        compare(Object.keys(frame.stacks).length, 2)
+        stack.pop()
+        settle(frame)
+        compare(frame.topName, "settingsView")
+        mouseClick(child(frame, "navigation_live"))          // leaving
+        tryCompare(frame, "topName", "connectView")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    function test_signed_in_on_another_server_inside_settings_starts_from_the_setup_check() {
+        var frame = frameOnHome()
+        frame.open("find_media")
+        settle(frame)
+        frame.open("settings")
+        settle(frame)
+        apiClient.authToken = ""
+        apiClient.baseUrl = "http://192.168.1.99:44301"      // another server's address, typed in Settings
+        apiClient.authToken = "token-there"                  // the app held a sign-in for it
+        wait(50)
+        compare(frame.topName, "settingsView")
+        compare(Object.keys(frame.stacks).length, 3)
+        mouseClick(child(frame, "navigation_home"))          // the pages kept are the other server's
+        tryCompare(frame, "topName", "marketplaceSetupView")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    // The address is changed and put back: the app still holds its sign-in for that server and
+    // gets it back by itself. The pages are still good, and a click made meanwhile is carried out.
+    function test_a_stored_sign_in_coming_back_keeps_the_pages() {
+        var frame = frameOnHome()
+        frame.open("find_media")
+        settle(frame)
+        var find = frame.topItem
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = true
+        mouseClick(child(frame, "navigation_find_media"))    // not yet signed in again: asked for, not thrown out
+        wait(50)
+        verify(frame.topItem === settings)
+        compare(apiClient.refreshes, 1)
+        compare(Object.keys(frame.stacks).length, 3)
+
+        apiClient.authToken = "token-again"                  // the stored sign-in came back
+        settle(frame)
+        compare(frame.current, "find_media")                 // the click is carried out now
+        verify(frame.topItem === find, "the kept page was thrown away although nothing changed")
+        compare(Object.keys(frame.stacks).length, 3)
+        verify(!frame.resetWaiting)
+
+        // The same with Settings' own Back in between: back where you came from, then signed in.
+        frame.open("settings")
+        settle(frame)
+        apiClient.authToken = ""
+        frame.navigationStack.pop()
+        tryCompare(frame, "current", "find_media")
+        wait(50)
+        verify(frame.topItem === find)
+        compare(apiClient.refreshes, 2)
+        verify(!frame.polling)
+        apiClient.authToken = "token-once-more"
+        verify(frame.topItem === find)
+        verify(frame.polling)
+
+        // And when the stored sign-in does not come back: the sign-in page, alone.
+        frame.open("settings")
+        settle(frame)
+        apiClient.authToken = ""
+        mouseClick(child(frame, "navigation_live"))
+        wait(50)
+        compare(frame.topName, "settingsView")
+        apiClient.hasRefreshToken = false
+        apiClient.authExpired("")
+        tryCompare(frame, "topName", "connectView")
+        compare(Object.keys(frame.stacks).length, 1)
+        verify(!frame.resetWaiting)
+        compare(frame.openWhenSignedIn, "")
+    }
+
+    function test_a_restored_session_runs_the_setup_check_again() {
+        var frame = makeFrame()
+        var setup = frame.topItem
+        apiClient.sessionRestored()
+        verify(frame.topItem === setup)              // already on it: left alone
+        compare(apiClient.acquisitionFetches, 1)
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack }, StackView.Immediate)
+        frame.open("settings")
+        settle(frame)
+        apiClient.sessionRestored()
+        tryCompare(frame, "topName", "marketplaceSetupView")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    function test_a_registry_sign_in_running_out_goes_home_and_keeps_the_pages() {
+        var frame = frameOnHome()
+        var home = frame.topItem
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        controlPlaneClient.authExpired("")
+        settle(frame)
+        compare(sessionManager.controlPlaneCleared, 1)
+        compare(frame.authNotice, "Control plane session expired.")
+        compare(frame.current, "home")
+        verify(frame.topItem === home)
+        frame.open("settings")
+        settle(frame)
+        verify(frame.topItem === settings, "the page you were on was thrown away")
+    }
+
+    function test_the_downloads_badge_counts_what_you_have_not_seen() {
+        var frame = frameOnHome()
+        var row = child(frame, "navigation_acquisition")
+        apiClient.mediaAcquisitionItems = [{ intentId: "a" }, { id: "b" }, { title: "C", stage: "queued" }]
+        apiClient.acquisitionReviewReleases = [{ id: "r1" }]
+        apiClient.mediaAcquisitionChanged()
+        compare(frame.acquisitionUnreadCount, 4)
+        compare(row.badge, 4)
+        var badgeText = findChild(row, "navBadge")
+        verify(badgeText !== null)
+        compare(badgeText.text, "4")
+        frame.acquisitionUnreadCount = 120
+        compare(badgeText.text, "99+")               // capped as the classic sidebar caps it
+        frame.acquisitionUnreadCount = 4
+
+        var fetches = apiClient.acquisitionFetches
+        mouseClick(row)
+        settle(frame)
+        compare(frame.topName, "acquisitionView")
+        compare(frame.acquisitionUnreadCount, 0)     // opening Downloads marks everything seen
+        compare(row.badge, 0)
+        compare(apiClient.acquisitionFetches, fetches + 1)
+        compare(apiClient.reviewFetches, 1)
+
+        apiClient.mediaAcquisitionItems = [{ intentId: "a" }, { id: "b" }, { id: "d" }]
+        apiClient.mediaAcquisitionChanged()
+        compare(frame.acquisitionUnreadCount, 0)     // still looking at them
+
+        frame.open("home")
+        settle(frame)
+        apiClient.mediaAcquisitionItems = [{ intentId: "a" }, { id: "b" }, { id: "d" }, { id: "e" }]
+        apiClient.acquisitionReviewChanged()
+        compare(frame.acquisitionUnreadCount, 2)     // one new item and the review row
+
+        apiClient.authToken = ""
+        compare(frame.acquisitionUnreadCount, 0)
+    }
+
+    function test_a_downloads_page_opened_from_another_page_lights_downloads() {
+        var frame = frameOnHome()
+        frame.open("movies")
+        settle(frame)
+        var stack = frame.navigationStack
+        stack.push(downloadsPage, { stackView: stack })      // "show this film's download"
+        settle(frame)
+        compare(frame.lit, "acquisition")
+        compare(frame.current, "movies")
+        verify(child(frame, "navigation_acquisition").selected)
+        mouseClick(child(frame, "navigation_acquisition"))   // already on a downloads page: stay, as before
+        settle(frame)
+        verify(frame.navigationStack === stack)
+        compare(frame.topName, "acquisitionView")
+        mouseClick(child(frame, "navigation_movies"))        // Movies goes back to the films
+        settle(frame)
+        compare(frame.topName, "homeView")
+    }
+
+    function test_an_entry_still_opens_its_own_page_from_a_related_page_elsewhere_data() {
+        return [
+            { tag: "advanced add-on settings, opened from Settings", from: "settings", page: advancedPage,
+              row: "navigation_extensions", to: "extensions", top: "extensionsView" },
+            { tag: "an add-on's controls, opened from Find & Add", from: "find_media", page: controlPage,
+              row: "navigation_extensions", to: "extensions", top: "extensionsView" },
+            { tag: "the marketplace the first-run setup opens on Home", from: "home", page: marketplacePage,
+              row: "navigation_extensions", to: "extensions", top: "extensionsView" },
+            { tag: "a release review, opened from Find & Add", from: "find_media", page: reviewPage,
+              row: "navigation_acquisition", to: "acquisition", top: "acquisitionView" },
+            { tag: "a live player page reached from Downloads", from: "acquisition", page: livePlayerPage,
+              row: "", to: "live", top: "liveView" }
+        ]
+    }
+
+    // The entry is lit by the kind of page on top, but only its own page counts as "already
+    // there". From a related page in another destination a click still goes to the entry's page.
+    function test_an_entry_still_opens_its_own_page_from_a_related_page_elsewhere(data) {
+        var frame = frameOnHome()
+        if (data.from !== "home") {
+            frame.open(data.from)
+            settle(frame)
+        }
+        var stack = frame.navigationStack
+        stack.push(data.page, { stackView: stack })
+        settle(frame)
+        var related = frame.topItem
+        compare(frame.lit, data.to)
+        if (data.row !== "") {
+            mouseClick(child(frame, data.row))
+        } else {
+            frame.open(data.to)                              // a full-window page hides the sidebar
+        }
+        settle(frame)
+        compare(frame.current, data.to)
+        compare(frame.topName, data.top)
+        verify(frame.navigationStack !== stack)
+        if (data.to !== "live") {
+            frame.open(data.from)                            // and the page you were on is kept
+            settle(frame)
+            verify(frame.topItem === related)
+        }
+    }
+
+    function test_a_video_does_not_play_on_in_a_destination_you_left() {
+        var frame = frameOnHome()
+        frame.openLive()
+        settle(frame)
+        var live = frame.navigationStack
+        live.push(livePlayerPage, { stackView: live })
+        settle(frame)
+        live.push(controlPage, { stackView: live })          // the provider's page, opened over the stream
+        settle(frame)
+        verify(!frame.covered)                               // the sidebar is back, with the stream under this page
+        compare(live.depth, 4)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(frame.current, "settings")
+        compare(live.depth, 2)                               // the player and the page over it are closed
+        compare(String(live.currentItem.objectName), "liveView")
+
+        // A film playing when the registry sign-in runs out: going Home closes it too.
+        frame.open("movies")
+        settle(frame)
+        var films = frame.navigationStack
+        apiClient.playbackStarted({ session_id: "s1", mode: "direct" })
+        tryCompare(frame, "topName", "playerView")
+        settle(frame)
+        controlPlaneClient.authExpired("")
+        settle(frame)
+        compare(frame.current, "home")
+        compare(films.depth, 1)
+        compare(String(films.currentItem.objectName), "homeView")
+    }
+
+    function test_add_ons_can_open_live() {
+        var frame = frameOnHome()
+        frame.open("extensions")
+        settle(frame)
+        verify(typeof frame.topItem.openLiveRequested === "function")
+        frame.topItem.openLiveRequested()
+        settle(frame)
+        compare(frame.current, "live")
+        compare(frame.topName, "liveView")
+        verify(frame.topItem.liveModel === liveCatalogModel)
+        verify(frame.topItem.playerController === livePlayerController)
+        compare(frame.topItem.serverBaseUrl, "http://192.168.1.20:44301")
+    }
+
+    function test_the_foot_of_the_sidebar_says_only_what_is_known() {
+        var frame = frameOnHome()
+        compare(child(frame, "glasshousePersonName").text, "Signed in")
+        compare(child(frame, "glasshouseServer").text, "192.168.1.20:44301")
+        verify(!child(frame, "glasshouseProtection").visible)   // nothing is claimed until the server has said
+
+        apiClient.activeProfileName = "Sam Okafor"
+        compare(child(frame, "glasshousePersonName").text, "Sam Okafor")
+        compare(frame.sidebarItem.initials("Sam Okafor"), "SO")
+        compare(frame.sidebarItem.initials("sam"), "S")
+        compare(frame.sidebarItem.initials("  "), "")
+        compare(frame.sidebarItem.initials("\uD83D\uDE00 Sam"), "\uD83D\uDE00S")   // a name that begins with an emoji
+        compare(frame.sidebarItem.initials("Sam (Admin)"), "SA")                      // brackets are not initials
+        compare(frame.sidebarItem.initials("\u00DFam Okafor"), "SO")                  // one capital each, whatever the letter
+        compare(frame.sidebarItem.initials("( )"), "")
+
+        var states = {
+            "protected": "Downloads are protected", "direct": "Downloads are not protected",
+            "externally_managed": "Protection is set up outside Elixir", "blocked": "Downloads are blocked"
+        }
+        for (var state in states) {
+            apiClient.networkProtectionStatus = { state: state }
+            verify(child(frame, "glasshouseProtection").visible)
+            compare(child(frame, "glasshouseProtectionText").text, states[state])
+            verify(!child(frame, "glasshouseProtectionText").truncated, states[state] + " is cut short")
+            verify(child(frame, "glasshouseProtection").height >= child(frame, "glasshouseProtectionText").contentHeight)
+        }
+        apiClient.networkProtectionStatus = { state: "unknown" }
+        verify(!child(frame, "glasshouseProtection").visible)
+
+        apiClient.baseUrl = "https://media.example.org/elixir/"
+        compare(child(frame, "glasshouseServer").text, "media.example.org")
+    }
+
+    function test_the_way_back_to_the_classic_look_is_one_click() {
+        var frame = frameOnHome()
+        mouseClick(child(frame, "navigation_classic_look"))
+        compare(lookSpy.count, 1)
+        compare(lookSpy.signalArguments[0][0], false)
+    }
+
+    function test_the_classic_sidebar_offers_the_new_look() {
+        var bar = createTemporaryObject(classicSidebar, host)
+        verify(bar !== null)
+        newLookSpy.target = bar
+        newLookSpy.clear()
+        waitForRendering(bar)
+        mouseClick(child(bar, "navigation_new_look"))
+        compare(newLookSpy.count, 1)
+    }
+
+    function risen(frame, toast) {
+        tryVerify(function() { return Math.abs(toast.y - (frame.height - toast.height - 28)) < 1 && toast.opacity === 1 })
+    }
+
+    function test_toasts_rise_and_can_carry_an_action() {
+        var frame = frameOnHome()
+        verify(!frame.toastHost.showing)
+        frame.toast("Saved", "Subtitles are on")
+        verify(frame.toastHost.showing)
+        compare(frame.toastHost.text, "Saved")
+        var toast = child(frame, "glasshouseToast")
+        verify(Qt.colorEqual(toast.ink, "#04260E"))          // a dark tick on green
+        frame.toastHost.dismiss()
+        verify(!frame.toastHost.showing)
+
+        var undone = 0
+        frame.toast("Removed", "The Long Tide", { action: "Undo", onAction: function() { undone += 1 } })
+        compare(toast.action, "Undo")
+        risen(frame, toast)
+        mouseClick(child(toast, "toastAction"))              // a real click on the word
+        compare(undone, 1)
+        verify(!frame.toastHost.showing)
+
+        // Arriving from the classic look says so, with the way back.
+        frame.announceLook = true
+        verify(frame.toastHost.showing)
+        compare(frame.toastHost.text, "This is the new look")
+        verify(Qt.colorEqual(toast.ink, "#FFFFFF"))          // white on blue, not the tick's dark green
+        risen(frame, toast)
+        mouseClick(child(toast, "toastAction"))
+        compare(lookSpy.count, 1)
+        compare(lookSpy.signalArguments[0][0], false)
+
+        // A click or a turn of the wheel on the toast is the toast's, not the page's under it.
+        frame.toast("Saved", "Subtitles are on")
+        risen(frame, toast)
+        var page = frame.topItem
+        var at = child(toast, "toastText").mapToItem(testWindow.contentItem, 4, 4)
+        compare(page.presses, 0)
+        mouseClick(testWindow, at.x, at.y)
+        mouseWheel(testWindow, at.x, at.y, 0, -120)
+        compare(page.presses, 0)
+        frame.toastHost.dismiss()
+        tryCompare(toast, "visible", false)
+        mouseClick(testWindow, at.x, at.y)                   // with the toast gone the same click reaches the page
+        compare(page.presses, 1)
+
+        // Words too long for the window are cut, and the toast stays inside it: at the usual
+        // width and on a narrow window.
+        var lengthy = new Array(40).join("a very long title ")
+        frame.anchors.fill = undefined
+        var widths = [1280, 520]
+        for (var i = 0; i < widths.length; ++i) {
+            frame.width = widths[i]
+            frame.toast("Removed from your library", lengthy, { action: "Undo" })
+            waitForRendering(frame)
+            verify(toast.width <= frame.width - 64, "the toast is wider than its room at " + widths[i])
+            verify(child(toast, "toastDetail").truncated)
+            var action = child(toast, "toastAction")
+            var right = action.mapToItem(frame, action.width, 0).x
+            var left = toast.mapToItem(frame, 0, 0).x
+            verify(left >= 32 - 1 && right <= frame.width - 32 + 1, "the toast leaves the window at " + widths[i])
+            frame.toastHost.dismiss()
+        }
+    }
+
+    function test_a_short_window_scrolls_the_places_and_keeps_the_foot() {
+        var frame = frameOnHome()
+        var list = child(frame, "glasshouseNavList")
+        verify(!list.interactive)                            // at the usual size everything fits
+        frame.anchors.fill = undefined
+        frame.height = 420
+        waitForRendering(frame)
+        verify(list.interactive)
+        verify(list.clip)
+        var listBottom = list.mapToItem(frame, 0, list.height).y
+        var settingsTop = child(frame, "navigation_settings").mapToItem(frame, 0, 0).y
+        verify(listBottom <= settingsTop, "the places run into Settings")
+        var before = list.height
+        apiClient.networkProtectionStatus = { state: "externally_managed" }   // the foot grows by a line
+        waitForRendering(frame)
+        verify(list.height < before)
+        listBottom = list.mapToItem(frame, 0, list.height).y
+        settingsTop = child(frame, "navigation_settings").mapToItem(frame, 0, 0).y
+        verify(listBottom <= settingsTop, "the places run into Settings when the foot grows")
+        list.contentY = list.contentHeight - list.height
+        waitForRendering(frame)
+        mouseClick(child(frame, "navigation_extensions"))    // the last place can be scrolled to and used
+        settle(frame)
+        compare(frame.current, "extensions")
+    }
+
+    function test_the_window_title_bar_strip_is_kept_clear() {
+        var frame = frameOnHome()
+        compare(frame.topInset, 0)
+        var brandY = child(frame, "glasshouseBrand").y
+        frame.titleBarInset = 32                     // the frame runs under a Mac title bar
+        compare(frame.topInset, 32)
+        verify(child(frame, "glasshouseBrand").y >= 32 + 16, "the logo sits under the window buttons")
+        verify(child(frame, "glasshouseBrand").y > brandY)
+        apiClient.playbackStarted({})
+        tryCompare(frame, "topName", "playerView")
+        compare(child(frame, "glasshousePages").y, 32)   // a full-window page starts below the window buttons
+    }
+
+    // ---- with the real Home screen and the real library ----
+
+    function pad(number) { return (number < 10 ? "0" : "") + number }
+
+    function serverItems(count) {
+        var kinds = ["movie", "movie", "series", "movie", "anime"]
+        var items = []
+        for (var i = 0; i < count; ++i) {
+            items.push({
+                id: "item-" + i, type: kinds[i % 5], title: "Title " + i, year: 2000 + (i % 20),
+                updated_at: "2026-11-20T23:" + pad(59 - i) + ":00Z", runtime_seconds: 6000,
+                poster_url: "qrc:/icons/play.svg", backdrop_url: "qrc:/icons/play.svg"
+            })
+        }
+        return items
+    }
+
+    function find(item, wanted) {
+        if (!item) return null
+        if (wanted(item)) return item
+        var groups = [item.children]
+        if (item.contentItem && item.contentItem !== item) groups.push(item.contentItem.children)
+        for (var g = 0; g < groups.length; ++g) {
+            for (var i = 0; i < groups[g].length; ++i) {
+                var found = find(groups[g][i], wanted)
+                if (found) return found
+            }
+        }
+        return null
+    }
+
+    Component { id: realHome; Views.HomeView {} }
+
+    function frameWithRealHome() {
+        libraryModel.setItems(serverItems(40))
+        var pages = Object.assign({}, standIns)
+        pages["library"] = realHome
+        var frame = makeFrame(pages)
+        frame.navigationStack.replace(realHome, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        waitForRendering(frame)
+        return frame
+    }
+
+    function test_the_real_home_keeps_its_place_across_the_sidebar() {
+        var frame = frameWithRealHome()
+        var home = frame.topItem
+        var page = find(home, function(it) { return it !== home && it.flickableDirection !== undefined && it.itemAtIndex === undefined })
+        verify(page !== null)
+        tryVerify(function() { return page.contentHeight > page.height + 300 })
+        page.contentY = 280
+        waitForRendering(frame)
+
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(frame.topName, "settingsView")
+        var fetches = apiClient.libraryFetches
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+
+        verify(frame.topItem === home, "Home was built again by a sidebar click")
+        compare(page.contentY, 280)                  // where it was left
+        compare(child(frame, "glasshouseTitle").text, "Home")
+
+        // The click asked for the library again. When it arrives, with one film renamed, the
+        // kept page takes it in place.
+        compare(apiClient.libraryFetches, fetches + 1)
+        var again = serverItems(40)
+        again[3].title = "Renamed"
+        libraryModel.setItems(again)
+        waitForRendering(frame)
+        verify(frame.topItem === home)
+        compare(page.contentY, 280)
+    }
+
+    function test_the_search_field_starts_with_the_search_in_force() {
+        libraryModel.searchQuery = "title 1"         // a search already in force when the frame is built
+        var frame = frameWithRealHome()
+        compare(child(frame, "glasshouseSearch").text, "title 1")
+        verify(frame.topItem.searchActive)
+    }
+
+    function test_the_toolbar_search_searches_the_library() {
+        var frame = frameWithRealHome()
+        var search = child(frame, "glasshouseSearch")
+        verify(search.visible)
+        var input = find(search, function(it) { return it.cursorPosition !== undefined && it.echoMode !== undefined })
+        verify(input !== null)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        // Tab reaches it from the page, as it reached the classic box.
+        var probe = Qt.createQmlObject("import QtQuick; Item { width: 1; height: 1; activeFocusOnTab: true }", frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(probe, "activeFocus", true)
+        keyClick(Qt.Key_Tab)
+        tryCompare(input, "activeFocus", true)
+        probe.destroy()
+        keyClick(Qt.Key_T); keyClick(Qt.Key_I); keyClick(Qt.Key_T)
+        compare(libraryModel.searchQuery, "tit")
+        verify(frame.topItem.searchActive)
+
+        // The search is the library's, not the field's: changed from elsewhere, the field follows.
+        libraryModel.searchQuery = "title 1"
+        compare(search.text, "title 1")
+
+        // The same search is in force on the other library pages, and the field says so.
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        compare(frame.topName, "homeView")
+        verify(frame.topItem.searchActive)
+        compare(search.text, "title 1")
+
+        mouseClick(child(frame, "fieldClear"))       // the x empties it
+        compare(libraryModel.searchQuery, "")
+        compare(search.text, "")
+
+        // The search field is for the library pages only.
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(!search.visible)
+    }
+}

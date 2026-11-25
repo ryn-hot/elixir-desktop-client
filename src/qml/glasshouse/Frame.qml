@@ -1,0 +1,621 @@
+import QtQuick
+import QtQuick.Controls
+import Elixir 1.0
+
+// The Glasshouse frame: frosted sidebar and toolbar around the app's pages, and toasts at the
+// bottom edge. It is the new look's counterpart of ClassicFrame.qml, and main.qml loads one or
+// the other.
+//
+// The pages inside are still the classic ones. What is different is how you move between them:
+//
+//   Each sidebar destination has its own page stack, made when it is first opened and kept.
+//   Going somewhere else and coming back finds the page as you left it. The classic frame has
+//   one stack, and its Home, Movies, TV Shows and Anime entries throw every page away.
+//
+//   Clicking the destination you are already in goes back to its first page. For the four
+//   library pages a click on the first page builds it again, as every click did before.
+//
+//   The sign-in page, the first-run setup page and both video players take the whole window.
+//   Sidebar and toolbar are hidden then, so glass is never drawn over video.
+//
+//   Signing out, or losing the session, throws every stack away. No page of one account is
+//   left for the next. Signed out from inside Settings, that happens when the person leaves
+//   Settings; and not at all if the app signs them in again on the same server by itself.
+//
+//   A video never goes on playing in a destination that is not showing.
+//
+// The sign-in, playback, badge and polling rules below are the classic frame's, carried over
+// with "the current page" read as "the page on top of the destination that is showing".
+Item {
+    id: root
+    objectName: "glasshouseFrame"
+
+    // ---- what main.qml, the tests and the tours use: the same names as the classic frame ----
+    readonly property var navigationStack: currentStack
+    readonly property alias sidebarItem: sidebar
+    readonly property alias toastHost: toasts
+    signal lookRequested(bool glasshouse)
+    property real titleBarInset: 0              // set by main.qml: how much of the frame's top the window's title bar covers
+    property bool announceLook: false           // set by main.qml when the person has just switched to this look
+    onAnnounceLookChanged: if (announceLook) announce()
+
+    // ---- state the classic frame keeps too ----
+    property string authNotice: ""
+    property int acquisitionUnreadCount: 0
+    property var seenAcquisitionIds: ({})
+
+    // ---- destinations ----
+    readonly property var sections: ({ "home": "all", "movies": "movies", "series": "series", "anime": "anime" })
+    readonly property var labels: ({
+        "home": "Home", "movies": "Movies", "series": "TV Shows", "anime": "Anime", "live": "Live TV",
+        "find_media": "Find & Add", "acquisition": "Downloads", "extensions": "Add-ons", "settings": "Settings"
+    })
+    property string current: "home"
+    property var cameFrom: []                   // destinations left on the way here, the latest last
+    property var stacks: ({})                   // destination -> its page stack, for those opened so far
+    readonly property StackView currentStack: stacks[current] || null
+    readonly property Item topItem: currentStack ? currentStack.currentItem : null
+    readonly property string topName: topItem ? String(topItem.objectName) : ""
+    // Pages that take the whole window.
+    readonly property bool covered: topName === "connectView" || topName === "marketplaceSetupView"
+                                    || topName === "livePlayerView" || topName === "playerView"
+    // The sidebar entry to light: by the kind of page on top, as in the classic frame, and
+    // otherwise the destination you are in.
+    readonly property string lit: {
+        var name = topName
+        if (name === "homeView") {
+            var section = topItem.sectionFilter
+            return section === "movies" || section === "series" || section === "anime" ? section : "home"
+        }
+        if (name === "settingsView") return "settings"
+        if (name === "findMediaView") return "find_media"
+        if (name === "liveView" || name === "liveDetailsView" || name === "livePlayerView") return "live"
+        if (name === "acquisitionView" || name === "acquisitionReviewView") return "acquisition"
+        if (name === "communityMarketplaceView" || name === "extensionsView"
+                || name === "advancedExtensionsView" || name === "extensionControlView") return "extensions"
+        return current
+    }
+    readonly property int topInset: Math.round(titleBarInset)
+    // The page each entry opens, by object name. A click on an entry whose own page is already
+    // on top does nothing, wherever that page was opened from: the classic frame's rule.
+    readonly property var ownPage: ({
+        "live": "liveView", "find_media": "findMediaView", "acquisition": "acquisitionView",
+        "extensions": "extensionsView", "settings": "settingsView"
+    })
+    // Signed out while in Settings. The pages are thrown away when the person leaves Settings,
+    // not under their hands: typing a new server address there signs them out at the first
+    // letter. The classic frame leaves them in Settings as well.
+    property bool resetWaiting: false
+    // The server the kept pages were built for, to tell "signed in again where I was" from
+    // "signed in somewhere else".
+    property string pagesServer: ""
+    // The destination asked for while a stored sign-in was still on its way back.
+    property string openWhenSignedIn: ""
+    onTopNameChanged: checkWaiting()
+    onCurrentChanged: checkWaiting()
+
+    // The pages, by what they are: the classic ones. A test may put stand-ins here.
+    property var pageSources: ({
+        "connect": "../views/ConnectServerView.qml",
+        "setup": "../views/InitialHomeView.qml",
+        "library": "../views/HomeView.qml",
+        "live": "../views/LiveView.qml",
+        "find_media": "../views/FindMediaView.qml",
+        "acquisition": "../views/AcquisitionView.qml",
+        "extensions": "../views/ExtensionsRouteView.qml",
+        "settings": "../views/SettingsView.qml",
+        "player": "../views/PlayerView.qml"
+    })
+    function pageSource(kind) {
+        var source = pageSources[kind]
+        return typeof source === "string" ? Qt.resolvedUrl(source) : source
+    }
+    // True while the two acquisition polls run: signed in, and not on the sign-in page.
+    readonly property bool polling: acquisitionPoll.running
+
+    function isLibrary(id) { return sections[id] !== undefined }
+
+    // The first page of a destination. `gate` asks for Home to begin with the first-run setup
+    // check, as it does at start and after signing in.
+    function firstPage(id, stack, gate) {
+        if (id === "home" && apiClient.authToken === "") {
+            return { source: pageSource("connect"), properties: { stackView: stack, notice: root.authNotice } }
+        }
+        if (id === "home" && gate) {
+            return { source: pageSource("setup"), properties: { stackView: stack } }
+        }
+        if (isLibrary(id)) {
+            return { source: pageSource("library"), properties: { stackView: stack, sectionFilter: sections[id] } }
+        }
+        if (id === "live") {
+            return { source: pageSource("live"), properties: {
+                stackView: stack, liveModel: liveCatalogModel, client: apiClient,
+                playerController: livePlayerController, serverBaseUrl: apiClient.baseUrl } }
+        }
+        if (id === "extensions") {
+            return { source: pageSource("extensions"), properties: { stackView: stack, openLiveRequested: root.openLive } }
+        }
+        return { source: pageSource(id), properties: { stackView: stack } }
+    }
+
+    function seed(stack, id, gate) {
+        var page = firstPage(id, stack, gate)
+        stack.push(page.source, page.properties, StackView.Immediate)
+        stack.seeded = true
+    }
+
+    // The stack of a destination, made on first use.
+    function ensureStack(id, gate) {
+        if (stacks[id]) {
+            return stacks[id]
+        }
+        var stack = stackComponent.createObject(pages, { destination: id, hasBase: !isLibrary(id) })
+        var all = Object.assign({}, stacks)
+        all[id] = stack
+        stacks = all
+        seed(stack, id, gate === true)
+        return stack
+    }
+
+    // Throws every page away and starts again at Home: the sign-in page when signed out.
+    function resetAll(gate) {
+        resetWaiting = false
+        openWhenSignedIn = ""
+        pagesServer = String(apiClient.baseUrl || "")
+        var old = stacks
+        stacks = ({})
+        cameFrom = []
+        current = "home"
+        for (var id in old) {
+            old[id].visible = false
+            old[id].destroy()
+        }
+        ensureStack("home", gate === true)
+    }
+
+    // Signed out from anywhere (a Settings button, a server change, a lost session): one
+    // sign-in page, and nothing else left.
+    function resetIfSignedOut() {
+        if (apiClient.authToken !== "") {
+            return
+        }
+        var onlySignIn = topName === "connectView" && current === "home" && Object.keys(stacks).length === 1
+        if (!onlySignIn) {
+            resetAll(false)
+        }
+    }
+
+    // True while Settings, or a page Settings opened over itself, is showing.
+    function inSettings() {
+        var stack = currentStack
+        if (!stack) {
+            return false
+        }
+        for (var i = 0; i < stack.depth; ++i) {
+            var page = stack.get(i, StackView.DontLoad)
+            if (page && String(page.objectName) === "settingsView") {
+                return true
+            }
+        }
+        return false
+    }
+
+    function checkWaiting() {
+        if (resetWaiting && !inSettings()) {
+            Qt.callLater(resetAfterSettings)
+        }
+    }
+
+    // The reset that waited for the person to leave Settings.
+    function resetAfterSettings() {
+        if (!resetWaiting || inSettings()) {
+            return
+        }
+        if (apiClient.authToken !== "") {
+            signedInAgain()
+        } else if (apiClient.hasRefreshToken && topName !== "connectView") {
+            // The app still holds a sign-in for this server (the person put the address back).
+            // Ask for it now and keep waiting: its answer settles this, either way.
+            maintainAuth()
+        } else {
+            resetWaiting = false
+            resetIfSignedOut()
+        }
+    }
+
+    // Signed in again while the reset waited, without the sign-in page. On the server the pages
+    // were built for they are still good, and a click made meanwhile is carried out. On another
+    // server everything starts again from the setup check, as after a restored session.
+    function signedInAgain() {
+        resetWaiting = false
+        var wanted = openWhenSignedIn
+        openWhenSignedIn = ""
+        if (String(apiClient.baseUrl || "") !== pagesServer) {
+            resetAll(true)
+        } else if (wanted !== "") {
+            open(wanted)
+        }
+    }
+
+    // Asked to go somewhere while signed out. There is only the sign-in page to go to, unless a
+    // stored sign-in can still bring the person back: then it is asked for, and they go where
+    // they wanted when it has.
+    function whenSignedOut(id) {
+        if (resetWaiting && apiClient.hasRefreshToken) {
+            openWhenSignedIn = id
+            maintainAuth()
+        } else {
+            resetAll(false)
+        }
+    }
+
+    // A video must not go on playing in a destination that is no longer showing. If the stack
+    // holds a player, with or without a page opened over it, the stack is taken back to the
+    // page the player was opened from. Closing the player's page ends its session.
+    function closePlayers(stack) {
+        if (!stack) {
+            return
+        }
+        for (var i = 1; i < stack.depth; ++i) {
+            var page = stack.get(i, StackView.DontLoad)
+            var name = page ? String(page.objectName) : ""
+            if (name === "playerView" || name === "livePlayerView") {
+                stack.pop(stack.get(i - 1, StackView.DontLoad), StackView.Immediate)
+                return
+            }
+        }
+    }
+
+    // A destination's first page was closed with its own Back button: return to where the
+    // person came from. The destination is built again the next time it is opened.
+    function leave(id) {
+        var stack = stacks[id]
+        if (!stack) {
+            return
+        }
+        var all = Object.assign({}, stacks)
+        delete all[id]
+        var from = cameFrom.slice()
+        var back = "home"
+        while (from.length > 0) {
+            var candidate = from.pop()
+            if (candidate !== id && all[candidate]) {
+                back = candidate
+                break
+            }
+        }
+        cameFrom = from
+        stacks = all
+        current = back
+        stack.visible = false
+        stack.destroy()
+        ensureStack(back)
+    }
+
+    // Opens a destination, from the sidebar, a page or a tool.
+    function open(id) {
+        if (apiClient.authToken === "" && id !== current) {
+            whenSignedOut(id)
+            return
+        }
+        var fresh = false
+        if (id === current && currentStack) {
+            var firstDepth = isLibrary(id) ? 1 : 2
+            if (currentStack.depth > firstDepth) {
+                currentStack.pop(currentStack.get(firstDepth - 1))
+            } else if (isLibrary(id)) {
+                currentStack.clear()
+                seed(currentStack, id, false)
+                fresh = true
+            }
+        } else if (!isLibrary(id) && topName === ownPage[id]) {
+            // This entry's own page is already on top, opened from where you are (the downloads
+            // list opened from a film's page). Stay, as the classic frame does.
+        } else {
+            closePlayers(currentStack)
+            var from = cameFrom.slice()
+            from.push(current)
+            cameFrom = from
+            fresh = !stacks[id]
+            current = id
+            ensureStack(id)
+        }
+        if (isLibrary(id) && !fresh) {
+            // A click on a library entry has always asked for the library again. The page is
+            // kept now, and its rows update in place.
+            apiClient.fetchLibrary()
+        }
+    }
+
+    // ---- the classic frame's own functions, by the same names ----
+    function showLibrarySection(section) {
+        var id = section === "all" ? "home" : section
+        if (apiClient.authToken === "") {
+            whenSignedOut(id)
+            return
+        }
+        open(id)
+    }
+
+    function goHome() {
+        showLibrarySection("all")
+    }
+
+    function openInitialHome() {
+        if (topName === "marketplaceSetupView") return
+        resetAll(true)
+    }
+
+    function openLive() {
+        open("live")
+    }
+
+    function maintainAuth() {
+        if (apiClient.hasRefreshToken
+                && !apiClient.refreshInFlight
+                && (apiClient.authToken === "" || apiClient.accessTokenNearExpiry(60))) {
+            apiClient.refreshAuth()
+        }
+    }
+
+    function acquisitionItemId(item) {
+        if (!item) {
+            return ""
+        }
+        var directId = String(item.intentId || item.id || "")
+        if (directId !== "") {
+            return directId
+        }
+        return String(item.title || "") + "|" + String(item.stage || "")
+    }
+
+    function markCurrentAcquisitionSeen() {
+        var items = apiClient.mediaAcquisitionItems || []
+        var seen = seenAcquisitionIds || ({})
+        for (var i = 0; i < items.length; ++i) {
+            var id = acquisitionItemId(items[i])
+            if (id !== "") {
+                seen[id] = true
+            }
+        }
+        seenAcquisitionIds = seen
+        acquisitionUnreadCount = 0
+    }
+
+    function refreshAcquisitionUnread() {
+        if (topName === "acquisitionView" || topName === "acquisitionReviewView") {
+            markCurrentAcquisitionSeen()
+            return
+        }
+        var items = apiClient.mediaAcquisitionItems || []
+        var reviewRows = apiClient.acquisitionReviewReleases || []
+        var seen = seenAcquisitionIds || ({})
+        var unread = reviewRows.length
+        for (var i = 0; i < items.length; ++i) {
+            var id = acquisitionItemId(items[i])
+            if (id !== "" && !seen[id]) {
+                unread += 1
+            }
+        }
+        acquisitionUnreadCount = unread
+    }
+
+    function openAcquisition() {
+        open("acquisition")
+        markCurrentAcquisitionSeen()
+        if (apiClient.authToken !== "") {
+            apiClient.fetchMediaAcquisition()
+            apiClient.fetchAcquisitionReleases("review_required", "", 50)
+        }
+    }
+
+    function showPlayer() {
+        if (currentStack && topName !== "playerView") {
+            currentStack.push(pageSource("player"), { stackView: currentStack })
+        }
+    }
+
+    // The part of the server's address worth showing: its name or number, without "http://".
+    function serverLabel(address) {
+        var text = String(address || "")
+        var start = text.indexOf("://")
+        text = start >= 0 ? text.slice(start + 3) : text
+        var end = text.indexOf("/")
+        return end >= 0 ? text.slice(0, end) : text
+    }
+
+    function toast(text, detail, options) {
+        toasts.show(text, detail, options)
+    }
+
+    function announce() {
+        toasts.show("This is the new look", "", {
+            tone: "info", action: "Go back",
+            onAction: function() { root.lookRequested(false) }
+        })
+    }
+
+    Component.onCompleted: {
+        pagesServer = String(apiClient.baseUrl || "")
+        ensureStack("home", apiClient.authToken !== "")
+    }
+
+    // ---- behind everything: the window's colour and the ambient wash the glass frosts ----
+    Item {
+        id: behind
+        anchors.fill: parent
+        Rectangle { anchors.fill: parent; color: Tokens.base }
+        // pools of colour, mostly behind the sidebar
+        Glow { cx: 70; cy: 120; radius: 430; color: Qt.hsla(0.54, 0.80, 0.56, 0.34) }
+        Glow { cx: 20; cy: behind.height * 0.62; radius: 400; color: Qt.hsla(0.62, 0.75, 0.50, 0.28) }
+        Glow { cx: 140; cy: behind.height; radius: 440; color: Qt.hsla(0.68, 0.72, 0.52, 0.32) }
+        Glow { cx: behind.width - 60; cy: behind.height + 80; radius: 620; color: Qt.hsla(0.65, 0.70, 0.45, 0.09) }
+    }
+
+    // ---- the pages: right of the sidebar and below the toolbar, or the whole window ----
+    Item {
+        id: pages
+        objectName: "glasshousePages"
+        x: root.covered ? 0 : Tokens.sidebarW
+        y: root.covered ? root.topInset : Tokens.toolbarH
+        width: parent.width - x
+        height: parent.height - y
+    }
+
+    Component {
+        id: stackComponent
+        DestinationStack {
+            anchors.fill: parent
+            visible: destination === root.current
+            onEmptied: {
+                var id = destination
+                Qt.callLater(function() { root.leave(id) })
+            }
+        }
+    }
+
+    Toolbar {
+        id: toolbar
+        objectName: "glasshouseToolbar"
+        visible: !root.covered
+        x: Tokens.sidebarW
+        width: parent.width - x
+        source: behind
+        title: root.labels[root.lit] || ""
+        canGoBack: root.currentStack !== null && root.currentStack.depth > 1 && !root.currentStack.busy
+        searchVisible: root.topName === "homeView"
+        searchPlaceholder: "Search your library"
+        searchText: libraryModel.searchQuery
+        onBack: root.currentStack.pop()
+        onSearchEdited: function(text) {
+            if (root.topName === "homeView" && typeof root.topItem.setSearchQuery === "function") {
+                root.topItem.setSearchQuery(text)
+            }
+        }
+        onDragStarted: if (root.Window.window) root.Window.window.startSystemMove()
+    }
+
+    Sidebar {
+        id: sidebar
+        objectName: "glasshouseSidebar"
+        visible: !root.covered
+        source: behind
+        topInset: root.topInset
+        current: root.lit
+        downloadsBadge: root.acquisitionUnreadCount
+        personName: String(apiClient.activeProfileName || "")
+        serverLabel: root.serverLabel(apiClient.baseUrl)
+        protectionState: String((apiClient.networkProtectionStatus || ({})).state || "")
+        onHomeRequested: root.goHome()
+        onMoviesRequested: root.showLibrarySection("movies")
+        onSeriesRequested: root.showLibrarySection("series")
+        onAnimeRequested: root.showLibrarySection("anime")
+        onLiveRequested: root.openLive()
+        onFindMediaRequested: root.open("find_media")
+        onAcquisitionRequested: root.openAcquisition()
+        onExtensionsRequested: root.open("extensions")
+        onSettingsRequested: root.open("settings")
+        onClassicLookRequested: root.lookRequested(false)
+        onDragStarted: if (root.Window.window) root.Window.window.startSystemMove()
+    }
+
+    ToastHost {
+        id: toasts
+        source: behind
+    }
+
+    // ---- the classic frame's handlers ----
+    Connections {
+        target: apiClient
+        function onAuthTokenChanged() {
+            if (apiClient.authToken !== "") {
+                apiClient.fetchMediaAcquisition()
+                apiClient.fetchAcquisitionReleases("review_required", "", 50)
+                if (!root.resetWaiting) {
+                    // signed in on the sign-in page, which may have chosen another server
+                    root.pagesServer = String(apiClient.baseUrl || "")
+                } else if (!root.inSettings() || String(apiClient.baseUrl || "") === root.pagesServer) {
+                    root.signedInAgain()
+                }
+            } else {
+                root.seenAcquisitionIds = ({})
+                root.acquisitionUnreadCount = 0
+                if (root.inSettings()) {
+                    root.resetWaiting = true
+                } else {
+                    // Later: the page that signed out may still be in the middle of its own steps.
+                    Qt.callLater(root.resetIfSignedOut)
+                }
+            }
+        }
+        function onMediaAcquisitionChanged() {
+            root.refreshAcquisitionUnread()
+        }
+        function onAcquisitionReviewChanged() {
+            root.refreshAcquisitionUnread()
+        }
+        function onPlaybackStarted(info) {
+            Qt.callLater(function() {
+                console.log("playbackStarted", "session=" + String(info.session_id || ""), "mode=" + String(info.mode || ""))
+                playerController.beginPlayback(info)
+                root.showPlayer()
+            })
+        }
+        function onPlaybackFailed(error) {
+            Qt.callLater(function() {
+                root.showPlayer()
+            })
+        }
+        function onAuthExpired(message) {
+            root.authNotice = message !== "" ? message : "Session expired. Please sign in again."
+            root.resetWaiting = false           // the stored sign-in did not come back either
+            root.openWhenSignedIn = ""
+            playerController.endSession()
+            sessionManager.clearAuth()
+            root.seenAcquisitionIds = ({})
+            root.acquisitionUnreadCount = 0
+            root.goHome()
+        }
+        function onSessionRestored() {
+            root.authNotice = ""
+            apiClient.fetchMediaAcquisition()
+            apiClient.fetchAcquisitionReleases("review_required", "", 50)
+            root.openInitialHome()
+        }
+    }
+
+    Timer {
+        id: acquisitionPoll
+        interval: 4000
+        repeat: true
+        running: apiClient.authToken !== "" && root.topItem !== null && root.topName !== "connectView"
+        onTriggered: apiClient.fetchMediaAcquisition()
+    }
+
+    Timer {
+        id: acquisitionReviewPoll
+        interval: 15000
+        repeat: true
+        running: apiClient.authToken !== "" && root.topItem !== null && root.topName !== "connectView"
+        onTriggered: apiClient.fetchAcquisitionReleases("review_required", "", 50)
+    }
+
+    Timer {
+        id: authExpiryPoll
+        interval: 30000
+        repeat: true
+        running: apiClient.hasRefreshToken
+        onTriggered: root.maintainAuth()
+    }
+
+    Connections {
+        target: controlPlaneClient
+        function onAuthExpired(message) {
+            root.authNotice = message !== "" ? message : "Control plane session expired."
+            sessionManager.clearControlPlaneAuth()
+            // An unrelated registry login expiring is not a decision to skip
+            // the local owner's initial marketplace setup.
+            if (apiClient.authToken === "" || root.topName !== "marketplaceSetupView") root.goHome()
+        }
+    }
+}

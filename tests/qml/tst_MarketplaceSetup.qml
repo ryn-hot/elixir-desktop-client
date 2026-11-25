@@ -520,6 +520,11 @@ TestCase {
         compare(bundled.status,Component.Ready,bundled.errorString())
         var main=Qt.createComponent("qrc:/qml/main.qml")
         compare(main.status,Component.Ready,main.errorString())
+        // main.qml loads its frame by name, so the two frames are compiled here by name too.
+        for (var frame of ["qrc:/qml/ClassicFrame.qml","qrc:/qml/glasshouse/Frame.qml"]) {
+            var compiled=Qt.createComponent(frame)
+            compare(compiled.status,Component.Ready,frame+": "+compiled.errorString())
+        }
         waitForRendering(view)
         for (var name of ["marketplaceSetupLater","marketplaceSetupBrowse","marketplaceSetupReadiness"]) {
             var control=findChild(view,name)
