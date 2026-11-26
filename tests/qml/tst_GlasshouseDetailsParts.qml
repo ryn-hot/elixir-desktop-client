@@ -164,6 +164,17 @@ TestCase {
         }
         return true
     }
+    // Not on screen: a part the row builds only when its state shows it may not be there at
+    // all; if it is there, it or something above it inside the row is hidden.
+    function hidden(row, name) {
+        var item = findChild(row, name)
+        if (item === null) return true
+        for (var at = item; at !== null; at = at.parent) {
+            if (at === row) return false
+            if (!at.visible) return true
+        }
+        return true                                      // let go by the row, not yet deleted
+    }
     function overlayChild(control, name) {
         var overlay = control.Overlay.overlay
         return overlay ? findChild(overlay, name) : null
@@ -182,18 +193,18 @@ TestCase {
         var row = make(rowComponent, { state: "watched", trailingWords: "Watched" })
         compare(row.height, 58)
         verify(shown(row, "episodeMarkWatched"))
-        verify(!shown(row, "episodeMarkProgress") && !shown(row, "episodeMarkUnwatched") && !shown(row, "episodeMarkMissing"))
+        verify(hidden(row, "episodeMarkProgress") && !shown(row, "episodeMarkUnwatched") && hidden(row, "episodeMarkMissing"))
         compare(findChild(row, "episodeTrailingWords").text, "Watched")
         verify(shown(row, "episodeTrailingWords"))
         verify(shown(row, "episodePlay"))
         compare(findChild(row, "episodeMark").Accessible.name, "Mark as not watched")
-        verify(!shown(row, "episodeEdge"))
+        verify(hidden(row, "episodeEdge"))
 
         row.state = "progress"
         row.progress = 0.42; row.percentWords = "42%"; row.leftWords = "23 min left"
         verify(shown(row, "episodeMarkProgress"))
         compare(findChild(row, "episodeMarkProgress").value, 0.42)
-        verify(!shown(row, "episodeMarkWatched"))
+        verify(hidden(row, "episodeMarkWatched"))
         verify(shown(row, "episodeEdge"))                // the blue edge of the part-way row
         verify(shown(row, "episodeBar"))
         compare(findChild(row, "episodeBar").value, 0.42)
@@ -205,7 +216,7 @@ TestCase {
 
         row.state = "unwatched"; row.trailingWords = "49 min"
         verify(shown(row, "episodeMarkUnwatched"))
-        verify(!shown(row, "episodeBar") && !shown(row, "episodeEdge"))
+        verify(hidden(row, "episodeBar") && hidden(row, "episodeEdge"))
         compare(findChild(row, "episodeTrailingWords").text, "49 min")
         compare(findChild(row, "episodePlay").variant, "quiet")
         compare(findChild(row, "episodeMark").Accessible.name, "Mark as watched")
@@ -214,13 +225,13 @@ TestCase {
         row.trailingWords = "Not in your library yet"; row.action = "get"; row.actionWords = "Get"
         verify(shown(row, "episodeMarkMissing"))
         verify(!shown(row, "episodeMark"))               // no mark button on a missing row
-        verify(!shown(row, "episodePlay"))
+        verify(hidden(row, "episodePlay"))
         verify(shown(row, "episodeAction"))
         compare(findChild(row, "episodeAction").text, "Get")
         compare(findChild(row, "episodeTrailingWords").text, "Not in your library yet")
         compare(findChild(row, "episodeStill").opacity, 0.20)
         row.action = ""
-        verify(!shown(row, "episodeAction"))             // no action, no button
+        verify(hidden(row, "episodeAction"))             // no action, no button
     }
 
     function test_each_control_takes_its_own_press() {
@@ -303,7 +314,7 @@ TestCase {
         keyClick(Qt.Key_Space)
         compare(c.mark, 0)
         row.markBusy = false
-        verify(!shown(row, "episodeMarkBusy"))
+        verify(hidden(row, "episodeMarkBusy"))
 
         row.playBusy = true
         verify(shown(row, "episodePlayBusy"))
@@ -468,12 +479,12 @@ TestCase {
     function test_a_problem_is_said_under_the_title_with_try_again() {
         var row = make(rowComponent)
         var c = counted(row)
-        verify(!shown(row, "episodeProblem"))
+        verify(hidden(row, "episodeProblem"))
         row.problem = "Could not mark it. The server did not answer."
         compare(row.height, 58 + 24)                      // one line taller
         verify(shown(row, "episodeProblem"))
         compare(findChild(row, "episodeProblem").text, "Could not mark it. The server did not answer.")
-        verify(!shown(row, "episodeTryAgain"))
+        verify(hidden(row, "episodeTryAgain"))
         row.canRetry = true
         waitForRendering(row)
         var again = findChild(row, "episodeTryAgain")
@@ -484,7 +495,7 @@ TestCase {
         compare(c.play, 0)                               // the row did not play as well
         row.problem = ""
         compare(row.height, 58)
-        verify(!shown(row, "episodeTryAgain"))
+        verify(hidden(row, "episodeTryAgain"))
     }
 
     function test_a_long_title_is_cut_before_the_trailing_part() {

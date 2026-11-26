@@ -141,6 +141,11 @@ and the tools (`objectName: "detailsView"`); the classic look keeps `views/Detai
   today's code in `details/kept/`, opened from the new page. Their own milestones rebuild them.
 - Nothing is asked of the server while the page is hidden; when it is shown again it asks again
   for what it shows, and the rows and the chosen season stay.
+- **Built as needed.** A row builds a part only while its state shows it (a part that holds the
+  keyboard or a request stays built, hidden). A menu builds its list when first opened, and a
+  sheet when first asked for. The episode list builds the first ten rows of a season when they
+  arrive and ten more on each frame after, each row's place held at a plain row's height, so a
+  long season does not hold the window. `tst_GlasshouseDetailsSpeed.qml` pins this down.
 
 Tests are `tests/qml/tst_GlasshouseDetails*.qml`, with `tests/qml/support/DetailsClient.qml` as
 the stand-in client.

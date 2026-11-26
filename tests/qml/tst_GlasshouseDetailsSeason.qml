@@ -620,8 +620,8 @@ TestCase {
 
     function test_the_delete_sheet_with_hiding() {
         var list = makeList()
-        var sheet = list.deleteSheet
         pickFromMenu(row(list, e5), "Delete episode…")
+        var sheet = list.deleteSheet                     // built when it is first asked for
         tryVerify(function() { return sheet.opened })
         compare(sheet.parent, host)
         compare(sheet.title, "Delete S2 · E5?")
@@ -675,8 +675,8 @@ TestCase {
 
     function test_the_delete_sheet_without_hiding() {
         var list = makeList()
-        var sheet = list.deleteSheet
-        sheet.ask({ id: e6, label: "S2 · E6  A Borrowed Flame", canHide: false })
+        list.deleteSheet.ask({ id: e6, label: "S2 · E6  A Borrowed Flame", canHide: false })
+        var sheet = list.deleteSheet                     // built when it is first asked for
         tryVerify(function() { return sheet.opened })
         compare(sheet.title, "Delete S2 · E6?")
         verify(!sheetPart(sheet, "deleteEpisodeHide").visible)
@@ -881,8 +881,8 @@ TestCase {
         var episodes = seasonTwo()
         episodes[5].description = ""
         var list = makeList(null, episodes)
-        var sheet = list.infoSheet
         pickFromMenu(row(list, e7), "About this episode")
+        var sheet = list.infoSheet                       // built when it is first asked for
         tryVerify(function() { return sheet.opened })
         compare(sheet.parent, host)
         compare(sheet.title, "S2 · E7  What the River Took")
@@ -927,9 +927,9 @@ TestCase {
     function test_an_episode_delete_with_no_answer_gives_up_and_can_be_closed() {
         var list = makeList()
         list.askLimit = 150
-        var sheet = list.deleteSheet
+        list.deleteSheet.ask({ id: e5, label: "S2 · E5  Rain Week", canHide: true })
+        var sheet = list.deleteSheet                     // built when it is first asked for
         compare(sheet.askLimit, 150)
-        sheet.ask({ id: e5, label: "S2 · E5  Rain Week", canHide: true })
         tryVerify(function() { return sheet.opened })
         settle()
         mouseClick(sheetPart(sheet, "deleteEpisodeDelete"))

@@ -32,29 +32,40 @@ Item {
     Component.onCompleted: if (loading) lateTimer.restart()
     Timer { id: lateTimer; interval: 250; onTriggered: root.late = root.loading }
 
+    // The spinner and the failure's line with its button are built only while they are shown:
+    // a page holds several notices that a good day never shows. The loading words stay built,
+    // since they are cheap and callers look for them before the delay has passed.
     Row {
         visible: root.loading && !root.failed && root.late
         x: 2; y: 8; spacing: 9
-        Spinner { size: 15; color: Tokens.text2; anchors.verticalCenter: parent.verticalCenter }
+        Loader {
+            active: parent.visible
+            visible: active
+            anchors.verticalCenter: parent.verticalCenter
+            sourceComponent: Spinner { objectName: "loadNoticeSpinner"; size: 15; color: Tokens.text2 }
+        }
         Txt { objectName: "loadNoticeLoading"; text: root.loadingWords; font.pixelSize: Tokens.fsControl; color: Tokens.text2; anchors.verticalCenter: parent.verticalCenter }
     }
-    Item {
-        visible: root.failed
+    Loader {
+        active: root.failed
+        visible: active
         width: parent.width; height: 48
-        Icon { x: 2; y: 9; name: "warning"; size: 15; color: Tokens.redText; strokeWidth: 2.0 }
-        Txt {
-            objectName: "loadNoticeFailed"
-            x: 26; y: 7; width: parent.width - 26 - retry.width - 14
-            text: root.why !== "" ? root.failedWords + " " + root.why : root.failedWords
-            font.pixelSize: Tokens.fsControl; color: Tokens.text
-            wrapMode: Text.WordWrap; elide: Text.ElideNone; maximumLineCount: 2
-        }
-        Btn {
-            id: retry
-            objectName: "loadNoticeAgain"
-            anchors.right: parent.right; y: 2
-            text: "Try again"; busy: root.loading
-            onClicked: root.again()
+        sourceComponent: Item {
+            Icon { x: 2; y: 9; name: "warning"; size: 15; color: Tokens.redText; strokeWidth: 2.0 }
+            Txt {
+                objectName: "loadNoticeFailed"
+                x: 26; y: 7; width: parent.width - 26 - retry.width - 14
+                text: root.why !== "" ? root.failedWords + " " + root.why : root.failedWords
+                font.pixelSize: Tokens.fsControl; color: Tokens.text
+                wrapMode: Text.WordWrap; elide: Text.ElideNone; maximumLineCount: 2
+            }
+            Btn {
+                id: retry
+                objectName: "loadNoticeAgain"
+                anchors.right: parent.right; y: 2
+                text: "Try again"; busy: root.loading
+                onClicked: root.again()
+            }
         }
     }
 }

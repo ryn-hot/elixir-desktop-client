@@ -805,4 +805,107 @@ TestCase {
         verify(shown(header, "headerButtons"))
         verify(shown(header, "headerDescription"))
     }
+
+    // ---- what is built only when it is needed ----
+
+    // Neither question is built before it is asked; each works the first time and is the same
+    // sheet the next time.
+    function test_the_two_questions_are_built_when_first_asked() {
+        var header = openSeries()
+        verify(findChild(header, "seasonQuestion") === null)
+        verify(findChild(header, "deleteTitleSheet") === null)
+
+        header.pick("delete")
+        var sheet = part(header, "deleteTitleSheet")
+        tryCompare(sheet, "opened", true)
+        compare(sheet.title, "Delete this show?")
+        compare(sheetPart(header, "deleteTitleTracking").text, "Sonarr may get it again unless you also stop tracking it.")
+        mouseClick(sheetPart(header, "deleteTitleCancel"))
+        tryCompare(sheet, "visible", false)
+        compare(apiClient.sent("deleteLibraryItemWithAction"), 0)
+        header.pick("delete")
+        verify(part(header, "deleteTitleSheet") === sheet)
+        tryCompare(sheet, "opened", true)
+        mouseClick(sheetPart(header, "deleteTitleDelete"))
+        compare(apiClient.sent("deleteLibraryItemWithAction"), 1)
+        apiClient.mediaItemDeleted(seriesId, { message: "" })
+        apiClient.answer(undefined, apiClient.ticketOf("deleteLibraryItemWithAction"))
+        tryCompare(sheet, "opened", false)
+        compare(deletedSpy.count, 1)
+
+        var other = openSeries()
+        verify(findChild(other, "seasonQuestion") === null)
+        other.askSeason(false)
+        var ask = question(other)
+        tryCompare(ask, "opened", true)
+        compare(ask.title, "Mark 3 episodes of Season 2 as watched?")
+        mouseClick(findChild(ask.contentItem, "confirmCancel"))
+        tryCompare(ask, "visible", false)
+        compare(apiClient.sent("updateMediaItemWatchState"), 0)
+        other.askSeason(false)
+        verify(question(other) === ask)
+        tryCompare(ask, "opened", true)
+        mouseClick(findChild(ask.contentItem, "confirmAccept"))
+        tryCompare(ask, "visible", false)
+        compare(apiClient.sent("updateMediaItemWatchState"), 1)
+        compare(apiClient.last("updateMediaItemWatchState").args.slice(0, 3), [e4, "episode", "watched"])
+    }
+
+    // A problem line is built with its words, and its "Try again" only when it offers one.
+    function test_a_problem_lines_try_again_is_built_when_it_is_offered() {
+        var header = openFilm(null)
+        verify(findChild(header, "headerWatchProblemWords") === null)
+        verify(findChild(header, "headerWatchProblemAgain") === null)
+        verify(findChild(header, "headerSeasonProblemAgain") === null)
+        verify(findChild(header, "headerPlayProblemWords") === null)
+
+        // A line that offers no retry has its words and no button.
+        mouseClick(part(header, "headerPlay"))
+        apiClient.answer("Connection refused", apiClient.ticketOf("startPlayback"))
+        verify(shown(header, "headerPlayProblem"))
+        compare(part(header, "headerPlayProblemWords").text, "Could not start playing. The server did not answer.")
+        verify(findChild(header, "headerPlayProblemAgain") === null)
+
+        apiClient.answer("Connection refused", apiClient.ticketOf("fetchMediaItemWatchState"))
+        verify(shown(header, "headerWatchProblem"))
+        var again = part(header, "headerWatchProblemAgain")
+        verify(shown(header, "headerWatchProblemAgain"))
+        compare(again.text, "Try again")
+        waitForRendering(again)
+        mouseClick(again)
+        compare(apiClient.sent("fetchMediaItemWatchState"), 2)
+        verify(again.busy)
+        apiClient.watchStateArrives(filmId, "movie", { resume_seconds: 0, duration_seconds: 7080, watched: false })
+        verify(!shown(header, "headerWatchProblem"))
+        // taken down once it is no longer shown (its item goes at the next turn)
+        tryVerify(function() { return findChild(header, "headerWatchProblemAgain") === null })
+    }
+
+    // The header's notice builds neither its spinner nor its failure's line while it is not
+    // shown; shown, it says what went wrong and tries again.
+    function test_the_load_notice_builds_its_parts_when_shown() {
+        var title = createTemporaryObject(titleComponent, host, { mediaId: filmId, active: true })
+        var season = createTemporaryObject(seasonComponent, host, {})
+        title.load()
+        var header = makeHeader(title, season)
+        var notice = part(header, "headerLoadNotice")
+        verify(!notice.visible)
+        verify(findChild(notice, "loadNoticeSpinner") === null)
+        verify(findChild(notice, "loadNoticeFailed") === null)
+        verify(findChild(notice, "loadNoticeAgain") === null)
+
+        apiClient.answer("Connection refused", apiClient.ticketOf("fetchMediaDetails"))
+        verify(notice.visible)
+        compare(part(notice, "loadNoticeFailed").text, "Could not load this title. The server did not answer.")
+        var again = part(notice, "loadNoticeAgain")
+        compare(again.text, "Try again")
+        waitForRendering(again)
+        mouseClick(again)
+        compare(apiClient.sent("fetchMediaDetails"), 2)
+        verify(again.busy)
+        apiClient.detailsArrive(filmDetails())
+        verify(!notice.visible)
+        // taken down once it is no longer shown (its item goes at the next turn)
+        tryVerify(function() { return findChild(notice, "loadNoticeAgain") === null })
+    }
 }

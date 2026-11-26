@@ -13,6 +13,10 @@ import QtQuick.Shapes
 // The row is one Tab stop; its buttons are not, so a season is not dozens of Tab presses.
 // Return or Enter does what a press does, Space presses the mark, M opens the "…" menu, and Up
 // and Down go to the row above and below (`above` and `below`, which the list sets).
+//
+// A season holds many rows, so each builds only the parts its state shows: the spinners, the
+// progress bar, the dashed ring, the action button, the problem line and its "Try again" are
+// built when they are to be seen. A part that is not built takes no room, as when it was hidden.
 Item {
     id: root
     // what the season store gives for each row
@@ -59,8 +63,11 @@ Item {
     readonly property bool hovered: hover.hovered
     readonly property bool pressed: tap.pressed
     // The row, or one of its controls, has the keyboard.
-    readonly property bool keyboardHere: activeFocus || markButton.activeFocus || playButton.activeFocus
-                                         || actionButton.activeFocus || retryButton.activeFocus || more.hasKeyboard
+    readonly property bool keyboardHere: activeFocus || markButton.activeFocus
+                                         || (playSlot.item !== null && playSlot.item.hasKeyboard)
+                                         || (actionSlot.item !== null && actionSlot.item.activeFocus)
+                                         || (problemSlot.item !== null && problemSlot.item.retryHasKeyboard)
+                                         || more.hasKeyboard
     readonly property bool showMore: menu !== null && menu !== undefined && menu.length > 0
     readonly property real band: 58        // the height of the row without a problem line
     // The line under the title: the running time, unless the trailing words already say it (an
@@ -110,14 +117,16 @@ Item {
         }
     }
 
-    Rectangle {   // part-way: faint blue wash from the left
-        visible: root.mode === "progress"
+    Loader {   // part-way: faint blue wash from the left
+        active: root.mode === "progress"
         anchors.fill: parent
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: Qt.rgba(0.04, 0.52, 1.0, 0.15) }
-            GradientStop { position: 0.5; color: Qt.rgba(0.04, 0.52, 1.0, 0.045) }
-            GradientStop { position: 1.0; color: Qt.rgba(0.04, 0.52, 1.0, 0.02) }
+        sourceComponent: Rectangle {
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: Qt.rgba(0.04, 0.52, 1.0, 0.15) }
+                GradientStop { position: 0.5; color: Qt.rgba(0.04, 0.52, 1.0, 0.045) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.04, 0.52, 1.0, 0.02) }
+            }
         }
     }
     Rectangle {   // hover and press
@@ -126,17 +135,22 @@ Item {
         color: root.pressed ? Qt.rgba(1, 1, 1, 0.09) : root.hovered ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.0)
         Behavior on color { ColorAnimation { duration: Tokens.dHover; easing.type: Tokens.ease } }
     }
-    Rectangle {   // keyboard focus ring
-        objectName: "episodeFocusRing"
-        visible: root.activeFocus
+    Loader {   // keyboard focus ring
+        active: root.activeFocus
         anchors.fill: parent; anchors.leftMargin: 4; anchors.rightMargin: 4; anchors.topMargin: 1; anchors.bottomMargin: 1
-        radius: Tokens.rControl + 2
-        color: "transparent"; border.width: 2; border.color: Qt.rgba(0.04, 0.52, 1.0, 0.6)
+        sourceComponent: Rectangle {
+            objectName: "episodeFocusRing"
+            radius: Tokens.rControl + 2
+            color: "transparent"; border.width: 2; border.color: Qt.rgba(0.04, 0.52, 1.0, 0.6)
+        }
     }
-    Rectangle {   // part-way: blue edge mark
-        objectName: "episodeEdge"
-        visible: root.mode === "progress"
-        x: 1; y: 9; width: 3; height: root.band - 18; radius: 1.5; color: Tokens.accent
+    Loader {   // part-way: blue edge mark
+        active: root.mode === "progress"
+        x: 1; y: 9
+        sourceComponent: Rectangle {
+            objectName: "episodeEdge"
+            width: 3; height: root.band - 18; radius: 1.5; color: Tokens.accent
+        }
     }
     Rectangle {
         visible: !root.last
@@ -169,41 +183,52 @@ Item {
         }
         Item {
             anchors.centerIn: parent; width: 22; height: 22
-            Rectangle {
-                objectName: "episodeMarkWatched"
-                visible: root.mode === "watched" && !root.markBusy
-                anchors.fill: parent; radius: 11; color: Tokens.green
-                Icon { anchors.centerIn: parent; name: "check"; size: 14; strokeWidth: 3.0; color: "#04260E" }
+            Loader {
+                active: root.mode === "watched" && !root.markBusy
+                anchors.fill: parent
+                sourceComponent: Rectangle {
+                    objectName: "episodeMarkWatched"
+                    radius: 11; color: Tokens.green
+                    Icon { anchors.centerIn: parent; name: "check"; size: 14; strokeWidth: 3.0; color: "#04260E" }
+                }
             }
-            ProgressRing {
-                objectName: "episodeMarkProgress"
-                visible: root.mode === "progress" && !root.markBusy
-                size: 22; thickness: 3.2; value: root.progress; trackColor: Qt.rgba(1, 1, 1, 0.24)
+            Loader {
+                active: root.mode === "progress" && !root.markBusy
+                sourceComponent: ProgressRing {
+                    objectName: "episodeMarkProgress"
+                    size: 22; thickness: 3.2; value: root.progress; trackColor: Qt.rgba(1, 1, 1, 0.24)
+                }
             }
             Rectangle {
                 objectName: "episodeMarkUnwatched"
                 visible: root.mode === "unwatched" && !root.markBusy
                 anchors.fill: parent; radius: 11; color: "transparent"; border.width: 1.6; border.color: Qt.rgba(1, 1, 1, 0.36)
             }
-            Spinner {
-                objectName: "episodeMarkBusy"
-                visible: root.markBusy
-                anchors.centerIn: parent; size: 16; color: Tokens.text2
+            Loader {
+                active: root.markBusy
+                anchors.centerIn: parent
+                sourceComponent: Spinner {
+                    objectName: "episodeMarkBusy"
+                    size: 16; color: Tokens.text2
+                }
             }
         }
         HoverHandler { id: markHover; cursorShape: root.markBusy ? Qt.ArrowCursor : Qt.PointingHandCursor }
         // Always on, even while busy, so that a press on a busy mark is not taken by the row.
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.pressMark() }
     }
-    Shape {   // not in the library yet: a dashed ring, not a button
-        objectName: "episodeMarkMissing"
-        visible: root.mode === "missing"
-        x: 20; y: Math.round((root.band - height) / 2); width: 22; height: 22
-        Component.onCompleted: if (Shape.CurveRenderer !== undefined) preferredRendererType = Shape.CurveRenderer
-        ShapePath {
-            strokeColor: Qt.rgba(1, 1, 1, 0.32); strokeWidth: 1.6; fillColor: "transparent"
-            strokeStyle: ShapePath.DashLine; dashPattern: [2, 2.2]; capStyle: ShapePath.FlatCap
-            PathAngleArc { centerX: 11; centerY: 11; radiusX: 10.2; radiusY: 10.2; startAngle: 0; sweepAngle: 360 }
+    Loader {   // not in the library yet: a dashed ring, not a button
+        active: root.mode === "missing"
+        x: 20; y: Math.round((root.band - 22) / 2)
+        sourceComponent: Shape {
+            objectName: "episodeMarkMissing"
+            width: 22; height: 22
+            Component.onCompleted: if (Shape.CurveRenderer !== undefined) preferredRendererType = Shape.CurveRenderer
+            ShapePath {
+                strokeColor: Qt.rgba(1, 1, 1, 0.32); strokeWidth: 1.6; fillColor: "transparent"
+                strokeStyle: ShapePath.DashLine; dashPattern: [2, 2.2]; capStyle: ShapePath.FlatCap
+                PathAngleArc { centerX: 11; centerY: 11; radiusX: 10.2; radiusY: 10.2; startAngle: 0; sweepAngle: 360 }
+            }
         }
     }
     Txt {
@@ -223,7 +248,11 @@ Item {
             opacity: root.mode === "missing" ? 0.20 : root.mode === "watched" ? 0.60 : 1
         }
         Rectangle { anchors.fill: parent; radius: 6; color: "transparent"; border.width: 1; border.color: Qt.rgba(1, 1, 1, root.mode === "missing" ? 0.16 : 0.13) }
-        Icon { visible: root.mode === "missing"; anchors.centerIn: parent; name: "download"; size: 16; color: Qt.rgba(1, 1, 1, 0.60) }
+        Loader {
+            active: root.mode === "missing"
+            anchors.centerIn: parent
+            sourceComponent: Icon { name: "download"; size: 16; color: Qt.rgba(1, 1, 1, 0.60) }
+        }
     }
     // ── words: cut short before the trailing part, never drawn over it ──
     Column {
@@ -247,25 +276,40 @@ Item {
         }
     }
     // ── what went wrong with this row, and Try again when trying again is safe ──
-    Item {
-        objectName: "episodeProblemLine"
+    // "Try again" is a Tab stop. Pressed from the keyboard, it clears the problem at once; the
+    // line and its button are then only hidden while the button keeps the keyboard, so the
+    // keyboard stays in the row (its keys still work) and is still on the button if the try
+    // fails again. Taking the button away would throw the keyboard out of the row.
+    Loader {
+        id: problemSlot
+        property bool held: false          // "Try again" has the keyboard
+        active: root.problem !== "" || held
         visible: root.problem !== ""
-        x: 180; y: root.band - 6; height: 26
-        width: Math.max(0, root.width - 180 - 18)
-        Txt {
-            id: problemText
-            objectName: "episodeProblem"
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width - (retryButton.visible ? retryButton.width + 10 : 0))
-            text: root.problem; font.pixelSize: Tokens.fsSmall; color: Tokens.redText
-        }
-        Btn {
-            id: retryButton
-            objectName: "episodeTryAgain"
-            visible: root.problem !== "" && root.canRetry
-            x: Math.ceil(problemText.width) + 10; anchors.verticalCenter: parent.verticalCenter
-            size: "small"; variant: "quiet"; text: "Try again"
-            onClicked: root.retryPressed()
+        x: 180; y: root.band - 6
+        sourceComponent: Item {
+            objectName: "episodeProblemLine"
+            readonly property bool retryHasKeyboard: retrySlot.item !== null && retrySlot.item.activeFocus
+            height: 26
+            width: Math.max(0, root.width - 180 - 18)
+            Txt {
+                id: problemText
+                objectName: "episodeProblem"
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, parent.width - (retrySlot.item !== null && retrySlot.visible ? retrySlot.item.width + 10 : 0))
+                text: root.problem; font.pixelSize: Tokens.fsSmall; color: Tokens.redText
+            }
+            Loader {
+                id: retrySlot
+                active: root.canRetry || problemSlot.held
+                visible: root.canRetry
+                x: Math.ceil(problemText.width) + 10; anchors.verticalCenter: parent.verticalCenter
+                sourceComponent: Btn {
+                    objectName: "episodeTryAgain"
+                    size: "small"; variant: "quiet"; text: "Try again"
+                    onActiveFocusChanged: problemSlot.held = activeFocus
+                    onClicked: root.retryPressed()
+                }
+            }
         }
     }
     // ── trailing: what state it is in, in words and numbers, and the one thing you can do ──
@@ -275,25 +319,36 @@ Item {
         anchors.right: moreSlot.left; anchors.rightMargin: 6
         y: Math.round((root.band - height) / 2)
         spacing: 14
-        ProgressBar {
-            objectName: "episodeBar"
-            visible: root.mode === "progress"
+        Loader {   // part-way: the bar, then how far in as a number, then how long is left
+            active: root.mode === "progress"
+            visible: active
             anchors.verticalCenter: parent.verticalCenter
-            width: 168; height: 5; value: root.progress; trackColor: Qt.rgba(1, 1, 1, 0.20)
-        }
-        Row {   // part-way: how far in, as a number, then how long is left
-            visible: root.mode === "progress"
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 7
-            Txt { objectName: "episodePercent"; text: root.percentWords; font.pixelSize: Tokens.fsControl; font.weight: Font.DemiBold; color: Tokens.accentInk; elide: Text.ElideNone }
-            Txt { visible: root.percentWords !== "" && root.leftWords !== ""; text: "·"; font.pixelSize: Tokens.fsControl; color: Tokens.text3; elide: Text.ElideNone }
-            Txt { objectName: "episodeLeft"; text: root.leftWords; font.pixelSize: Tokens.fsControl; font.weight: Font.DemiBold; elide: Text.ElideNone }
+            sourceComponent: Row {
+                spacing: 14                    // the trailing row's own spacing
+                ProgressBar {
+                    objectName: "episodeBar"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 168; height: 5; value: root.progress; trackColor: Qt.rgba(1, 1, 1, 0.20)
+                }
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 7
+                    Txt { objectName: "episodePercent"; text: root.percentWords; font.pixelSize: Tokens.fsControl; font.weight: Font.DemiBold; color: Tokens.accentInk; elide: Text.ElideNone }
+                    Txt { visible: root.percentWords !== "" && root.leftWords !== ""; text: "·"; font.pixelSize: Tokens.fsControl; color: Tokens.text3; elide: Text.ElideNone }
+                    Txt { objectName: "episodeLeft"; text: root.leftWords; font.pixelSize: Tokens.fsControl; font.weight: Font.DemiBold; elide: Text.ElideNone }
+                }
+            }
         }
         Row {
             visible: root.mode !== "progress" && trailingText.text !== ""
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
-            Spinner { visible: root.tone === "busy"; size: 12; color: Tokens.text2; anchors.verticalCenter: parent.verticalCenter }
+            Loader {
+                active: root.tone === "busy"
+                visible: active
+                anchors.verticalCenter: parent.verticalCenter
+                sourceComponent: Spinner { size: 12; color: Tokens.text2 }
+            }
             Txt {
                 id: trailingText
                 objectName: "episodeTrailingWords"
@@ -305,38 +360,52 @@ Item {
                      : root.mode === "missing" ? Tokens.text3 : Tokens.text2
             }
         }
-        Btn {
-            id: actionButton
-            objectName: "episodeAction"
-            visible: root.mode === "missing" && root.action !== ""
+        // Built while it is shown, and kept while its request is out.
+        Loader {
+            id: actionSlot
+            readonly property bool wanted: root.mode === "missing" && root.action !== ""
+            active: wanted || root.actionBusy
+            visible: wanted
             anchors.verticalCenter: parent.verticalCenter
-            size: "small"; text: root.actionWords
-            icon: root.action === "get" ? "download" : root.action === "search-again" || root.action === "try-again" ? "refresh" : ""
-            busy: root.actionBusy
-            activeFocusOnTab: false        // the row's Return presses it
-            Accessible.description: root.label
-            onClicked: if (!root.actionBusy) root.actionPressed()
-        }
-        Item {
-            visible: root.mode !== "missing" && root.canPlay
-            anchors.verticalCenter: parent.verticalCenter
-            width: 28; height: 28
-            IconBtn {
-                id: playButton
-                objectName: "episodePlay"
-                anchors.fill: parent
-                icon: "play"; size: 28; iconSize: 14; tabStop: false   // the row's Return presses it
-                label: "Play"
+            sourceComponent: Btn {
+                objectName: "episodeAction"
+                size: "small"; text: root.actionWords
+                icon: root.action === "get" ? "download" : root.action === "search-again" || root.action === "try-again" ? "refresh" : ""
+                busy: root.actionBusy
+                activeFocusOnTab: false        // the row's Return presses it
                 Accessible.description: root.label
-                variant: root.mode === "progress" ? "filled" : "quiet"
-                // While busy the button keeps its press, so the row under it does not play too.
-                color: root.playBusy ? "transparent" : root.mode === "progress" ? Tokens.text : Tokens.text2
-                onClicked: if (!root.playBusy) root.playPressed()
+                onClicked: if (!root.actionBusy) root.actionPressed()
             }
-            Spinner {
-                objectName: "episodePlayBusy"
-                visible: root.playBusy
-                anchors.centerIn: parent; size: 14; color: Tokens.text2
+        }
+        Loader {
+            id: playSlot
+            readonly property bool wanted: root.mode !== "missing" && root.canPlay
+            active: wanted || root.playBusy
+            visible: wanted
+            anchors.verticalCenter: parent.verticalCenter
+            sourceComponent: Item {
+                readonly property bool hasKeyboard: playButton.activeFocus
+                width: 28; height: 28
+                IconBtn {
+                    id: playButton
+                    objectName: "episodePlay"
+                    anchors.fill: parent
+                    icon: "play"; size: 28; iconSize: 14; tabStop: false   // the row's Return presses it
+                    label: "Play"
+                    Accessible.description: root.label
+                    variant: root.mode === "progress" ? "filled" : "quiet"
+                    // While busy the button keeps its press, so the row under it does not play too.
+                    color: root.playBusy ? "transparent" : root.mode === "progress" ? Tokens.text : Tokens.text2
+                    onClicked: if (!root.playBusy) root.playPressed()
+                }
+                Loader {
+                    active: root.playBusy
+                    anchors.centerIn: parent
+                    sourceComponent: Spinner {
+                        objectName: "episodePlayBusy"
+                        size: 14; color: Tokens.text2
+                    }
+                }
             }
         }
     }

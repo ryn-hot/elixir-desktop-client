@@ -235,6 +235,11 @@ TestCase {
         var all = findAll(item, name)
         return all.length > 0 ? all[0] : null
     }
+    // A part built only when its state shows it: not there, or there and hidden.
+    function hiddenOrNotBuilt(item, name) {
+        var found = find(item, name)
+        return found === null || !found.visible
+    }
     function rows(page) { return findAll(page, "episodeRow") }
     function row(page, id) {
         var all = rows(page)
@@ -274,8 +279,8 @@ TestCase {
         compare(names(apiClient.calls), ["fetchMediaDetails", "fetchMediaItemWatchState", "fetchReviewQueue"])
         compare(find(page, "headerTitle").text, "Quiet Orbit")
         compare(playWords(page), "Play")
-        compare(find(page, "seasonBar").visible, false)
-        compare(find(page, "episodeList").visible, false)
+        verify(hiddenOrNotBuilt(page, "seasonBar"))
+        verify(hiddenOrNotBuilt(page, "episodeList"))
         compare(findAll(page, "fileRow").length, 1)
     }
 
@@ -697,8 +702,8 @@ TestCase {
         waitForRendering(page)
         verify(line.visible)
         compare(line.text, "No seasons yet.")
-        verify(!find(page, "seasonBar").visible)
-        verify(!find(page, "episodeList").visible)
+        verify(hiddenOrNotBuilt(page, "seasonBar"))
+        verify(hiddenOrNotBuilt(page, "episodeList"))
         verify(!find(page, "seasonsNotice").visible)
     }
 
@@ -844,5 +849,112 @@ TestCase {
         compare(standInFrame.lastToast().text, "Looking for 1 episode.")
         compare(apiClient.last("fetchEpisodes").args, ["season-3"])
         tryVerify(function() { return !dialog.visible })
+    }
+
+    // ---- what the page builds only when it is needed ----
+
+    // A film's page builds no season bar, no episodes and no questions; a series' builds the bar
+    // and the episodes once it has a season to show, and keeps them.
+    function test_30_a_film_builds_no_series_parts_and_a_series_builds_them_once() {
+        var film = openFilm()
+        compare(find(film, "seasonBar"), null)
+        compare(find(film, "episodeList"), null)
+        verify(findChild(film, "seasonQuestion") === null)
+        verify(findChild(film, "deleteTitleSheet") === null)
+        compare(find(find(film, "detailsHeader"), "loadNoticeAgain"), null)
+
+        var page = openSeries()
+        var bar = find(page, "seasonBar")
+        var list = find(page, "episodeList")
+        verify(bar !== null && bar.visible)
+        verify(list !== null && list.visible)
+        compare(rows(page).length, 9)
+        // The same parts after another season is picked and comes.
+        bar.picked("season-3")
+        apiClient.episodesArrive("season-3", seasonThree())
+        waitForRendering(page)
+        verify(find(page, "seasonBar") === bar)
+        verify(find(page, "episodeList") === list)
+        compare(rows(page).length, 6)
+    }
+
+    // The seasons' notice builds its spinner and its failure's line only when it shows them,
+    // and shown it looks and works as before.
+    function test_31_the_seasons_notice_builds_its_parts_when_shown() {
+        var page = makePage({ mediaId: seriesId })
+        apiClient.detailsArrive(seriesDetails())
+        apiClient.reviewsArrive([])
+        var notice = find(page, "seasonsNotice")
+        verify(notice.loading)
+        verify(!notice.visible)                              // not before its delay
+        compare(find(notice, "loadNoticeSpinner"), null)
+        compare(find(notice, "loadNoticeFailed"), null)
+        compare(find(notice, "loadNoticeAgain"), null)
+        tryCompare(notice, "visible", true)
+        var spinner = find(notice, "loadNoticeSpinner")
+        verify(spinner !== null && spinner.visible)
+        verify(find(notice, "loadNoticeLoading").visible)
+        compare(find(notice, "loadNoticeLoading").text, "Loading the seasons…")
+        compare(find(notice, "loadNoticeAgain"), null)
+
+        apiClient.answer("Connection refused", apiClient.ticketOf("fetchSeasons"))
+        waitForRendering(page)
+        verify(notice.visible)
+        verify(!find(notice, "loadNoticeLoading").visible)
+        compare(find(notice, "loadNoticeFailed").text, "Could not load the seasons. The server did not answer.")
+        var again = find(notice, "loadNoticeAgain")
+        verify(again !== null && again.visible)
+        compare(again.text, "Try again")
+        apiClient.forget()
+        press(page, again)
+        compare(names(apiClient.calls), ["fetchSeasons"])
+        verify(find(notice, "loadNoticeAgain").busy)
+        apiClient.seasonsArrive(seriesId, seasons())
+        tryCompare(notice, "visible", false)
+        compare(find(notice, "loadNoticeAgain"), null)
+    }
+
+    // The season bar and the episodes are built once and kept: a moment with no season (the
+    // series stops wanting the list) takes down neither, nor a row's request or an open sheet.
+    function test_32_the_episodes_keep_their_requests_and_sheet_through_a_moment_with_no_season() {
+        failOnWarning(/./)                                   // no warning of any kind
+        var page = openSeries()
+        var bar = find(page, "seasonBar")
+        var list = find(page, "episodeList")
+        verify(bar !== null && list !== null)
+        var busy = row(page, e5)
+        busy.markPressed()                                   // a mark with no answer yet
+        verify(busy.markBusy)
+        list.deleteSheet.ask({ id: "ep-6", label: "S2 · E6  A Borrowed Flame", canHide: true })
+        var sheet = list.deleteSheet
+        compare(sheet.objectName, "deleteEpisodeSheet")
+        tryVerify(function() { return sheet.opened })
+
+        page.seasonId = ""                                   // the list is not wanted for a moment
+        verify(!list.visible)
+        verify(find(page, "episodeList") === list)
+        verify(find(page, "seasonBar") === bar)
+        verify(sheet.opened)
+        verify(list.deleteSheet === sheet)
+        verify(row(page, e5) === busy)
+        verify(busy.markBusy)
+
+        // The page then falls back to the season it would choose first, and the list is wanted again.
+        tryCompare(page, "seasonId", "season-2")
+        waitForRendering(page)
+        verify(list.visible)
+        verify(find(page, "episodeList") === list)
+        verify(find(page, "seasonBar") === bar)
+        verify(sheet.opened)
+        verify(list.deleteSheet === sheet)
+        verify(row(page, e5) === busy)
+        verify(busy.markBusy)
+        apiClient.markAnswered(e5, "episode", "watched", { watched: true, resume_seconds: 0 })
+        verify(!busy.markBusy)
+        compare(busy.state, "watched")                       // its answer still landed
+        compare(standInFrame.lastToast().text, "Marked as watched")
+        keyClick(Qt.Key_Escape)
+        tryVerify(function() { return !sheet.visible })
+        compare(apiClient.sent("deleteEpisode"), 0)
     }
 }

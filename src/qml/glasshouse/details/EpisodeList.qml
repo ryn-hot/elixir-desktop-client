@@ -25,9 +25,13 @@ Item {
     signal reviewWanted(string episodeId)
     signal progressWanted(string episodeId)
     // The sheet that asks before an episode is deleted, and the one about an episode, for a test
-    // to look into.
-    readonly property alias deleteSheet: deleteSheet
-    readonly property alias infoSheet: infoSheet
+    // to look into. Almost no visit opens either, so each is built the first time it is asked
+    // for. Until then the name holds a stand-in whose `ask` / `showEpisode` builds the sheet and
+    // asks it, and whose `close` does nothing (there is nothing open); from then on it is the
+    // sheet itself. Read the name again after the first asking: a value taken before it stays
+    // the stand-in.
+    readonly property var deleteSheet: deleteSlot.item !== null ? deleteSlot.item : deleteAsker
+    readonly property var infoSheet: infoSlot.item !== null ? infoSlot.item : infoAsker
 
     readonly property int rowCount: season ? season.episodes.count : 0
     // Bumped once rows have come or gone, so that each row looks up its neighbours again.
@@ -49,14 +53,31 @@ Item {
             page.toast(text, detail, options)
         }
     }
+    // The row of an episode, or null when it is not there or not built yet.
     function rowItem(id) {
         for (var i = 0; i < rows.count; ++i) {
             var item = rows.itemAt(i)
             if (item !== null && item.episodeId === id) {
-                return item
+                return item.row
             }
         }
         return null
+    }
+    function rowAt(i) {
+        var holder = rows.itemAt(i)
+        return holder !== null ? holder.row : null
+    }
+
+    // A long season is not built in one go: that would hold the window for several frames. The
+    // first ten rows are built at once when a season's rows arrive, then ten more on each frame
+    // until all are; the rows not built yet hold their room meanwhile.
+    readonly property int buildStep: 10
+    property int built: buildStep
+    onSeasonChanged: built = buildStep
+    onRowCountChanged: if (rowCount === 0) built = buildStep
+    FrameAnimation {
+        running: root.built < root.rowCount
+        onTriggered: root.built += root.buildStep
     }
 
     // An Undo runs in the list's own request, not a row's, since the row may have gone (another
@@ -134,6 +155,8 @@ Item {
 
     Connections {
         target: root.season
+        // Another season's rows: its first ten are built at once, the rest on the frames after.
+        function onRowsSeasonIdChanged() { root.built = root.buildStep }
         function onMarked(id, action, hadPlace, label) {
             if (root.undoId !== "" && root.undoId === id && root.undoAction === action) {
                 var placeLost = root.undoPlaceLost
@@ -204,128 +227,149 @@ Item {
                 // Each row's neighbours, for Up and Down, are looked up again once rows come or go.
                 onItemAdded: Qt.callLater(root.relink)
                 onItemRemoved: Qt.callLater(root.relink)
-                EpisodeRow {
-                    id: row
+                // Each holder keeps the room of its row and builds the row once the list says
+                // its turn has come (`built`); a row once built stays built while it exists.
+                Item {
+                    id: holder
                     required property int index
                     required property var model
                     readonly property string episodeId: String(model.id)
-                    // Whose words are shown under the row: the press that failed last.
-                    property string lastFailed: ""
-                    readonly property Item failedAsk: lastFailed === "mark" ? marking : lastFailed === "play" ? playing
-                                                    : lastFailed === "allow" ? allowing : null
-                    objectName: "episodeRow"
+                    readonly property Item row: slot.item
                     width: group.width
-                    number: model.number
-                    title: model.title
-                    subWords: model.subWords
-                    description: model.description
-                    stillUrl: model.stillUrl
-                    state: model.state
-                    progress: model.progress
-                    percentWords: model.percentWords
-                    leftWords: model.leftWords
-                    trailingWords: model.trailingWords
-                    tone: model.tone
-                    action: model.action
-                    actionWords: model.actionWords
-                    canPlay: model.canPlay
-                    hidden: model.hidden
-                    label: model.label
-                    last: index === root.rowCount - 1
-                    above: { root.links; return index > 0 ? rows.itemAt(index - 1) : null }
-                    below: { root.links; return index < rows.count - 1 ? rows.itemAt(index + 1) : null }
-                    dimmed: root.dimRows
-                    // A row of the season being left takes no press: what it would act on is about to change.
-                    enabled: !dimmed
-                    markBusy: marking.busy || root.undoBusyId === episodeId
-                    playBusy: playing.busy
-                    actionBusy: allowing.busy
-                    problem: failedAsk !== null ? failedAsk.error : ""
-                    canRetry: failedAsk !== null && failedAsk.offersRetry
-                    menu: {
-                        var entries = [{ id: "about", text: "About this episode" }]
-                        if (model.state !== "missing") {
-                            entries.push({ id: "mark", text: model.state === "watched" ? "Mark as not watched" : "Mark as watched" })
-                        }
-                        if (model.canRestart) {
-                            entries.push({ id: "reset", text: "Start from the beginning" })
-                        }
-                        if (model.canDelete) {
-                            entries.push({ id: "delete", text: "Delete episode…", destructive: true })
-                        }
-                        return entries
-                    }
+                    // A row not built yet is as tall as a plain row, so the list does not jump.
+                    height: slot.item !== null ? slot.item.height : 58
+                    // Set, never bound: once its turn has come the row stays built, even when
+                    // `built` starts again from ten for another season. A holder whose row has
+                    // just been taken out of the model has the index -1 until it goes: it builds
+                    // nothing, as it has no row to show.
+                    readonly property bool due: index >= 0 && index < root.built
+                    onDueChanged: if (due) slot.active = true
+                    Component.onCompleted: if (due) slot.active = true
+                    Loader {
+                        id: slot
+                        active: false
+                        sourceComponent: EpisodeRow {
+                            id: row
+                            readonly property string episodeId: holder.episodeId
+                            // Whose words are shown under the row: the press that failed last.
+                            property string lastFailed: ""
+                            readonly property Item failedAsk: lastFailed === "mark" ? marking : lastFailed === "play" ? playing
+                                                            : lastFailed === "allow" ? allowing : null
+                            objectName: "episodeRow"
+                            width: holder.width
+                            number: holder.model.number
+                            title: holder.model.title
+                            subWords: holder.model.subWords
+                            description: holder.model.description
+                            stillUrl: holder.model.stillUrl
+                            state: holder.model.state
+                            progress: holder.model.progress
+                            percentWords: holder.model.percentWords
+                            leftWords: holder.model.leftWords
+                            trailingWords: holder.model.trailingWords
+                            tone: holder.model.tone
+                            action: holder.model.action
+                            actionWords: holder.model.actionWords
+                            canPlay: holder.model.canPlay
+                            hidden: holder.model.hidden
+                            label: holder.model.label
+                            last: holder.index === root.rowCount - 1
+                            above: { root.links; return holder.index > 0 ? root.rowAt(holder.index - 1) : null }
+                            below: { root.links; return holder.index < rows.count - 1 ? root.rowAt(holder.index + 1) : null }
+                            dimmed: root.dimRows
+                            // A row of the season being left takes no press: what it would act on is about to change.
+                            enabled: !dimmed
+                            markBusy: marking.busy || root.undoBusyId === episodeId
+                            playBusy: playing.busy
+                            actionBusy: allowing.busy
+                            problem: failedAsk !== null ? failedAsk.error : ""
+                            canRetry: failedAsk !== null && failedAsk.offersRetry
+                            menu: {
+                                var entries = [{ id: "about", text: "About this episode" }]
+                                if (holder.model.state !== "missing") {
+                                    entries.push({ id: "mark", text: holder.model.state === "watched" ? "Mark as not watched" : "Mark as watched" })
+                                }
+                                if (holder.model.canRestart) {
+                                    entries.push({ id: "reset", text: "Start from the beginning" })
+                                }
+                                if (holder.model.canDelete) {
+                                    entries.push({ id: "delete", text: "Delete episode…", destructive: true })
+                                }
+                                return entries
+                            }
 
-                    // Sends one mark of the person's own through this row's request. An Undo
-                    // of this row still waiting is let go: this press says what is wanted now.
-                    function markWith(wanted) {
-                        if (root.undoBusyId === episodeId) {
-                            return false
-                        }
-                        root.forgetUndo(episodeId)
-                        var id = episodeId
-                        var store = root.season
-                        return marking.run(function() { store.mark(id, wanted) })
-                    }
+                            // Sends one mark of the person's own through this row's request. An Undo
+                            // of this row still waiting is let go: this press says what is wanted now.
+                            function markWith(wanted) {
+                                if (root.undoBusyId === episodeId) {
+                                    return false
+                                }
+                                root.forgetUndo(episodeId)
+                                var id = episodeId
+                                var store = root.season
+                                return marking.run(function() { store.mark(id, wanted) })
+                            }
 
-                    Ask {
-                        id: marking
-                        failWords: "Could not mark this episode."
-                        limit: root.askLimit
-                        onFinished: function(ok) { if (!ok && marking.error !== "") row.lastFailed = "mark" }
-                    }
-                    Ask {
-                        id: playing
-                        failWords: "Could not start playing."
-                        limit: root.askLimit
-                        onFinished: function(ok) { if (!ok && playing.error !== "") row.lastFailed = "play" }
-                    }
-                    Ask {
-                        id: allowing
-                        failWords: "Could not allow it again."
-                        limit: root.askLimit
-                        onFinished: function(ok) { if (!ok && allowing.error !== "") row.lastFailed = "allow" }
-                    }
+                            Ask {
+                                id: marking
+                                failWords: "Could not mark this episode."
+                                limit: root.askLimit
+                                onFinished: function(ok) { if (!ok && marking.error !== "") row.lastFailed = "mark" }
+                            }
+                            Ask {
+                                id: playing
+                                failWords: "Could not start playing."
+                                limit: root.askLimit
+                                onFinished: function(ok) { if (!ok && playing.error !== "") row.lastFailed = "play" }
+                            }
+                            Ask {
+                                id: allowing
+                                failWords: "Could not allow it again."
+                                limit: root.askLimit
+                                onFinished: function(ok) { if (!ok && allowing.error !== "") row.lastFailed = "allow" }
+                            }
 
-                    onMarkPressed: markWith(model.state === "watched" ? "unwatched" : "watched")
-                    onPlayPressed: {
-                        var id = episodeId
-                        var store = root.season
-                        playing.run(function() { store.playEpisode(id) })
-                    }
-                    onActionPressed: {
-                        var id = episodeId
-                        switch (model.action) {
-                        case "allow":
-                            var store = root.season
-                            allowing.run(function() { store.allowAgain(id) })
-                            break
-                        case "get":
-                        case "search-again":
-                        case "try-again":
-                            root.findWanted(id)
-                            break
-                        case "review":
-                            root.reviewWanted(id)
-                            break
-                        case "progress":
-                            root.progressWanted(id)
-                            break
-                        }
-                    }
-                    onRetryPressed: if (failedAsk !== null) failedAsk.retry()
-                    onMenuPicked: function(which) {
-                        if (which === "mark") {
-                            markWith(model.state === "watched" ? "unwatched" : "watched")
-                        } else if (which === "reset") {
-                            markWith("reset")
-                        } else if (which === "delete") {
-                            deleteSheet.ask({ id: episodeId, label: model.label, canHide: model.canHide })
-                        } else if (which === "about") {
-                            infoSheet.showEpisode({ label: model.label, title: model.title, stillUrl: model.stillUrl,
-                                                    subWords: model.subWords, description: model.description,
-                                                    state: model.state, trailingWords: model.trailingWords,
-                                                    message: model.message })
+                            onMarkPressed: markWith(holder.model.state === "watched" ? "unwatched" : "watched")
+                            onPlayPressed: {
+                                var id = episodeId
+                                var store = root.season
+                                playing.run(function() { store.playEpisode(id) })
+                            }
+                            onActionPressed: {
+                                var id = episodeId
+                                switch (holder.model.action) {
+                                case "allow":
+                                    var store = root.season
+                                    allowing.run(function() { store.allowAgain(id) })
+                                    break
+                                case "get":
+                                case "search-again":
+                                case "try-again":
+                                    root.findWanted(id)
+                                    break
+                                case "review":
+                                    root.reviewWanted(id)
+                                    break
+                                case "progress":
+                                    root.progressWanted(id)
+                                    break
+                                }
+                            }
+                            onRetryPressed: if (failedAsk !== null) failedAsk.retry()
+                            onMenuPicked: function(which) {
+                                if (which === "mark") {
+                                    markWith(holder.model.state === "watched" ? "unwatched" : "watched")
+                                } else if (which === "reset") {
+                                    markWith("reset")
+                                } else if (which === "delete") {
+                                    root.deleteSheet.ask({ id: episodeId, label: holder.model.label, canHide: holder.model.canHide })
+                                } else if (which === "about") {
+                                    root.infoSheet.showEpisode({ label: holder.model.label, title: holder.model.title, stillUrl: holder.model.stillUrl,
+                                                                  subWords: holder.model.subWords, description: holder.model.description,
+                                                                  state: holder.model.state, trailingWords: holder.model.trailingWords,
+                                                                  message: holder.model.message })
+                                }
+                            }
                         }
                     }
                 }
@@ -333,14 +377,41 @@ Item {
         }
     }
 
-    DeleteEpisodeSheet {
-        id: deleteSheet
-        season: root.season
-        askLimit: root.askLimit
-        parent: root.page !== null && root.page.sheetParent ? root.page.sheetParent : Overlay.overlay
+    // Once built, a sheet is kept: it may be open, or have a request out.
+    QtObject {
+        id: deleteAsker
+        readonly property bool opened: false
+        readonly property bool visible: false
+        function ask(row) {
+            deleteSlot.active = true
+            deleteSlot.item.ask(row)
+        }
+        function close() {}
     }
-    EpisodeInfoSheet {
-        id: infoSheet
-        parent: root.page !== null && root.page.sheetParent ? root.page.sheetParent : Overlay.overlay
+    QtObject {
+        id: infoAsker
+        readonly property bool opened: false
+        readonly property bool visible: false
+        function showEpisode(row) {
+            infoSlot.active = true
+            infoSlot.item.showEpisode(row)
+        }
+        function close() {}
+    }
+    Loader {
+        id: deleteSlot
+        active: false
+        sourceComponent: DeleteEpisodeSheet {
+            season: root.season
+            askLimit: root.askLimit
+            parent: root.page !== null && root.page.sheetParent ? root.page.sheetParent : Overlay.overlay
+        }
+    }
+    Loader {
+        id: infoSlot
+        active: false
+        sourceComponent: EpisodeInfoSheet {
+            parent: root.page !== null && root.page.sheetParent ? root.page.sheetParent : Overlay.overlay
+        }
     }
 }

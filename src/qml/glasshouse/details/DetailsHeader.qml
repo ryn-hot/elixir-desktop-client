@@ -187,7 +187,8 @@ Item {
             return
         }
         var words = seasonQuestionWords(watched, count, store.placesAmong(watched))
-        seasonQuestion.ask({
+        seasonQuestionHolder.active = true
+        seasonQuestionHolder.item.ask({
             icon: "check",
             title: words.title,
             message: words.message,
@@ -202,10 +203,14 @@ Item {
             }
         })
     }
-    ConfirmSheet {
-        id: seasonQuestion
-        objectName: "seasonQuestion"
-        parent: root.sheetHolder !== null ? root.sheetHolder : Overlay.overlay
+    // Built the first time it is asked, and kept: most visits never ask.
+    Loader {
+        id: seasonQuestionHolder
+        active: false
+        sourceComponent: ConfirmSheet {
+            objectName: "seasonQuestion"
+            parent: root.sheetHolder !== null ? root.sheetHolder : Overlay.overlay
+        }
     }
 
     // ---- the "…" menu ----
@@ -246,16 +251,22 @@ Item {
         } else if (id === "allow-hidden") {
             allowing.run(function() { store.allowHidden() })
         } else if (id === "delete") {
-            deleteSheet.ask()
+            deleteSheetHolder.active = true
+            deleteSheetHolder.item.ask()
         }
     }
     property int askLimit: 60000            // how long a mark, an allow or a delete is waited for
-    DeleteTitleSheet {
-        id: deleteSheet
-        title: root.title
-        askLimit: root.askLimit
-        sheetParent: root.sheetHolder
-        onDeleted: function(message) { root.deleted(message) }
+    // Built the first time Delete is picked, and kept with its requests and words. Until then
+    // it has nothing to pass on: it passes on only a deletion that its own sheet led to.
+    Loader {
+        id: deleteSheetHolder
+        active: false
+        sourceComponent: DeleteTitleSheet {
+            title: root.title
+            askLimit: root.askLimit
+            sheetParent: root.sheetHolder
+            onDeleted: function(message) { root.deleted(message) }
+        }
     }
 
     // ---- what is drawn ----
@@ -434,6 +445,8 @@ Item {
         }
     }
 
+    // A line is built only while it has words, and its button only when it offers to try again:
+    // on a good day none of them shows.
     component ProblemLine: Item {
         id: line
         property string words: ""
@@ -443,26 +456,37 @@ Item {
         signal retry()
         visible: words !== ""
         width: parent ? parent.width : 0
-        height: visible ? Math.max(said.implicitHeight, retryable ? again.height : 0) : 0
-        Icon { x: 0; y: line.retryable ? 8 : 2; name: "warning"; size: 15; color: Tokens.redText; strokeWidth: 2.0 }
-        Txt {
+        height: visible && said.item !== null ? said.item.implicitHeight : 0
+        Loader {
             id: said
-            objectName: line.objectName + "Words"
-            x: 24; y: line.retryable ? 6 : 0
-            width: parent.width - 24 - (line.retryable ? again.width + 12 : 0)
-            text: line.words
-            wrapMode: Text.WordWrap; elide: Text.ElideNone
-            font.pixelSize: Tokens.fsControl; color: Tokens.text
-        }
-        Btn {
-            id: again
-            objectName: line.objectName + "Again"
-            visible: line.retryable
-            anchors.right: parent.right
-            onArt: true
-            text: line.againWords
-            busy: line.againBusy
-            onClicked: line.retry()
+            active: line.words !== ""
+            width: parent.width
+            sourceComponent: Item {
+                implicitHeight: Math.max(wordsText.implicitHeight, again.active ? again.height : 0)
+                Icon { x: 0; y: line.retryable ? 8 : 2; name: "warning"; size: 15; color: Tokens.redText; strokeWidth: 2.0 }
+                Txt {
+                    id: wordsText
+                    objectName: line.objectName + "Words"
+                    x: 24; y: line.retryable ? 6 : 0
+                    width: parent.width - 24 - (again.active ? again.width + 12 : 0)
+                    text: line.words
+                    wrapMode: Text.WordWrap; elide: Text.ElideNone
+                    font.pixelSize: Tokens.fsControl; color: Tokens.text
+                }
+                Loader {
+                    id: again
+                    active: line.retryable
+                    visible: active
+                    anchors.right: parent.right
+                    sourceComponent: Btn {
+                        objectName: line.objectName + "Again"
+                        onArt: true
+                        text: line.againWords
+                        busy: line.againBusy
+                        onClicked: line.retry()
+                    }
+                }
+            }
         }
     }
 }

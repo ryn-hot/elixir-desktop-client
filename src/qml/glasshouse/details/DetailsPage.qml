@@ -438,38 +438,57 @@ Item {
                 }
             }
 
+            // The season bar and the episodes are built the first time a series shows them, and
+            // kept after: a film never needs them, and what they hold (a row's request, an open
+            // sheet) must outlive a moment with no season.
             Item {
-                visible: titleStore.isSeries && titleStore.seasonsLoaded && titleStore.seasonCount > 0
-                width: parent.width; height: visible ? 28 + bar.height : 0
-                SeasonBar {
+                id: barSlot
+                readonly property bool wanted: titleStore.isSeries && titleStore.seasonsLoaded && titleStore.seasonCount > 0
+                visible: wanted
+                // Once built it stays: set here rather than bound, so nothing takes it down.
+                onWantedChanged: if (wanted) bar.active = true
+                Component.onCompleted: if (wanted) bar.active = true
+                width: parent.width; height: visible && bar.item !== null ? 28 + bar.item.height : 0
+                Loader {
                     id: bar
-                    objectName: "seasonBar"
+                    active: false
                     y: 28
                     width: parent.width
-                    height: implicitHeight
-                    title: titleStore
-                    season: seasonStore
-                    page: root
-                    seasonId: root.seasonId
-                    onPicked: function(id) { root.seasonId = id }
+                    sourceComponent: SeasonBar {
+                        objectName: "seasonBar"
+                        height: implicitHeight
+                        title: titleStore
+                        season: seasonStore
+                        page: root
+                        seasonId: root.seasonId
+                        onPicked: function(id) { root.seasonId = id }
+                    }
                 }
             }
 
             Item {
-                visible: titleStore.isSeries && root.seasonId !== ""
-                width: parent.width; height: visible ? 14 + episodes.height : 0
-                EpisodeList {
+                id: episodesSlot
+                readonly property bool wanted: titleStore.isSeries && root.seasonId !== ""
+                visible: wanted
+                // Once built it stays: set here rather than bound, so nothing takes it down.
+                onWantedChanged: if (wanted) episodes.active = true
+                Component.onCompleted: if (wanted) episodes.active = true
+                width: parent.width; height: visible && episodes.item !== null ? 14 + episodes.item.height : 0
+                Loader {
                     id: episodes
-                    objectName: "episodeList"
+                    active: false
                     y: 14
                     width: parent.width
-                    height: implicitHeight
-                    title: titleStore
-                    season: seasonStore
-                    page: root
-                    onFindWanted: function(id) { root.findEpisode(id) }
-                    onReviewWanted: function(id) { root.reviewOf(id) }
-                    onProgressWanted: function(id) { root.progressOf(id) }
+                    sourceComponent: EpisodeList {
+                        objectName: "episodeList"
+                        height: implicitHeight
+                        title: titleStore
+                        season: seasonStore
+                        page: root
+                        onFindWanted: function(id) { root.findEpisode(id) }
+                        onReviewWanted: function(id) { root.reviewOf(id) }
+                        onProgressWanted: function(id) { root.progressOf(id) }
+                    }
                 }
             }
 
