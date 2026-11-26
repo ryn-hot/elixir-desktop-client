@@ -461,6 +461,9 @@ if(BUILD_TESTING)
     # other tests are given, which went unnoticed while it stopped early on a QML warning. The
     # rebuilt Settings screen added some twenty files to it (milestone 5).
     set_tests_properties(c10-qml PROPERTIES TIMEOUT 600)
+    # The sign-in tests wait out several time limits on purpose (a renewal, a log-out that gets
+    # no answer) and take about 30 seconds together.
+    set_tests_properties(a13-auth-transport PROPERTIES TIMEOUT 120)
     set_tests_properties(
         c10-qml
         c12-live-qml

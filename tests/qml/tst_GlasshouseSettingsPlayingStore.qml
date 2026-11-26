@@ -7,9 +7,9 @@ import "../../src/qml/glasshouse/settings" as Settings
 import "support" as Support
 
 // The store behind "Your videos playing now", alone, on a stand-in client. What it asks for and
-// when, every word it can say for what the server reports, that "Stop" looks at the list first
-// and then sends exactly the one video and shows the list the server then gives, and that a
-// failed first load is told apart from a failed later check.
+// when, every word it can say for what the server reports, that "Stop" is one request for exactly
+// the one video and shows the list the server then gives, that a video the server had forgotten
+// signs nobody out, and that a failed first load is told apart from a failed later check.
 TestCase {
     id: testCase
     name: "GlasshouseSettingsPlayingStore"
@@ -22,6 +22,10 @@ TestCase {
         property bool playbackAdminDiagnosticsLoading: false
         function fetchPlaybackAdminDiagnostics() { note("fetchPlaybackAdminDiagnostics", []) }
         function stopPlaybackAdminSession(id) { note("stopPlaybackAdminSession", [id]) }
+        signal playbackSessionAlreadyEnded(string sessionId)
+        function stopPlaybackSessionIfStillThere(id) { note("stopPlaybackSessionIfStillThere", [id]) }
+        function logout() { note("logout", []) }
+        function signOutTellingServer(timeoutMs) { note("signOutTellingServer", [timeoutMs]) }
         // The server's list as the real client takes it in, then the ticket's own answer.
         function serverSays(answerBody) {
             playbackAdminDiagnostics = answerBody
@@ -381,32 +385,25 @@ TestCase {
         verify(row(store, 0).failed)
     }
 
-    function test_stop_looks_first_then_sends_the_one_video_and_shows_the_list_the_server_gives_next() {
+    function test_stop_is_one_request_for_the_one_video_and_shows_the_list_the_server_gives_next() {
         var store = loadedStore()
         apiClient.forget()
         var video = row(store, 0)
         verify(store.stop(video.id))
-        // first the list again, under the stop's own ticket, and no stop yet
+        // the stop alone, under the stop's own ticket, and no list asked for before it
         compare(apiClient.calls.length, 1)
-        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 1)
-        compare(apiClient.ticketOf("fetchPlaybackAdminDiagnostics"), store.stopping.ticket)
+        compare(apiClient.calls[0].name, "stopPlaybackSessionIfStillThere")
+        compare(JSON.stringify(apiClient.calls[0].args), JSON.stringify(["ee5f94e9-c64c-5371-8cc3-79f61e19e254"]))
+        compare(apiClient.calls[0].ticket, store.stopping.ticket)
         compare(apiClient.outsideTickets, 0)
         verify(store.stopping.busy)
+        verify(!store.stopping.done)
         verify(store.checking)                                        // "Check again" waits
         compare(store.stoppingId, "ee5f94e9-c64c-5371-8cc3-79f61e19e254")
+        compare(store.count, 2)                                       // nothing pretends it stopped
         verify(!store.stop(video.id))                                 // a second press does nothing
         verify(!store.stop(row(store, 1).id))
         compare(apiClient.calls.length, 1)
-        // still there: now the stop, for that one video
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
-        compare(JSON.stringify(apiClient.last("stopPlaybackAdminSession").args), JSON.stringify(["ee5f94e9-c64c-5371-8cc3-79f61e19e254"]))
-        compare(apiClient.ticketOf("stopPlaybackAdminSession"), store.stopping.ticket)
-        verify(store.stopping.busy)                                   // busy from the press to the stop's answer
-        verify(!store.stopping.done)
-        compare(store.count, 2)                                       // nothing pretends it stopped
-        verify(!store.stop(video.id))
-        compare(apiClient.calls.length, 2)
         // the client asks for the list again under the same ticket, then the ticket is answered
         apiClient.serverSays(listOf([failedOne()]))
         verify(!store.stopping.busy)
@@ -416,16 +413,17 @@ TestCase {
         compare(store.summaryWords, "1 failed")
         // its line has gone, and its "Stopped" with it: the row says it instead
         compare(store.endedNote, "Video file 8DEAB8 was stopped.")
-        compare(apiClient.calls.length, 2)
+        compare(apiClient.calls.length, 1)
+        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
         store.checkAgain()
         compare(store.endedNote, "")
         // a failed video is cleared, and said so
         apiClient.forget()
         verify(store.stop(row(store, 0).id))
-        apiClient.serverSays(listOf([failedOne()]))
         apiClient.serverSays(listOf([]))
         verify(store.stopping.done)
         compare(store.endedNote, "Video file 8DEAB8 was cleared.")
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
     }
 
     // The stop worked, but the list after it did not come.
@@ -433,8 +431,6 @@ TestCase {
         var store = loadedStore()
         apiClient.forget()
         verify(store.stop(row(store, 0).id))
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
         verify(apiClient.answer("Connection refused", store.stopping.ticket, "/api/v1/playback/admin/sessions", true) !== 0)
         verify(store.stopping.done)
         verify(store.stopping.stale)
@@ -445,97 +441,125 @@ TestCase {
         compare(store.playingCount, 0)
         compare(store.endedNote, "Video file 8DEAB8 was stopped.")
         // and the list is asked for again in the background, inside its own ticket
-        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 2)
+        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 1)
         compare(apiClient.outsideTickets, 0)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)       // the stop is not sent again
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)  // the stop is not sent again
         apiClient.serverSays(listOf([failedOne()]))
         compare(store.count, 1)
         compare(store.endedNote, "Video file 8DEAB8 was stopped.")
     }
 
-    function test_a_video_gone_before_the_stop_is_not_stopped_and_that_is_said() {
+    // The server no longer knew the video: the client says so, asks for the list and ends the
+    // ticket well. Nobody is signed out.
+    function test_a_video_the_server_had_forgotten_says_so_and_signs_nobody_out() {
         var store = loadedStore()
         apiClient.forget()
         verify(store.stop(row(store, 0).id))
-        apiClient.serverSays(listOf([failedOne()]))                   // it had ended meanwhile
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
+        apiClient.playbackSessionAlreadyEnded("ee5f94e9-c64c-5371-8cc3-79f61e19e254")
+        apiClient.serverSays(listOf([failedOne()]))
         verify(!store.stopping.busy)
         verify(!store.stopping.done)                                  // not "Stopped": nothing was stopped
         compare(store.stopping.error, "")
         compare(store.endedNote, "That video had already ended.")
-        compare(store.count, 1)
+        compare(store.count, 1)                                       // gone with the list that came
+        compare(apiClient.authToken, "token")
+        compare(apiClient.sent("logout"), 0)
+        compare(apiClient.sent("signOutTellingServer"), 0)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
+        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
+        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 0)
         store.checkAgain()
         compare(store.endedNote, "")
+        apiClient.serverSays(listOf([failedOne()]))
+
+        // the same, when the list after it did not come: the video does not stay
+        store.loadLimit = 50
+        verify(store.stop(row(store, 0).id))
+        apiClient.playbackSessionAlreadyEnded("7f3c1a9e-5d2b-5e60-8b4a-0c6e2d9f1b37")
+        apiClient.answer("Connection refused", store.stopping.ticket, "/api/v1/playback/admin/sessions", true)
+        verify(!store.stopping.done)
+        compare(store.stopping.error, "")
+        compare(store.count, 0)
+        compare(store.endedNote, "That video had already ended.")
+        compare(apiClient.authToken, "token")
+
+        // word of another video, or with no stop under way, changes nothing
+        apiClient.answer(null, store.loadTicket)
+        apiClient.playbackSessionAlreadyEnded("someone-else")
+        verify(!store.hadEnded)
+        var again = loadedStore()
+        verify(again.stop(row(again, 0).id))
+        apiClient.playbackSessionAlreadyEnded("someone-else")
+        apiClient.serverSays(listOf([failedOne()]))
+        verify(again.stopping.done)
+        compare(again.endedNote, "Video file 8DEAB8 was stopped.")
     }
 
     function test_what_a_failed_stop_says() {
         var store = loadedStore()
-        // the stop itself turned away for a video that is gone
+        apiClient.forget()
+        // the stop turned away with words that mean nothing to a person
         verify(store.stop(row(store, 0).id))
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
-        var lists = apiClient.sent("fetchPlaybackAdminDiagnostics")
-        apiClient.answer("invalid session")
+        apiClient.answer("invalid session", store.stopping.ticket)
         compare(store.stopping.error, "Could not stop this video. It may have ended already.")
         compare(store.count, 2)                                       // the list is not changed by a guess
-        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), lists + 1)   // it is asked for again instead
+        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 1)   // it is asked for again instead
         verify(store.loading || store.checking)
+        compare(apiClient.authToken, "token")
+        compare(apiClient.sent("logout"), 0)
         apiClient.serverSays(listOf([playingOne(), failedOne()]))
 
         // a stop the server failed for a reason of its own
         verify(store.stop(row(store, 0).id))
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
         apiClient.answer("internal_error")
         compare(store.stopping.error, "Could not stop this video. Check again in a moment.")
         apiClient.serverSays(listOf([playingOne(), failedOne()]))
 
-        // the look before it failed: nothing is stopped, and the words are not "ended already"
-        apiClient.forget()                                            // nothing is waiting now
+        // a reason the app can say in its own words
         verify(store.stop(row(store, 0).id))
         apiClient.answer("Connection refused")
         compare(store.stopping.error, "Could not stop this video. The server did not answer.")
-        verify(store.stop(row(store, 0).id))
-        apiClient.answer("invalid session")
-        compare(store.stopping.error, "Could not stop this video. You are signed out.")
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 3)
         compare(apiClient.sent("stopPlaybackAdminSession"), 0)
-        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 2)   // no list asked for after a look
         compare(store.stopProblem({ cancelled: true, failures: [] }), "")
         compare(store.stopProblem({ failures: [] }), "Could not stop this video. Check again in a moment.")
     }
 
     function test_try_again_asks_the_person_again_and_sends_nothing_itself() {
         var store = loadedStore()
+        apiClient.forget()
         var asked = 0
         verify(store.stop(row(store, 0).id, function() { asked += 1 }))
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
         apiClient.answer("internal_error")
         apiClient.serverSays(listOf([playingOne(), failedOne()]))     // the list asked for after it
-        apiClient.forget()
         verify(store.stopping.offersRetry)
         verify(store.stopping.retry())
         compare(asked, 1)
         wait(20)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
         // with no way to ask again there is no "Try again"
         verify(store.stop(row(store, 0).id))
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
         apiClient.answer("internal_error")
         verify(!store.stopping.offersRetry)
         verify(!store.stopping.retry())
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 2)
     }
 
     function test_a_stop_under_way_is_let_go_for_another_profile() {
         var store = loadedStore()
         apiClient.forget()
         verify(store.stop(row(store, 0).id))
+        var stopTicket = store.stopping.ticket
         apiClient.activeProfileId = "profile-2"
         apiClient.sessionStateChanged()
         compare(store.stoppingId, "")
         verify(!store.stopping.busy)                                  // the next person's buttons are not held off
         verify(!store.checking)
-        apiClient.serverSays(listOf([playingOne()]))                  // the look comes back after all
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
+        apiClient.playbackSessionAlreadyEnded("ee5f94e9-c64c-5371-8cc3-79f61e19e254")
+        apiClient.serverSays(listOf([playingOne()]), stopTicket)      // the stop's answer comes after all
         compare(store.endedNote, "")
+        verify(!store.stopping.done)
+        verify(!store.hadEnded)
     }
 
     function test_a_video_not_heard_from_for_a_while_is_idle_not_playing() {
@@ -645,53 +669,30 @@ TestCase {
         verify(!store.checking)
     }
 
-    // The look a stop takes first never answers: nothing was stopped, and that is said; the
-    // buttons come back, and "Try again" asks the person again.
-    function test_a_stop_whose_look_never_answers_stops_nothing_and_says_so() {
+    // The stop never answers: it may have worked, so that is what is said. Nothing stays busy,
+    // and "Check again" shows how it stands.
+    function test_a_stop_that_never_answers_says_it_is_not_known() {
         var store = loadedStore()
-        store.loadLimit = 50
+        store.stopLimit = 50
         apiClient.forget()
         var asked = 0
         verify(store.stop(row(store, 0).id, function() { asked += 1 }))
-        var look = store.stopping.ticket
-        verify(store.stopping.busy)
-        tryVerify(function() { return !store.stopping.busy })
-        compare(store.stopping.error, "Could not stop this video. The server did not answer, so nothing was stopped.")
-        compare(store.stopStep, "")
-        verify(!store.checking)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
-        verify(store.stopping.offersRetry)
-        verify(store.stopping.retry())
-        compare(asked, 1)
-        // the look still comes: it starts no stop
-        apiClient.playbackAdminDiagnostics = listOf([playingOne(), failedOne()])
-        apiClient.answer(null, look)
-        wait(20)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
-        verify(store.stop(row(store, 0).id))                          // a new stop can start
-    }
-
-    // The stop itself never answers: it may have worked, so that is what is said. Nothing stays
-    // busy, and "Check again" shows how it stands.
-    function test_a_stop_that_never_answers_says_it_is_not_known() {
-        var store = loadedStore()
-        store.loadLimit = 30
-        store.stopLimit = 60
-        apiClient.forget()
-        verify(store.stop(row(store, 0).id))
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
-        compare(store.stopping.limit, 60)                             // the stop has the longer wait
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
+        compare(store.stopping.limit, 50)
         var stopTicket = store.stopping.ticket
         tryVerify(function() { return !store.stopping.busy })
         compare(store.stopping.error, "No answer came, so it is not known whether this worked. Check again to see how it stands.")
         verify(!store.checking)
         compare(store.count, 2)                                       // nothing pretends it stopped
+        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 0)   // and nothing is asked by itself
+        verify(store.stopping.retry())                                // "Try again" asks the person again
+        compare(asked, 1)
         // the stop's answer still comes: it says nothing on the row
         apiClient.answer(null, stopTicket)
         compare(store.stopping.error, "No answer came, so it is not known whether this worked. Check again to see how it stands.")
         verify(!store.stopping.done)
+        compare(store.endedNote, "")
         verify(store.stop(row(store, 1).id))                          // another stop can start
-        compare(store.stopping.limit, 30)                             // its look waits only as long as a look
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 2)
     }
 }

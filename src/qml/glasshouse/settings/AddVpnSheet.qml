@@ -9,6 +9,10 @@ import ".."
 // store clears the password as it sends it and the settings text once the VPN is added, so the
 // fields follow and empty themselves. Closing the sheet forgets the whole draft; Cancel, Escape
 // or the x while something entered has not been sent asks first.
+//
+// The same sheet corrects a saved VPN whose settings cannot be used, when the store is set to
+// correct one: the company step is skipped, the box starts empty (the saved settings are secret
+// and never shown) and "Save" replaces that VPN's settings instead of adding a new VPN.
 Sheet {
     id: root
     objectName: "addVpnSheet"
@@ -22,7 +26,7 @@ Sheet {
     property bool more: false              // the faster-torrents settings are open
     readonly property var result: store !== null ? store.result : null
     readonly property bool checked: result !== null && result.state !== "refused"
-    readonly property int step: checked && !editing ? 3 : chosenStep
+    readonly property int step: checked && !editing ? 3 : correcting ? 2 : chosenStep
     // How a switch went, and whether one is under way, only for the VPN this sheet just added:
     // a switch started from here for an earlier one is not about it.
     readonly property bool switchIsThis: store !== null && result !== null && result.id !== undefined && store.switchTarget === result.id
@@ -30,18 +34,23 @@ Sheet {
     readonly property bool inUse: useResult !== null && useResult.state === "in-use"
     readonly property bool switchingThis: switchIsThis && store.switching.busy
     readonly property var chosen: store !== null ? store.chosen : null
+    readonly property bool correcting: store !== null && store.correcting
+    readonly property string kindName: store !== null && store.draftKind === "openvpn" ? "OpenVPN" : "WireGuard"
 
-    title: "Add your own VPN"
-    subtitle: step === 1 ? "Step 1 of 3: your VPN company"
+    title: correcting ? "Correct " + store.correctName : "Add your own VPN"
+    subtitle: correcting ? (step === 3 ? "Step 2 of 2: what Elixir found" : "Step 1 of 2: its settings")
+            : step === 1 ? "Step 1 of 3: your VPN company"
             : step === 2 ? "Step 2 of 3: its settings"
             : "Step 3 of 3: what Elixir found"
     // A switch that has said it is still going can be left to finish: the sheet can close then,
     // and the switch goes on and stays busy.
     busy: store !== null && (store.importing.busy || (store.switching.busy && !store.switching.waiting))
     // Something entered and not sent yet, which closing would throw away.
+    // While correcting, the company and the name are filled in already and count only if changed.
     readonly property bool hasDraft: store !== null && step < 3
-        && (store.draftCompany !== "" || store.draftText !== "" || store.draftName !== "" || store.draftUser !== ""
-            || store.draftPassword !== "" || store.draftPort !== "")
+        && ((!correcting && (store.draftCompany !== "" || store.draftName !== ""))
+            || (correcting && store.draftName.trim() !== store.correctName)
+            || store.draftText !== "" || store.draftUser !== "" || store.draftPassword !== "" || store.draftPort !== "")
     property bool leaving: false           // closed on purpose ("Done"): nothing to ask
 
     // A field's problem, once the person has typed in it or tried to add.
@@ -56,6 +65,9 @@ Sheet {
         chosenStep = 2
     }
     function add() {
+        if (store.importing.busy) {
+            return                              // one request per press
+        }
         if (!store.ready) {
             tried = true
             return
@@ -158,8 +170,16 @@ Sheet {
         width: root.innerWidth
         visible: root.step === 2
         spacing: 14
+        Txt {
+            objectName: "vpnCorrectKind"
+            visible: root.correcting
+            width: parent.width
+            text: "Paste this VPN's " + root.kindName + " settings again, corrected."
+            font.pixelSize: Tokens.fsSmall; color: Tokens.text2
+            wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+        }
         Column {
-            visible: root.chosen !== null && root.chosen.kinds.length > 1
+            visible: !root.correcting && root.chosen !== null && root.chosen.kinds.length > 1
             width: parent.width
             spacing: 6
             Txt { text: "Kind of settings"; font.pixelSize: Tokens.fsSmall; font.weight: Font.Medium; color: Tokens.text2 }
@@ -183,7 +203,7 @@ Sheet {
             objectName: "vpnText"
             width: parent.width
             secret: true
-            label: root.store !== null && root.store.draftKind === "openvpn" ? "OpenVPN settings" : "WireGuard settings"
+            label: root.kindName + " settings"
             placeholder: "Paste the settings text your VPN company gave you."
             text: root.store !== null ? root.store.draftText : ""
             error: root.problem("text", root.store !== null && root.store.draftText !== "")
@@ -219,13 +239,15 @@ Sheet {
                 onEdited: function(text) { if (root.store !== null) root.store.setPassword(text) }
             }
         }
+        // The list of VPNs does not carry a port that was saved before, so a correction cannot
+        // show it, and what is sent now takes its place: the person is told to enter it again.
         Txt {
-            objectName: "vpnEditingNote"
-            visible: root.editing
+            objectName: "vpnPortAgain"
+            visible: root.correcting && root.store !== null && root.store.portOffered
             width: parent.width
-            text: "Adding these settings makes a new VPN. The first one stays in Your VPNs."
+            text: "If this VPN has a port for faster torrents, enter it again under More options. Elixir cannot show the one saved before."
             font.pixelSize: Tokens.fsSmall; color: Tokens.text2
-            wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+            wrapMode: Text.WordWrap; elide: Text.ElideNone
         }
         Btn {
             objectName: "vpnMoreOptions"
@@ -282,6 +304,14 @@ Sheet {
             }
         }
         Txt {
+            objectName: "vpnSaveProblem"
+            visible: text !== ""
+            width: parent.width
+            text: root.correcting && root.store !== null ? root.store.missingFor("save") : ""
+            font.pixelSize: Tokens.fsSmall; color: Tokens.text2
+            wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+        }
+        Txt {
             objectName: "vpnAddProblem"
             visible: text !== ""
             width: parent.width
@@ -330,7 +360,7 @@ Sheet {
             objectName: "vpnChangeNote"
             visible: root.result !== null && !root.result.canUse
             width: parent.width
-            text: "You can add it again with other settings. The first one stays in Your VPNs."
+            text: "These settings could not be used. Correct them, or add the VPN again."
             font.pixelSize: Tokens.fsSmall; color: Tokens.text2
             wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
         }
@@ -374,7 +404,7 @@ Sheet {
     footer: [
         Btn {
             objectName: "vpnCancel"
-            visible: root.step === 1
+            visible: root.step === 1 || (root.step === 2 && root.correcting)
             text: "Cancel"
             onClicked: root.close()             // asks first when something was entered
         },
@@ -386,7 +416,7 @@ Sheet {
         },
         Btn {
             objectName: "vpnBack"
-            visible: root.step === 2
+            visible: root.step === 2 && !root.correcting
             text: "Back"
             enabled: root.store !== null && !root.store.importing.busy
             onClicked: root.chosenStep = 1
@@ -395,15 +425,23 @@ Sheet {
             objectName: "vpnAdd"
             visible: root.step === 2
             variant: "primary"
-            text: root.store !== null && root.store.importing.busy ? "Adding…" : "Add"
+            text: root.store !== null && root.store.importing.busy ? (root.correcting ? "Saving…" : "Adding…")
+                                                                  : (root.correcting ? "Save" : "Add")
             busy: root.store !== null && root.store.importing.busy
             onClicked: root.add()
         },
         Btn {
             objectName: "vpnChange"
-            visible: root.step === 3 && root.result !== null && !root.result.canUse
-            text: "Add with other settings…"
-            onClicked: { root.editing = true; root.chosenStep = 2 }
+            visible: root.step === 3 && root.result !== null && !root.result.canUse && !root.store.inUseNow(root.result.id)
+            text: "Correct…"
+            // Corrects the VPN just saved, in place, instead of making a second one.
+            onClicked: {
+                if (root.store.correctAdded()) {
+                    root.tried = false
+                    root.editing = true
+                    root.chosenStep = 2
+                }
+            }
         },
         Btn {
             objectName: "vpnDone"

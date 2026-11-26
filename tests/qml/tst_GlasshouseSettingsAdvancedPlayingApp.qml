@@ -7,8 +7,8 @@ import "../../src/qml/glasshouse/settings" as Settings
 import "support" as Support
 
 // Two parts of the Advanced group of the rebuilt Settings screen, with their real stores, on a
-// stand-in client: "Playing now" (the person's own videos, "Stop…" after a question and a look
-// at the list, "Check again") and "This app" (the online account's address, saved only on "Save", and the formats
+// stand-in client: "Playing now" (the person's own videos, "Stop…" after a question, "Check
+// again") and "This app" (the online account's address, saved only on "Save", and the formats
 // this computer can play, with a way back to the built-in list).
 TestCase {
     id: testCase
@@ -206,7 +206,7 @@ TestCase {
         compare(child(broken, "videoStop").text, "Clear…")
         verify(!child(group(page), "videosEmpty").visible)
         compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 1)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)   // showing the list stops nothing
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 0)   // showing the list stops nothing
     }
 
     function test_nothing_playing_says_so() {
@@ -247,21 +247,23 @@ TestCase {
         mouseClick(sheetButton(page, "confirmCancel"))
         tryVerify(function() { return !sheet.visible })
         wait(20)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 0)
         verify(!stopOf(page, playId).busy)
     }
 
-    function test_stop_looks_first_sends_the_one_video_once_and_the_line_waits_for_the_server() {
+    function test_stop_sends_the_one_video_once_and_the_line_waits_for_the_server() {
         var page = makePage()
         bring(page, "advanced.playing")
         mouseClick(stopOf(page, playId))
         var sheet = sheetOf(page)
         tryVerify(function() { return sheet.opened })
-        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 1)   // the question comes first
+        compare(apiClient.calls.length, 1)                   // the question comes first
         mouseClick(sheetButton(page, "confirmAccept"))
         tryVerify(function() { return !sheet.visible })
-        // first a look at the list, and no stop yet
-        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 2)
+        // the stop alone, with no list asked for before it
+        compare(apiClient.calls.length, 2)
+        compare(apiClient.calls[1].name, "stopPlaybackSessionIfStillThere")
+        compare(JSON.stringify(apiClient.calls[1].args), JSON.stringify([playId]))
         compare(apiClient.sent("stopPlaybackAdminSession"), 0)
         compare(apiClient.outsideTickets, 0)
         var button = stopOf(page, playId)
@@ -269,19 +271,12 @@ TestCase {
         verify(!stopOf(page, failId).busy)                   // busy only on the line that was pressed
         verify(!stopOf(page, failId).enabled)                // and one stop at a time
         verify(!child(group(page), "checkAgain").enabled)
+        verify(video(page, playId) !== null)                 // nothing pretends it stopped
         waitForRendering(page)
         mouseClick(button)                                   // a second press does nothing
         wait(20)
         verify(!sheet.visible)
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))     // still there
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
-        compare(JSON.stringify(apiClient.last("stopPlaybackAdminSession").args), JSON.stringify([playId]))
-        verify(stopOf(page, playId).busy)                    // busy from the press to the stop's answer
-        verify(video(page, playId) !== null)                 // nothing pretends it stopped
-        mouseClick(stopOf(page, playId))
-        wait(20)
-        verify(!sheet.visible)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
         // the client asks for the list again under the same ticket; it comes without the video
         apiClient.serverSays(listOf([failedOne()]))
         tryVerify(function() { return video(page, playId) === null })
@@ -297,18 +292,23 @@ TestCase {
         verify(!child(playing, "rowDetail").visible)
     }
 
-    function test_a_video_that_had_ended_is_not_stopped_and_the_row_says_so() {
+    function test_a_video_the_server_had_forgotten_says_so_and_signs_nobody_out() {
         var page = makePage()
         bring(page, "advanced.playing")
         stopAndAccept(page, playId)
-        apiClient.serverSays(listOf([failedOne()]))          // gone before the stop was sent
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
+        apiClient.playbackSessionAlreadyEnded(playId)        // the server no longer knew it
+        apiClient.serverSays(listOf([failedOne()]))          // the list the client then asks for
         tryVerify(function() { return video(page, playId) === null })
         var playing = row(page, "advanced.playing")
         verify(child(playing, "rowDetail").visible)
         compare(child(playing, "rowDetail").text, "That video had already ended.")
         verify(!child(playing, "rowProblem").visible)
         verify(stopOf(page, failId).enabled)
+        compare(apiClient.authToken, "token")                // still signed in
+        compare(apiClient.sent("logout"), 0)
+        compare(apiClient.sent("signOutTellingServer"), 0)
+        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
         waitForRendering(page)
         mouseClick(child(group(page), "checkAgain"))
         verify(!child(playing, "rowDetail").visible)         // a new look puts it away
@@ -326,8 +326,7 @@ TestCase {
         verify(!sheet.destructive)
         mouseClick(sheetButton(page, "confirmAccept"))
         tryVerify(function() { return !sheet.visible })
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
-        compare(JSON.stringify(apiClient.last("stopPlaybackAdminSession").args), JSON.stringify([failId]))
+        compare(JSON.stringify(apiClient.last("stopPlaybackSessionIfStillThere").args), JSON.stringify([failId]))
     }
 
     function test_a_video_idle_for_hours_is_not_called_playing() {
@@ -351,15 +350,15 @@ TestCase {
         var page = makePage()
         bring(page, "advanced.playing")
         stopAndAccept(page, playId)
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
         apiClient.answer("invalid session")
         var line = video(page, playId)
         verify(child(line, "subRowFailure").visible)
         compare(child(line, "subRowFailureText").text, "Could not stop this video. It may have ended already.")
         verify(!child(video(page, failId), "subRowFailure").visible)
         verify(!stopOf(page, playId).busy)
-        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 3)   // the list may be out of date
+        compare(apiClient.sent("fetchPlaybackAdminDiagnostics"), 2)   // the list may be out of date
         verify(!child(row(page, "advanced.playing"), "rowProblem").visible)   // not the row's own problem
+        compare(apiClient.authToken, "token")
         apiClient.serverSays(listOf([playingOne(), failedOne()]))
         // "Try again" asks the question again and sends nothing by itself
         var again = child(video(page, playId), "subRowTryAgain")
@@ -369,11 +368,10 @@ TestCase {
         tryVerify(function() { return sheetOf(page).opened })
         compare(sheetButton(page, "confirmTitle").text, "Stop Video file 8DEAB8?")
         wait(20)
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
         mouseClick(sheetButton(page, "confirmAccept"))
         tryVerify(function() { return !sheetOf(page).visible })
-        apiClient.serverSays(listOf([playingOne(), failedOne()]))
-        compare(apiClient.sent("stopPlaybackAdminSession"), 2)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 2)
         // any other failure
         apiClient.answer("internal_error")
         compare(child(video(page, playId), "subRowFailureText").text, "Could not stop this video. Check again in a moment.")
@@ -497,19 +495,18 @@ TestCase {
         verify(video(page, playId) !== null)                 // what was shown stays
     }
 
-    function test_a_stop_whose_look_never_answers_gives_its_button_back() {
+    function test_a_stop_that_never_answers_gives_its_button_back_and_says_it_is_not_known() {
         var page = makePage()
-        page.playing.loadLimit = 600
+        page.playing.stopLimit = 50
         bring(page, "advanced.playing")
         stopAndAccept(page, playId)
-        verify(stopOf(page, playId).busy)
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
         tryVerify(function() { return !stopOf(page, playId).busy })
         verify(stopOf(page, playId).enabled)
         verify(stopOf(page, failId).enabled)
         verify(child(group(page), "checkAgain").enabled)
         var line = video(page, playId)
-        compare(child(line, "subRowFailureText").text, "Could not stop this video. The server did not answer, so nothing was stopped.")
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
+        compare(child(line, "subRowFailureText").text, "No answer came, so it is not known whether this worked. Check again to see how it stands.")
         // "Try again" asks the question again
         waitForRendering(page)
         mouseClick(child(line, "subRowTryAgain"))
@@ -517,20 +514,7 @@ TestCase {
         compare(sheetButton(page, "confirmTitle").text, "Stop Video file 8DEAB8?")
         mouseClick(sheetButton(page, "confirmCancel"))
         tryVerify(function() { return !sheetOf(page).visible })
-        compare(apiClient.sent("stopPlaybackAdminSession"), 0)
-    }
-
-    function test_a_stop_that_never_answers_gives_its_button_back_and_says_it_is_not_known() {
-        var page = makePage()
-        page.playing.stopLimit = 50
-        bring(page, "advanced.playing")
-        stopAndAccept(page, playId)
-        apiClient.serverSays(listOf([playingOne(), failedOne()]), apiClient.ticketOf("fetchPlaybackAdminDiagnostics"))
-        compare(apiClient.sent("stopPlaybackAdminSession"), 1)
-        tryVerify(function() { return !stopOf(page, playId).busy })
-        verify(stopOf(page, playId).enabled)
-        verify(child(group(page), "checkAgain").enabled)
-        compare(child(video(page, playId), "subRowFailureText").text, "No answer came, so it is not known whether this worked. Check again to see how it stands.")
+        compare(apiClient.sent("stopPlaybackSessionIfStillThere"), 1)
     }
 
     // ---- This app: the online account's address ----

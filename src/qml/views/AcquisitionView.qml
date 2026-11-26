@@ -774,7 +774,7 @@ Item {
         if (actionId === "open_show" || String(action.navigateView || action.navigate_view || "") === "media_detail") {
             var mediaItemId = String(action.navigateMediaItemId || action.navigate_media_item_id || item.mediaItemId || item.media_item_id || "")
             if (mediaItemId !== "" && stackView) {
-                stackView.push(Qt.resolvedUrl("DetailsView.qml"), {
+                stackView.push(stackView.detailsPage !== undefined ? stackView.detailsPage : Qt.resolvedUrl("DetailsView.qml"), {
                     stackView: stackView,
                     mediaId: mediaItemId
                 })

@@ -676,6 +676,15 @@ Item {
                 root.showPlayer()
             })
         }
+        // "Sign out…" forgets the sign-in at once and tells the server in the background. If the
+        // server could not be told, that sign-in still works there, and the person should know.
+        function onServerToldOfSignOut(told, problem) {
+            if (!told) {
+                root.toast("Signed out on this computer",
+                           "The server could not be told, so that sign-in still works there until it runs out.",
+                           { tone: "warn" })
+            }
+        }
         function onAuthExpired(message) {
             root.authNotice = message !== "" ? message : "Session expired. Please sign in again."
             root.resetWaiting = false           // the stored sign-in did not come back either
@@ -709,6 +718,25 @@ Item {
         repeat: true
         running: apiClient.authToken !== "" && root.topItem !== null && root.topName !== "connectView"
         onTriggered: apiClient.fetchAcquisitionReleases("review_required", "", 50)
+    }
+
+    // The two biggest pages of the new look are read and compiled in the background a moment
+    // after the person is signed in, so that the first opening of a title or of Settings does
+    // not hold the window while their files are read. Nothing is built from them here: a page
+    // is still made only when it is opened.
+    property var warmedPages: []
+    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml")]
+    Timer {
+        id: warmPages
+        interval: 1200
+        running: apiClient.authToken !== "" && root.warmedPages.length === 0 && root.topName !== "connectView"
+        onTriggered: {
+            var kept = []
+            for (var i = 0; i < root.pagesToWarm.length; ++i) {
+                kept.push(Qt.createComponent(root.pagesToWarm[i], Component.Asynchronous))
+            }
+            root.warmedPages = kept
+        }
     }
 
     Timer {

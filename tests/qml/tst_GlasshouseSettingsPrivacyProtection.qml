@@ -456,7 +456,7 @@ TestCase {
         verify(child(inUse, "vpnInUse").visible)
         verify(!child(inUse, "vpnUse").visible)
         compare(other.title, "Office VPN")
-        compare(other.problem, "Did not pass its last check")
+        compare(other.problem, "These settings could not be used. Correct them, or add the VPN again.")
         verify(child(other, "vpnUse").visible)
         verify(findChild(vpns, "vpn:cloudflare-warp") === null)          // the built-in VPN is picked above
         verify(findChild(vpns, "vpn:external-only") === null)
@@ -620,13 +620,14 @@ TestCase {
         compare(sheet(page).step, 3)
         compare(inSheet(page, "vpnResult").text, "Office VPN was saved, but Elixir cannot use it yet. These settings need your VPN user name and password. Add them and try again.")
         verify(!inSheet(page, "vpnUseNow").visible)
-        // adding it again makes a second VPN, and the sheet says so
-        compare(inSheet(page, "vpnChange").text, "Add with other settings…")
-        compare(inSheet(page, "vpnChangeNote").text, "You can add it again with other settings. The first one stays in Your VPNs.")
+        // it is corrected in place: no second VPN is made, and nothing says one is
+        compare(inSheet(page, "vpnChange").text, "Correct…")
+        compare(inSheet(page, "vpnChangeNote").text, "These settings could not be used. Correct them, or add the VPN again.")
         press(page, "vpnChange")
         compare(sheet(page).step, 2)
-        verify(inSheet(page, "vpnEditingNote").visible)
-        compare(inSheet(page, "vpnEditingNote").text, "Adding these settings makes a new VPN. The first one stays in Your VPNs.")
+        compare(sheet(page).title, "Correct Office VPN")
+        compare(inSheet(page, "vpnAdd").text, "Save")
+        verify(findChild(sheet(page).contentItem, "vpnEditingNote") === null)
         compare(inSheet(page, "vpnPassword").error, "Type your VPN password again.")
         compare(child(inSheet(page, "vpnText"), "textBoxInput").text, openVpnText)   // kept to fix
         // closing with the x asks first, then forgets everything
@@ -637,6 +638,41 @@ TestCase {
         compare(page.vpnImport.draftText, "")
         compare(inSheet(page, "vpnUser").text, "")
         compare(sheet(page).step, 1)
+    }
+
+    function test_saving_a_correction_right_after_an_add_stays_on_the_settings_step_until_it_is_answered() {
+        var page = makePage({ status: wireguard("protected") })
+        bring(page, "privacy.add-vpn")
+        mouseClick(child(row(page, "privacy.add-vpn"), "addVpn"))
+        tryVerify(function() { return sheet(page).opened })
+        pick(inSheet(page, "vpnCompany"), "tidewall")
+        press(page, "vpnNext")
+        page.vpnImport.setText(openVpnText)
+        page.vpnImport.draftUser = "s"
+        page.vpnImport.setPassword("pw")
+        press(page, "vpnAdd")
+        apiClient.says({ networkProtectionImportResult: openVpnMissingLogin() })
+        apiClient.answer()
+        compare(sheet(page).step, 3)
+        press(page, "vpnChange")
+        compare(sheet(page).step, 2)
+        verify(inSheet(page, "vpnPortAgain").visible)
+        page.vpnImport.setPassword("pw2")
+        page.vpnImport.importing.limit = 40
+        press(page, "vpnAdd")
+        compare(args("replaceOpenVpnProfile"), JSON.stringify([ovpnId, "Office VPN", openVpnText, "s", "pw2", "tidewall", 0, "", ""]))
+        // the earlier answer is not shown as this one's, and the press shows it is under way
+        compare(sheet(page).step, 2)
+        compare(inSheet(page, "vpnAdd").text, "Saving…")
+        verify(inSheet(page, "vpnAdd").busy)
+        verify(!inSheet(page, "vpnChange").visible)
+        // no answer comes: the sheet says so where the press was
+        tryCompare(page.vpnImport.importing, "gaveUp", true)
+        compare(sheet(page).step, 2)
+        verify(inSheet(page, "vpnAddProblem").visible)
+        compare(inSheet(page, "vpnAddProblem").text, "No answer came. Check whether it happened before you try again.")
+        compare(inSheet(page, "vpnAdd").text, "Save")
+        verify(!inSheet(page, "vpnResult").visible)
     }
 
     function test_an_add_the_server_refused_says_so_on_the_settings_step() {
@@ -1112,5 +1148,143 @@ TestCase {
             compare(one.help, page.index.row(names[i]).help)
         }
         compare(child(group(page), "section:protection").entry.title, "Protection")
+    }
+
+    // ---- correcting a saved VPN ----
+
+    readonly property string travelId: "imported-wireguard-2"
+    function savedVpns() {
+        return [profile("cloudflare-warp", "Cloudflare WARP", "cloudflare_warp", "protected"),
+                profile(ovpnId, "Office VPN", "openvpn_config", "blocked"),
+                profile(wgId, "My own VPN file", "wireguard_config", "blocked"),
+                profile(travelId, "Travel VPN", "wireguard_config", "blocked"),
+                profile("imported-wireguard-3", "Spare VPN", "wireguard_config", "unknown")]
+    }
+    function openCorrecting(page, id) {
+        bring(page, "privacy.vpns")
+        var button = child(child(row(page, "privacy.vpns"), "vpn:" + id), "vpnCorrect")
+        verify(button.visible)
+        waitForRendering(button, 1000)
+        mouseClick(button)
+        tryVerify(function() { return sheet(page).opened })
+        waitForRendering(sheet(page).contentItem, 1000)
+    }
+    function sentChanges() {
+        return ["importWireGuardProfileWithOptions", "importOpenVpnProfileWithOptions", "replaceWireGuardProfile", "replaceOpenVpnProfile", "switchNetworkProtectionProfile"]
+               .reduce(function(sum, name) { return sum + apiClient.sent(name) }, 0)
+    }
+
+    function test_correct_is_offered_only_for_a_vpn_that_cannot_be_used_and_is_not_in_use() {
+        var page = makePage({ status: wireguard("protected"), profiles: savedVpns() })
+        var vpns = row(page, "privacy.vpns")
+        verify(child(child(vpns, "vpn:" + ovpnId), "vpnCorrect").visible)
+        verify(child(child(vpns, "vpn:" + travelId), "vpnCorrect").visible)
+        compare(child(child(vpns, "vpn:" + travelId), "vpnCorrect").text, "Correct…")
+        compare(child(vpns, "vpn:" + travelId).problem, "These settings could not be used. Correct them, or add the VPN again.")
+        verify(child(child(vpns, "vpn:" + travelId), "vpnUse").visible)  // beside its "Use…"
+        // the one in use, though its last check failed, and one that can be used
+        verify(!child(child(vpns, "vpn:" + wgId), "vpnCorrect").visible)
+        verify(!child(child(vpns, "vpn:imported-wireguard-3"), "vpnCorrect").visible)
+        compare(child(vpns, "vpn:imported-wireguard-3").problem, "")
+        compare(sentChanges(), 0)
+    }
+
+    function test_correcting_a_wireguard_vpn_saves_it_in_place_once() {
+        var page = makePage({ status: wireguard("protected"), profiles: savedVpns() })
+        openCorrecting(page, travelId)
+        compare(sheet(page).title, "Correct Travel VPN")
+        compare(sheet(page).subtitle, "Step 1 of 2: its settings")        // no company step
+        compare(sheet(page).step, 2)
+        compare(inSheet(page, "vpnName").text, "Travel VPN")
+        compare(child(inSheet(page, "vpnText"), "textBoxInput").text, "")  // the saved settings are never shown
+        compare(inSheet(page, "vpnCorrectKind").text, "Paste this VPN's WireGuard settings again, corrected.")
+        // a port saved before cannot be shown, and the correction takes its place: the person is told
+        verify(inSheet(page, "vpnPortAgain").visible)
+        compare(inSheet(page, "vpnPortAgain").text, "If this VPN has a port for faster torrents, enter it again under More options. Elixir cannot show the one saved before.")
+        verify(!inSheet(page, "vpnKind").visible)
+        verify(!inSheet(page, "vpnBack").visible)
+        verify(inSheet(page, "vpnCancel").visible)
+        compare(inSheet(page, "vpnAdd").text, "Save")
+        // the other kind is refused beside the box, and nothing is sent
+        page.vpnImport.setText(openVpnText)
+        compare(inSheet(page, "vpnText").error, "This VPN was added with WireGuard settings. Paste WireGuard settings, or add a new VPN for OpenVPN ones.")
+        verify(!inSheet(page, "vpnUser").visible)
+        press(page, "vpnAdd")
+        compare(sentChanges(), 0)
+        page.vpnImport.setText(wireGuardText)
+        compare(inSheet(page, "vpnText").error, "")
+        press(page, "vpnAdd")
+        compare(args("replaceWireGuardProfile"), JSON.stringify([travelId, "Travel VPN", wireGuardText, "", 0, "", ""]))
+        compare(inSheet(page, "vpnAdd").text, "Saving…")
+        verify(sheet(page).busy)
+        press(page, "vpnAdd")
+        compare(apiClient.sent("replaceWireGuardProfile"), 1)
+        compare(sentChanges(), 1)
+        // the answer is taken as an add's is
+        apiClient.says({ networkProtectionImportResult: { profile: { id: travelId, name: "Travel VPN", kind: "wireguard_config", status: "unknown" },
+                                                          checks: [importCheck("wireguard_private_key", "pass")], blocker: null } })
+        apiClient.answer()
+        compare(sheet(page).subtitle, "Step 2 of 2: what Elixir found")
+        compare(inSheet(page, "vpnResult").text, "Travel VPN is saved.")
+        verify(inSheet(page, "vpnUseNow").visible)
+        compare(child(inSheet(page, "vpnText"), "textBoxInput").text, "")
+        press(page, "vpnDone")
+        tryVerify(function() { return !sheet(page).visible })
+        verify(!page.vpnImport.correcting)
+        compare(sheet(page).title, "Add your own VPN")
+    }
+
+    function test_correcting_an_openvpn_vpn_sends_the_password_as_typed_and_clears_it() {
+        var page = makePage({ status: wireguard("protected"), profiles: savedVpns() })
+        openCorrecting(page, ovpnId)
+        compare(sheet(page).title, "Correct Office VPN")
+        compare(inSheet(page, "vpnCorrectKind").text, "Paste this VPN's OpenVPN settings again, corrected.")
+        page.vpnImport.setText(wireGuardText)
+        compare(inSheet(page, "vpnText").error, "This VPN was added with OpenVPN settings. Paste OpenVPN settings, or add a new VPN for WireGuard ones.")
+        press(page, "vpnAdd")
+        compare(sentChanges(), 0)
+        page.vpnImport.setText(openVpnText)
+        verify(inSheet(page, "vpnUser").visible)
+        clickField(inSheet(page, "vpnUser"))
+        keyClick(Qt.Key_S)
+        var password = inSheet(page, "vpnPassword")
+        clickField(password)
+        keyClick(Qt.Key_Space); keyClick(Qt.Key_P)
+        press(page, "vpnAdd")
+        compare(args("replaceOpenVpnProfile"), JSON.stringify([ovpnId, "Office VPN", openVpnText, "s", " p", "", 0, "", ""]))
+        compare(password.text, "")                                       // gone the moment it was sent
+        compare(sentChanges(), 1)
+        // still not usable: it can be corrected again, never added a second time
+        apiClient.says({ networkProtectionImportResult: openVpnMissingLogin() })
+        apiClient.answer()
+        compare(sheet(page).step, 3)
+        compare(inSheet(page, "vpnChangeNote").text, "These settings could not be used. Correct them, or add the VPN again.")
+        verify(!inSheet(page, "vpnUseNow").visible)
+        press(page, "vpnChange")
+        compare(sheet(page).step, 2)
+        compare(page.vpnImport.correctTarget, ovpnId)
+    }
+
+    function test_closing_a_correction_with_nothing_typed_asks_nothing() {
+        var page = makePage({ status: wireguard("protected"), profiles: savedVpns() })
+        openCorrecting(page, travelId)
+        press(page, "vpnCancel")
+        tryVerify(function() { return !sheet(page).visible })
+        wait(30)
+        verify(!page.sheet.visible)                                      // the name filled in is not something typed
+        verify(!page.vpnImport.correcting)
+        // adding still adds
+        bring(page, "privacy.add-vpn")
+        mouseClick(child(row(page, "privacy.add-vpn"), "addVpn"))
+        tryVerify(function() { return sheet(page).opened })
+        compare(sheet(page).title, "Add your own VPN")
+        compare(sheet(page).step, 1)
+        pick(inSheet(page, "vpnCompany"), "custom-wireguard")
+        press(page, "vpnNext")
+        page.vpnImport.setText(wireGuardText)
+        compare(inSheet(page, "vpnAdd").text, "Add")
+        press(page, "vpnAdd")
+        compare(args("importWireGuardProfileWithOptions"), JSON.stringify(["My WireGuard VPN", wireGuardText, "custom", 0, "", ""]))
+        compare(apiClient.sent("replaceWireGuardProfile"), 0)
     }
 }

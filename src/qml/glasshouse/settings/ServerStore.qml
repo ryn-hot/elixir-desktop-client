@@ -142,20 +142,16 @@ Item {
     }
 
     // ---- signing out ----
-    // Signs out of this server on this computer: it forgets the sign-in, and the app then goes
-    // to the sign-in page by itself. The server is not told, so nothing is sent and nothing can
-    // hang; call it directly, not inside an Ask. The sign-in stays valid on the server until it
-    // runs out.
-    //
-    // The second call is the client's own log-out, made once the sign-in is forgotten. With no
-    // sign-in left it sends nothing either; what it does is drop every request that is under
-    // way. That matters for one of them: a renewal of the sign-in that was out at this moment
-    // would otherwise sign the person in again, and store that sign-in, when its answer came.
+    // Signs out of this server. The client forgets the sign-in at once, drops everything that is
+    // under way (a renewal of the sign-in among it, whose answer would otherwise sign the person
+    // in again) and tells the server in the background, giving up after `tellServerFor`. Nothing
+    // waits for the server, so this cannot hang: call it directly, not inside an Ask. The app
+    // then goes to the sign-in page by itself, and the frame says so if the server could not be
+    // told (the sign-in then stays valid there until it runs out).
+    property int tellServerFor: 5000
     function signOut() {
+        apiClient.signOutTellingServer(tellServerFor)
         sessionManager.clearAuth()
-        if (String(apiClient.authToken || "") === "") {
-            apiClient.logout()
-        }
     }
     // Forgets the online account's sign-in on this computer. The account has no way to be told,
     // so nothing is sent: call it directly, not inside an Ask.

@@ -28,6 +28,12 @@ TestCase {
         function importOpenVpnProfileWithOptions(name, config, username, password, provider, port, protocol, source) {
             note("importOpenVpnProfileWithOptions", [name, config, username, password, provider, port, protocol, source])
         }
+        function replaceWireGuardProfile(profileId, name, config, provider, port, protocol, source) {
+            note("replaceWireGuardProfile", [profileId, name, config, provider, port, protocol, source])
+        }
+        function replaceOpenVpnProfile(profileId, name, config, username, password, provider, port, protocol, source) {
+            note("replaceOpenVpnProfile", [profileId, name, config, username, password, provider, port, protocol, source])
+        }
         function switchNetworkProtectionProfile(targetProfileId, apply) { note("switchNetworkProtectionProfile", [targetProfileId, apply]) }
         // The server's answer lands in one of the app's properties, as the real client does it.
         function lands(property, value) {
@@ -78,6 +84,20 @@ TestCase {
             function confirmation(question, destructive) {
                 return { title: question.title, message: (unsettled ? "Warned. " : "") + question.body, confirmText: question.confirm, destructive: unsettled || destructive === true }
             }
+        }
+    }
+
+    // The same, with the saved VPNs as the server last listed them, for correcting one.
+    Component {
+        id: listPartnerComponent
+        Item {
+            property bool changing: false
+            property bool unsettled: false
+            property string activeId: "wg-use"
+            property string vpnInUse: "wg-use"
+            property var profiles: []
+            property var followed: []
+            function followUp(withStatus, withRoutes, withVpns) { followed = followed.concat([[withStatus, withRoutes, withVpns === true]]) }
         }
     }
 
@@ -956,5 +976,252 @@ TestCase {
         verify(store.add())
         verify(store.useResult === null)
         compare(store.switching.error, "")
+    }
+
+    // ---- correcting a saved VPN ----
+    function savedVpns() {
+        return [profile("cloudflare-warp", "Cloudflare WARP", "cloudflare_warp", "protected"),
+                Object.assign(profile("wg-bad", "Home VPN", "wireguard_config", "blocked"), { provider: null }),
+                Object.assign(profile("ov-bad", "Office VPN", "openvpn_config", "blocked"), { provider: "tidewall" }),
+                profile("wg-ok", "Travel VPN", "wireguard_config", "unknown"),
+                profile("wg-use", "Main VPN", "wireguard_config", "blocked"),
+                profile("pp-bad", "Preset VPN", "provider_preset", "blocked")]
+    }
+    function sentChanges() {
+        return ["importWireGuardProfileWithOptions", "importOpenVpnProfileWithOptions", "replaceWireGuardProfile", "replaceOpenVpnProfile", "switchNetworkProtectionProfile"]
+               .reduce(function(sum, name) { return sum + apiClient.sent(name) }, 0)
+    }
+    function correctingStore() {
+        var store = makeStore()
+        var partner = createTemporaryObject(listPartnerComponent, host, { profiles: savedVpns() })
+        store.partner = partner
+        return store
+    }
+    function corrected(id, name, kind, status) {
+        return { profile: profile(id, name, kind, status || "unknown"), checks: [check(kind === "openvpn_config" ? "openvpn_remote" : "wireguard_endpoint", "pass")], blocker: null }
+    }
+    function test_only_a_vpn_that_cannot_be_used_and_is_not_in_use_can_be_corrected() {
+        var store = correctingStore()
+        verify(store.canCorrect("wg-bad"))
+        verify(store.canCorrect("ov-bad"))
+        verify(!store.canCorrect("wg-ok"))                   // it can be used
+        verify(!store.canCorrect("wg-use"))                  // the one in use
+        verify(!store.canCorrect("pp-bad"))                  // no settings text to paste
+        verify(!store.canCorrect("cloudflare-warp"))
+        verify(!store.canCorrect("missing"))
+        verify(!store.startCorrecting("wg-ok"))
+        verify(!store.correcting)
+        compare(sentChanges(), 0)
+    }
+    function test_correcting_starts_with_the_name_and_an_empty_box() {
+        var store = correctingStore()
+        wireGuardDraft(store)                                // an earlier draft is forgotten
+        verify(store.startCorrecting("ov-bad"))
+        verify(store.correcting)
+        compare(store.correctTarget, "ov-bad")
+        compare(store.correctName, "Office VPN")
+        compare(store.draftName, "Office VPN")
+        compare(store.nameHint, "Office VPN")
+        compare(store.draftText, "")                         // the saved settings are never shown
+        compare(store.draftKind, "openvpn")
+        compare(store.draftCompany, "tidewall")              // the company it was added with
+        verify(!store.chooseKind("wireguard"))
+        compare(store.draftKind, "openvpn")
+        compare(store.missingFor("company"), "")
+        verify(store.startCorrecting("wg-bad"))
+        compare(store.draftCompany, "custom-wireguard")      // no company: the by-hand choice of its kind
+        compare(store.draftKind, "wireguard")
+        compare(store.draftName, "Home VPN")
+        store.clearDraft()
+        verify(!store.correcting)
+        compare(store.nameHint, "My VPN")
+    }
+    function test_settings_of_the_other_kind_are_refused_and_nothing_is_sent() {
+        var store = correctingStore()
+        verify(store.startCorrecting("wg-bad"))
+        store.setText(openVpnText)
+        compare(store.draftKind, "wireguard")                // the kind is the saved VPN's
+        compare(store.missingFor("text"), "This VPN was added with WireGuard settings. Paste WireGuard settings, or add a new VPN for OpenVPN ones.")
+        verify(!store.ready)
+        verify(!store.add())
+        verify(store.startCorrecting("ov-bad"))
+        store.setText(wireGuardText)
+        compare(store.missingFor("text"), "This VPN was added with OpenVPN settings. Paste OpenVPN settings, or add a new VPN for WireGuard ones.")
+        verify(!store.add())
+        compare(sentChanges(), 0)
+    }
+    function test_saving_a_wireguard_correction_sends_the_replace_once_with_that_id() {
+        var store = correctingStore()
+        store.partner.profiles = savedVpns().map(function(one) { return one.id === "wg-bad" ? Object.assign(one, { provider: "harbourvpn" }) : one })
+        verify(store.startCorrecting("wg-bad"))
+        compare(store.draftCompany, "harbourvpn")
+        store.setText(wireGuardText)
+        store.draftPort = "51413"
+        verify(store.ready, store.problemList.join(" "))
+        verify(store.add())
+        compare(apiClient.outsideTickets, 0)
+        compare(args("replaceWireGuardProfile"), JSON.stringify(["wg-bad", "Home VPN", wireGuardText, "harbourvpn", 51413, "tcp", "provider_api"]))
+        verify(!store.add())                                 // one request per press
+        compare(apiClient.sent("replaceWireGuardProfile"), 1)
+        compare(apiClient.sent("importWireGuardProfileWithOptions") + apiClient.sent("replaceOpenVpnProfile"), 0)
+    }
+    function test_saving_an_openvpn_correction_sends_the_password_as_typed_and_forgets_it() {
+        var store = correctingStore()
+        verify(store.startCorrecting("ov-bad"))
+        store.setText(openVpnText)
+        store.draftUser = " sam "
+        store.setPassword(" pw ")
+        verify(store.add())
+        compare(args("replaceOpenVpnProfile"), JSON.stringify(["ov-bad", "Office VPN", openVpnText, "sam", " pw ", "tidewall", 0, "", ""]))
+        compare(store.draftPassword, "")
+        compare(store.missingFor("password"), "Type your VPN password again.")
+        compare(apiClient.sent("importOpenVpnProfileWithOptions"), 0)
+    }
+    function test_a_correction_is_settled_by_its_own_answer_as_an_add_is() {
+        var store = correctingStore()
+        verify(store.startCorrecting("wg-bad"))
+        store.setText(wireGuardText)
+        verify(store.add())
+        // an answer about another VPN is not this one's
+        apiClient.lands("networkProtectionImportResult", corrected(wgId, "Other VPN", "wireguard_config"))
+        verify(store.importing.busy)
+        apiClient.lands("networkProtectionImportResult", corrected("wg-bad", "Home VPN", "wireguard_config"))
+        verify(!store.importing.busy)
+        verify(store.importing.done)
+        compare(store.result.state, "added")
+        compare(store.result.id, "wg-bad")
+        compare(store.result.words, "Home VPN is saved.")
+        verify(store.result.canUse)
+        compare(store.draftText, "")                         // the private key is not kept
+        compare(store.switchQuestion.title, "Use Home VPN for downloads now?")
+        compare(apiClient.sent("switchNetworkProtectionProfile"), 0)
+        apiClient.answer()
+        compare(store.result.state, "added")
+    }
+    function test_a_correction_that_still_cannot_be_used_can_be_corrected_again() {
+        var store = correctingStore()
+        verify(store.startCorrecting("ov-bad"))
+        store.setText(openVpnNoLogin)
+        verify(store.add())
+        var answer = openVpnMissingLogin()
+        answer.profile.id = "ov-bad"
+        apiClient.lands("networkProtectionImportResult", answer)
+        apiClient.answer()
+        compare(store.result.state, "not-usable")
+        compare(store.result.kind, "openvpn")
+        compare(store.result.words, "Office VPN was saved, but Elixir cannot use it yet. These settings need your VPN user name and password. Add them and try again.")
+        verify(store.switchQuestion === null)
+        verify(store.correctAdded())
+        compare(store.correctTarget, "ov-bad")
+        compare(store.draftText, openVpnNoLogin)             // kept, to be fixed
+    }
+    function test_a_correction_right_after_an_add_shows_nothing_of_that_add_while_out_or_after_a_give_up() {
+        var store = correctingStore()
+        verify(store.startCorrecting("ov-bad"))
+        store.setText(openVpnNoLogin)
+        verify(store.add())
+        var answer = openVpnMissingLogin()
+        answer.profile.id = "ov-bad"
+        apiClient.lands("networkProtectionImportResult", answer)
+        apiClient.answer()
+        compare(store.result.state, "not-usable")
+        verify(store.correctAdded())
+        store.importing.limit = 40
+        verify(store.add())
+        verify(store.importing.busy)
+        verify(store.result === null)                        // the earlier answer is not this one's
+        tryCompare(store.importing, "gaveUp", true)
+        verify(store.result === null)
+        compare(store.importing.error, "No answer came. Check whether it happened before you try again.")
+        compare(apiClient.sent("replaceOpenVpnProfile"), 2)
+        compare(apiClient.sent("importOpenVpnProfileWithOptions"), 0)
+    }
+    function test_a_correction_offers_the_port_whatever_company_was_found() {
+        var store = correctingStore()
+        // companies that say they offer no port, the by-hand one among them
+        apiClient.lands("networkProtectionProviderPresets", { presets: [
+            preset("custom-wireguard", "Custom WireGuard", "custom", ["paste_conf"], "unsupported"),
+            preset("kestrel", "Kestrel", "kestrel", ["wireguard_conf"], "unsupported")
+        ] })
+        verify(store.startCorrecting("wg-bad"))
+        compare(store.draftCompany, "custom-wireguard")
+        verify(!store.chosen.offersPort)
+        verify(store.portOffered)
+        store.partner.profiles = savedVpns().map(function(one) { return one.id === "wg-bad" ? Object.assign(one, { provider: "kestrel" }) : one })
+        verify(store.startCorrecting("wg-bad"))
+        compare(store.draftCompany, "kestrel")
+        verify(store.portOffered)
+        store.setText(wireGuardText)
+        store.draftPort = "51413"
+        compare(store.missingFor("port"), "")
+        verify(store.ready, store.problemList.join(" "))
+        verify(store.add())
+        compare(args("replaceWireGuardProfile"), JSON.stringify(["wg-bad", "Home VPN", wireGuardText, "kestrel", 51413, "tcp", "manual"]))
+        // an add from such a company still offers none
+        store.clearDraft()
+        verify(store.chooseCompany("kestrel"))
+        verify(!store.portOffered)
+    }
+    function test_a_correction_begun_before_the_list_of_companies_came_offers_the_port() {
+        var store = makeStore(true)
+        store.partner = createTemporaryObject(listPartnerComponent, host, { profiles: savedVpns() })
+        verify(!store.loaded)
+        verify(store.startCorrecting("wg-bad"))
+        verify(store.portOffered)
+    }
+    function test_a_refused_correction_says_so_in_its_own_words() {
+        var store = correctingStore()
+        verify(store.startCorrecting("wg-bad"))
+        store.setText(wireGuardText)
+        verify(store.add())
+        apiClient.answer("profile not found", undefined, "/api/v1/network/protection/import/wireguard")
+        compare(store.importing.error, "Could not save these settings. The server said: \u201Cprofile not found\u201D.")
+        compare(store.result.state, "refused")
+        compare(store.result.words, "Could not save these settings.")
+        verify(store.importing.retry())                      // sent again as a correction
+        compare(apiClient.sent("replaceWireGuardProfile"), 2)
+        compare(apiClient.sent("importWireGuardProfileWithOptions"), 0)
+    }
+    function test_a_correction_given_up_on_asks_for_the_vpns_again_and_infers_nothing() {
+        var store = correctingStore()
+        verify(store.startCorrecting("wg-bad"))
+        store.setText(wireGuardText)
+        store.importing.limit = 40
+        verify(store.add())
+        tryCompare(store.importing, "gaveUp", true)
+        compare(store.importing.error, "No answer came. Check whether it happened before you try again.")
+        compare(JSON.stringify(store.partner.followed), JSON.stringify([[false, false, true]]))
+        apiClient.lands("networkProtectionImportResult", corrected("wg-bad", "Home VPN", "wireguard_config"))
+        apiClient.answer()
+        verify(store.result === null)
+        compare(store.draftText, wireGuardText)              // kept: it is not known to be saved
+    }
+    function test_the_vpn_in_use_and_a_change_under_way_hold_a_correction_back() {
+        var store = correctingStore()
+        verify(store.startCorrecting("wg-bad"))
+        store.setText(wireGuardText)
+        verify(store.ready)
+        store.partner.activeId = "wg-bad"                    // switched to meanwhile, from elsewhere
+        compare(store.missingFor("save"), "This VPN is in use now, so its settings cannot be corrected here.")
+        verify(!store.add())
+        store.partner.activeId = "wg-use"
+        store.partner.changing = true
+        compare(store.missingFor("save"), "Another change to the VPN is under way. You can save when it is done.")
+        verify(!store.add())
+        store.partner.changing = false
+        verify(store.add())
+        compare(apiClient.sent("replaceWireGuardProfile"), 1)
+    }
+    function test_adding_after_a_correction_still_adds() {
+        var store = correctingStore()
+        verify(store.startCorrecting("wg-bad"))
+        store.clearDraft()                                   // the sheet closed
+        wireGuardDraft(store)
+        verify(store.add())
+        compare(args("importWireGuardProfileWithOptions"), JSON.stringify(["Home VPN", wireGuardText, "harbourvpn", 0, "", ""]))
+        compare(apiClient.sent("replaceWireGuardProfile"), 0)
+        apiClient.lands("networkProtectionImportResult", wireGuardAdded())
+        apiClient.answer()
+        compare(store.result.words, "Home VPN is added.")
     }
 }

@@ -128,9 +128,17 @@ private slots:
     void theOlderRouteChangesSendOnlyWhatTheySentBefore();
     void aRouteChangeWithoutRouteOrKindSendsNothing();
     void aRouteChangeAndItsRefreshFinishATicketOnce();
+    void replacingAWireGuardProfileSendsItsIdAndTakesTheAnswer();
+    void replacingAnOpenVpnProfileSendsItsIdAndThePasswordAsTyped();
+    void replacingWithoutAProfileIdSendsNothing();
+    void aTicketAroundSigningOutTellingTheServerHasNothingInIt();
+    void readingAWatchStateSendsAGetAndPassesTheStateOn();
+    void readingAWatchStateWithoutAnIdOrForASeriesSendsNothing();
+    void aWatchStateAnswerThatIsNotAnObjectFails();
 
 private:
     QList<QJsonObject> routeBodies() const;
+    QList<QJsonObject> bodiesSentTo(const QByteArray &path) const;
     LocalHttpServer *m_server = nullptr;
     ApiClient *m_client = nullptr;
     Answers m_answers;
@@ -1099,6 +1107,236 @@ void RequestTicketTests::aRouteChangeAndItsRefreshFinishATicketOnce() {
     QCOMPARE(m_server->count("/api/v1/download-broker/routes"), 1);
     QTest::qWait(100);
     QCOMPARE(finished.count(), 1);
+}
+
+namespace {
+const QByteArray kWireGuardImport = "/api/v1/network/protection/import/wireguard";
+const QByteArray kOpenVpnImport = "/api/v1/network/protection/import/openvpn";
+const QByteArray kImportAnswer =
+    R"({"profile":{"id":"vpn-1","name":"Home","status":"unknown"},"checks":[],"blocker":null})";
+}  // namespace
+
+QList<QJsonObject> RequestTicketTests::bodiesSentTo(const QByteArray &path) const {
+    QList<QJsonObject> bodies;
+    for (const LocalHttpRequest &request : m_server->requests()) {
+        if (request.path == path) {
+            bodies.append(QJsonDocument::fromJson(request.body).object());
+        }
+    }
+    return bodies;
+}
+
+void RequestTicketTests::replacingAWireGuardProfileSendsItsIdAndTakesTheAnswer() {
+    m_answers.byPath.insert(kWireGuardImport, {200, kImportAnswer, 0});
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->replaceWireGuardProfile(
+        QStringLiteral(" vpn-1 "), QStringLiteral(" Home "), QStringLiteral(" [Interface]\nPrivateKey = x\n "),
+        QStringLiteral(" mullvad "), 51413, QStringLiteral("UDP"), QString());
+    m_client->endRequestTicket(ticket);
+    QVERIFY(m_client->networkProtectionLoading());
+
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(finished.first().at(1).toBool(), true);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 4);  // the import and its three follow-ups
+    QVERIFY(!m_client->networkProtectionLoading());
+    QCOMPARE(m_client->networkProtectionImportResult().value("profile").toMap().value("id").toString(),
+             QStringLiteral("vpn-1"));
+    QCOMPARE(m_server->count("/api/v1/network/protection/profiles"), 1);
+    QCOMPARE(m_server->count("/api/v1/network/protection/status"), 1);
+    QCOMPARE(m_server->count("/api/v1/network/protection/qbittorrent/listen-port-sync"), 1);
+    const QJsonObject sent = bodiesSentTo(kWireGuardImport).value(0);
+    QCOMPARE(sent, (QJsonObject{
+                       {"profileId", "vpn-1"},
+                       {"name", "Home"},
+                       {"config", "[Interface]\nPrivateKey = x"},
+                       {"provider", "mullvad"},
+                       {"forwardedPort", QJsonObject{{"port", 51413}, {"protocol", "udp"}, {"source", "profile_config"}}},
+                   }));
+
+    // The old call with the same values sends the same body, without an id.
+    m_client->importWireGuardProfileWithOptions(
+        QStringLiteral(" Home "), QStringLiteral(" [Interface]\nPrivateKey = x\n "),
+        QStringLiteral(" mullvad "), 51413, QStringLiteral("UDP"), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(bodiesSentTo(kWireGuardImport).size(), 2, kWait);
+    QJsonObject withoutId = sent;
+    withoutId.remove("profileId");
+    QCOMPARE(bodiesSentTo(kWireGuardImport).at(1), withoutId);
+}
+
+void RequestTicketTests::replacingAnOpenVpnProfileSendsItsIdAndThePasswordAsTyped() {
+    m_answers.byPath.insert(kOpenVpnImport, {200, kImportAnswer, 0});
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->replaceOpenVpnProfile(
+        QStringLiteral("vpn-2"), QString(), QStringLiteral("client\nremote example.test 1194\n"),
+        QStringLiteral(" person "), QStringLiteral(" secret pass "), QString(), 0, QString(), QString());
+    m_client->endRequestTicket(ticket);
+
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(finished.first().at(1).toBool(), true);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 4);
+    QVERIFY(!m_client->networkProtectionLoading());
+    QVERIFY(!m_client->networkProtectionImportResult().isEmpty());
+    QCOMPARE(m_server->count("/api/v1/network/protection/qbittorrent/listen-port-sync"), 1);
+    const QJsonObject sent = bodiesSentTo(kOpenVpnImport).value(0);
+    QCOMPARE(sent, (QJsonObject{
+                       {"profileId", "vpn-2"},
+                       {"name", "Imported OpenVPN"},
+                       {"config", "client\nremote example.test 1194"},
+                       {"username", "person"},
+                       {"password", " secret pass "},
+                   }));
+
+    // A password of only spaces counts as none.
+    m_client->replaceOpenVpnProfile(
+        QStringLiteral("vpn-2"), QStringLiteral("Work"), QStringLiteral("client"),
+        QStringLiteral("person"), QStringLiteral("   "), QStringLiteral("proton"), 0, QString(), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(bodiesSentTo(kOpenVpnImport).size(), 2, kWait);
+    QVERIFY(!bodiesSentTo(kOpenVpnImport).at(1).contains("password"));
+    QCOMPARE(bodiesSentTo(kOpenVpnImport).at(1).value("provider").toString(), QStringLiteral("proton"));
+
+    // The old call still trims the password and sends no id; everything else matches.
+    m_client->importOpenVpnProfileWithOptions(
+        QString(), QStringLiteral("client\nremote example.test 1194\n"),
+        QStringLiteral(" person "), QStringLiteral(" secret pass "), QString(), 0, QString(), QString());
+    QTRY_COMPARE_WITH_TIMEOUT(bodiesSentTo(kOpenVpnImport).size(), 3, kWait);
+    QJsonObject expectedOld = sent;
+    expectedOld.remove("profileId");
+    expectedOld.insert("password", "secret pass");
+    QCOMPARE(bodiesSentTo(kOpenVpnImport).at(2), expectedOld);
+}
+
+void RequestTicketTests::replacingWithoutAProfileIdSendsNothing() {
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->replaceWireGuardProfile(
+        QStringLiteral("  "), QStringLiteral("Home"), QStringLiteral("[Interface]"), QString(), 0, QString(), QString());
+    m_client->endRequestTicket(ticket);
+    m_client->replaceOpenVpnProfile(
+        QString(), QStringLiteral("Work"), QStringLiteral("client"), QString(), QString(), QString(), 0, QString(), QString());
+
+    QCOMPARE(failures.count(), 2);
+    QCOMPARE(failures.at(0).at(0).toString(), QString::fromLatin1(kWireGuardImport));
+    QCOMPARE(failures.at(0).at(1).toString(), QStringLiteral("Network profile id is required."));
+    QCOMPARE(failures.at(1).at(0).toString(), QString::fromLatin1(kOpenVpnImport));
+    QCOMPARE(failures.at(1).at(1).toString(), QStringLiteral("Network profile id is required."));
+    QVERIFY(!m_client->networkProtectionLoading());
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(resultOf(finished).value("ok").toBool(), false);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 0);
+    QTest::qWait(50);
+    QCOMPARE(m_server->requests().size(), 0);
+}
+
+// The log-out request goes outside tickets, so a ticket around the call has nothing in it.
+void RequestTicketTests::aTicketAroundSigningOutTellingTheServerHasNothingInIt() {
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy told(m_client, &ApiClient::serverToldOfSignOut);
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->signOutTellingServer(5000);
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 0);
+    QCOMPARE(resultOf(finished).value("notSent").toBool(), true);
+    QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, kWait);
+    QCOMPARE(told.first().at(0).toBool(), true);
+    QCOMPARE(m_server->count("/api/v1/auth/logout"), 1);
+}
+
+namespace {
+QByteArray watchStateAnswer(const QString &type, const QString &id, bool watched) {
+    return QJsonDocument(QJsonObject{
+        {"ok", true},
+        {"action", "get"},
+        {"playback_state", QJsonObject{
+            {"item_type", type},
+            {"item_id", id},
+            {"resume_seconds", 125.5},
+            {"duration_seconds", 5400},
+            {"watched", watched},
+            {"watched_at", watched ? QJsonValue("2026-11-17T20:30:00+00:00") : QJsonValue()},
+            {"last_played_at", QJsonValue()},
+            {"state_source", QJsonValue()},
+        }},
+    }).toJson(QJsonDocument::Compact);
+}
+}  // namespace
+
+void RequestTicketTests::readingAWatchStateSendsAGetAndPassesTheStateOn() {
+    m_answers.byPath.insert("/api/v1/items/movie/film%201/watch-state",
+                            {200, watchStateAnswer("movie", "film 1", true), 0});
+    m_answers.byPath.insert("/api/v1/items/episode/ep-2/watch-state",
+                            {200, watchStateAnswer("episode", "ep-2", false), 0});
+    QSignalSpy received(m_client, &ApiClient::mediaWatchStateReceived);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchMediaItemWatchState(QStringLiteral(" Movie "), QStringLiteral(" film 1 "));
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(ticketOf(finished), ticket);
+    QCOMPARE(finished.first().at(1).toBool(), true);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 1);  // no follow-up request
+    QCOMPARE(received.count(), 1);
+    QCOMPARE(received.first().at(0).toString(), QStringLiteral("film 1"));
+    QCOMPARE(received.first().at(1).toString(), QStringLiteral("movie"));
+    const QVariantMap movieState = received.first().at(2).toMap();
+    QCOMPARE(movieState.value("watched").toBool(), true);
+    QCOMPARE(movieState.value("item_id").toString(), QStringLiteral("film 1"));
+    QCOMPARE(movieState.value("resume_seconds").toDouble(), 125.5);
+    QCOMPARE(movieState.value("watched_at").toString(), QStringLiteral("2026-11-17T20:30:00+00:00"));
+    QVERIFY(!movieState.contains("ok"));     // the state itself, not the wrapper
+
+    m_client->fetchMediaItemWatchState(QStringLiteral("episode"), QStringLiteral("ep-2"));
+    QTRY_COMPARE_WITH_TIMEOUT(received.count(), 2, kWait);
+    QCOMPARE(received.at(1).at(0).toString(), QStringLiteral("ep-2"));
+    QCOMPARE(received.at(1).at(1).toString(), QStringLiteral("episode"));
+    QCOMPARE(received.at(1).at(2).toMap().value("watched").toBool(), false);
+
+    QCOMPARE(m_server->requests().size(), 2);
+    for (const LocalHttpRequest &request : m_server->requests()) {
+        QCOMPARE(request.method, QByteArray("GET"));
+        QCOMPARE(request.headers.value("authorization"), QByteArray("Bearer access-1"));
+    }
+    QCOMPARE(m_server->count("/api/v1/items/movie/film%201/watch-state"), 1);
+    QCOMPARE(m_server->count("/api/v1/items/episode/ep-2/watch-state"), 1);
+    QCOMPARE(failures.count(), 0);
+}
+
+void RequestTicketTests::readingAWatchStateWithoutAnIdOrForASeriesSendsNothing() {
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy received(m_client, &ApiClient::mediaWatchStateReceived);
+    m_client->fetchMediaItemWatchState(QStringLiteral("movie"), QStringLiteral("   "));
+    m_client->fetchMediaItemWatchState(QStringLiteral("tv"), QStringLiteral("show-1"));
+    m_client->fetchMediaItemWatchState(QString(), QStringLiteral("film-1"));
+    QCOMPARE(failures.count(), 3);
+    for (const QList<QVariant> &failure : failures) {
+        QCOMPARE(failure.at(0).toString(), QStringLiteral("/api/v1/items/:item_type/:item_id/watch-state"));
+        QVERIFY(!failure.at(1).toString().isEmpty());
+    }
+    QCOMPARE(failures.at(0).at(1).toString(), QStringLiteral("Media item id is required."));
+    QTest::qWait(50);
+    QCOMPARE(m_server->requests().size(), 0);
+    QCOMPARE(received.count(), 0);
+}
+
+void RequestTicketTests::aWatchStateAnswerThatIsNotAnObjectFails() {
+    m_answers.byPath.insert("/api/v1/items/movie/film-1/watch-state", {200, "[]", 0});
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy received(m_client, &ApiClient::mediaWatchStateReceived);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchMediaItemWatchState(QStringLiteral("movie"), QStringLiteral("film-1"));
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(finished.first().at(1).toBool(), false);
+    QCOMPARE(failures.count(), 1);
+    QCOMPARE(failures.first().at(0).toString(), QStringLiteral("/api/v1/items/movie/film-1/watch-state"));
+    QCOMPARE(failures.first().at(1).toString(), QStringLiteral("Watch state response was not an object."));
+    QCOMPARE(received.count(), 0);
 }
 
 #include "RequestTicketTests.moc"

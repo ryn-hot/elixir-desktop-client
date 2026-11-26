@@ -24,6 +24,20 @@ TicketClient {
     // As the real client: with a sign-in, log-out is a request to the server; with the sign-in
     // already forgotten it sends nothing and drops every request that is under way, a renewal
     // of the sign-in among them.
+    // Signing out the new way: the sign-in is forgotten at once and everything under way is
+    // dropped, as the real client does, and the server is told in the background. A test says
+    // how that went with serverToldOfSignOut(true, "") or (false, "why").
+    signal serverToldOfSignOut(bool told, string problem)
+    function signOutTellingServer(timeoutMs) {
+        if (authToken === "") {
+            logout()
+            return
+        }
+        note("signOutTellingServer", [timeoutMs])
+        dropped += 1
+        refreshInFlight = false
+        authToken = ""
+    }
     property int dropped: 0
     function logout() {
         if (authToken !== "") {
@@ -67,6 +81,13 @@ TicketClient {
     function importOpenVpnProfileWithOptions(name, config, username, password, provider, port, protocol, source) {
         note("importOpenVpnProfileWithOptions", [name, config, username, password, provider, port, protocol, source])
     }
+    // Correcting a saved VPN in place: the same as the two above, with the id of the VPN to replace.
+    function replaceWireGuardProfile(profileId, name, config, provider, port, protocol, source) {
+        note("replaceWireGuardProfile", [profileId, name, config, provider, port, protocol, source])
+    }
+    function replaceOpenVpnProfile(profileId, name, config, username, password, provider, port, protocol, source) {
+        note("replaceOpenVpnProfile", [profileId, name, config, username, password, provider, port, protocol, source])
+    }
     function updateDownloadBrokerRouteKeeping(logicalId, bindingKind, ownerId, keep) {
         note("updateDownloadBrokerRouteKeeping", [logicalId, bindingKind, ownerId, keep])
     }
@@ -106,6 +127,10 @@ TicketClient {
     property bool playbackAdminDiagnosticsLoading: false
     function fetchPlaybackAdminDiagnostics() { note("fetchPlaybackAdminDiagnostics", []) }
     function stopPlaybackAdminSession(id) { note("stopPlaybackAdminSession", [id]) }
+    // The stop that never signs the person out: when the server no longer knows the video it
+    // says so with this signal, asks for the list again and ends the ticket as a success.
+    signal playbackSessionAlreadyEnded(string sessionId)
+    function stopPlaybackSessionIfStillThere(id) { note("stopPlaybackSessionIfStillThere", [id]) }
 
     // What the page itself asks for when it opens, for the lines in its list of groups: how
     // downloads are protected and which sources work. A test of one group answers these with

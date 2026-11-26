@@ -26,7 +26,7 @@ Item {
     property StackView stackView: null
     property string sectionFilter: "all"    // "all" is Home; "movies", "series", "anime"
     property bool everything: false         // Home's "See all": every title, as a grid
-    property var detailsPage: Qt.resolvedUrl("../views/DetailsView.qml")   // a title's own page: still the classic one
+    property var detailsPage: Qt.resolvedUrl("details/DetailsPage.qml")   // a title's own page
 
     // ---- what the frame reads ----
     readonly property bool seeThrough: true // drawn on the window's own wash; the stack's background stays away

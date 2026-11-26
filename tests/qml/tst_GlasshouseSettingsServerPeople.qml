@@ -459,7 +459,7 @@ TestCase {
         mouseClick(button)
         var asked = question(page)
         compare(asked.title, "Sign out of this server?")
-        compare(asked.message, "This computer forgets your sign-in. The server is not told, so that sign-in still works there until it runs out. You will need to sign in again to use Elixir here.")
+        compare(asked.message, "This computer forgets your sign-in, and the server is told to end it. You will need to sign in again to use Elixir here.")
         compare(asked.action, "Sign out")
         verify(asked.destructive)
         refuse(page)
@@ -471,7 +471,7 @@ TestCase {
         compare(sessionManager.authCleared, 1)               // at once: nothing can hang
         compare(apiClient.authToken, "")
         compare(apiClient.sent("logout"), 0)
-        compare(ownCalls(), 0)
+        compare(apiClient.sent("signOutTellingServer"), 1)   // the server is told, in the background
         verify(signOutRow.saved)
         verify(!signOutRow.visible)                          // signed out: the page shows nothing more
     }
@@ -494,8 +494,8 @@ TestCase {
         verify(!button.busy)
         compare(apiClient.dropped, 1)                        // the renewal is dropped with everything else under way
         verify(!apiClient.refreshInFlight)
-        compare(apiClient.sent("logout"), 0)                 // and nothing is sent to the server
-        compare(ownCalls(), 0)
+        compare(apiClient.sent("logout"), 0)
+        compare(apiClient.sent("signOutTellingServer"), 1)
     }
 
     function test_the_rows_that_save_here_keep_room_for_saved_from_the_start() {

@@ -262,6 +262,10 @@ public:
     Q_INVOKABLE void restoreSession();
     Q_INVOKABLE void refreshAuth();
     Q_INVOKABLE void logout();
+    // Forgets the sign-in on this computer at once (logoutCompleted comes before this returns),
+    // then tells the server in the background, giving up after timeoutMs (1000 to 30000).
+    // serverToldOfSignOut reports how that went; it is not sent when there was no sign-in.
+    Q_INVOKABLE void signOutTellingServer(int timeoutMs);
     Q_INVOKABLE void fetchProfiles();
     Q_INVOKABLE void selectProfile(const QString &profileId, const QString &pin = QString());
     Q_INVOKABLE void startPasswordReset(const QString &email);
@@ -419,6 +423,10 @@ public:
     Q_INVOKABLE void retryMarketplaceInstallationAction();
     Q_INVOKABLE void fetchPlaybackAdminDiagnostics();
     Q_INVOKABLE void stopPlaybackAdminSession(const QString &sessionId);
+    // Like stopPlaybackAdminSession, but a 401 that survives a renewed sign-in means the
+    // playback session is gone, not the sign-in: playbackSessionAlreadyEnded instead of a
+    // sign-out. A 401 with no way to renew is an ordinary failure, also without a sign-out.
+    Q_INVOKABLE void stopPlaybackSessionIfStillThere(const QString &sessionId);
     Q_INVOKABLE void applyFirstRunDownloadSetup(const QString &choice);
     Q_INVOKABLE void createCloudflareWarpProfile();
     Q_INVOKABLE void resetCloudflareWarpProfile(bool recreate = true);
@@ -444,6 +452,27 @@ public:
         int forwardedPort = 0,
         const QString &forwardedPortProtocol = QString(),
         const QString &forwardedPortSource = QString());
+    // These two overwrite the saved profile profileId instead of adding a new one. They send
+    // what the matching ...WithOptions call sends, plus profileId, and take the answer the
+    // same way. The OpenVPN password is sent as typed, not trimmed.
+    Q_INVOKABLE void replaceWireGuardProfile(
+        const QString &profileId,
+        const QString &name,
+        const QString &config,
+        const QString &provider,
+        int forwardedPort,
+        const QString &forwardedPortProtocol,
+        const QString &forwardedPortSource);
+    Q_INVOKABLE void replaceOpenVpnProfile(
+        const QString &profileId,
+        const QString &name,
+        const QString &config,
+        const QString &username,
+        const QString &password,
+        const QString &provider,
+        int forwardedPort,
+        const QString &forwardedPortProtocol,
+        const QString &forwardedPortSource);
     Q_INVOKABLE void switchNetworkProtectionProfile(const QString &targetProfileId, bool apply = true);
     Q_INVOKABLE void fetchDownloadBrokerRoutes();
     Q_INVOKABLE void updateDownloadBrokerRoute(const QString &logicalId, const QString &bindingKind);
@@ -505,6 +534,9 @@ public:
         const QString &itemType,
         const QString &action,
         int durationSeconds = 0);
+    // Reads the watched flag and resume position of one movie or episode. Changes nothing held
+    // here; the answer comes on mediaWatchStateReceived.
+    Q_INVOKABLE void fetchMediaItemWatchState(const QString &itemType, const QString &mediaItemId);
     Q_INVOKABLE void cancelMediaSegmentJob(
         const QString &jobId,
         const QString &reason = QString());
@@ -607,6 +639,10 @@ signals:
         const QString &itemType,
         const QString &action,
         const QVariantMap &playbackState);
+    void mediaWatchStateReceived(
+        const QString &mediaItemId,
+        const QString &itemType,
+        const QVariantMap &playbackState);
     void mediaFindResultChanged();
     void mediaFindLoadingChanged();
     void mediaManagerPreferencesChanged();
@@ -647,6 +683,9 @@ signals:
     void sessionRestored();
     void sessionRestoreFailed(const QString &error);
     void logoutCompleted();
+    // told is true for a 2xx answer or a 401; otherwise problem says why in a few words.
+    void serverToldOfSignOut(bool told, const QString &problem);
+    void playbackSessionAlreadyEnded(const QString &sessionId);
     void profilesReceived(const QVariantList &profiles);
     void profileSelected(const QString &profileId);
     void authExpired(const QString &message);
@@ -694,6 +733,9 @@ private:
         quint64 ticket = 0;
         bool ticketFollowUp = false;
         bool quiet = false;     // a failure goes to onError and to its ticket, never to the shared signals
+        // Set only by stopPlaybackSessionIfStillThere: a 401 is about the playback session,
+        // never a reason to sign out. Runs instead of onSuccess when the session is gone.
+        std::function<void()> onPlaybackSessionGone;
     };
 
     QString normalizeBaseUrl(const QString &value) const;
@@ -770,8 +812,11 @@ private:
         const ErrorHandler &onError = ErrorHandler(),
         bool allowNonJson = false,
         bool quiet = false);
+    void submitRequest(PendingRequest request);
     void dispatchRequest(PendingRequest request);
     void queueForRefresh(PendingRequest request);
+    void sendNetworkProfileReplacement(
+        const QString &path, const QJsonObject &body, const QString &notObjectMessage);
     void beginRefresh(bool restoring = false);
     void finishRefreshSuccess(const QJsonObject &response, bool restoring);
     void finishRefreshFailure(const QString &error, bool restoring);

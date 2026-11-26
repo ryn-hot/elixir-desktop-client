@@ -45,8 +45,8 @@ SettingsPart {
             stacked: true
             ask: checkAsk
             ownProgress: true
-            // A video whose line has gone after a press on it: it had gone before its stop was
-            // sent, or the stop worked and took the line, and its "Stopped", away with it.
+            // A video whose line has gone after a press on it: it had already ended, or the stop
+            // worked and took the line, and its "Stopped", away with it.
             detail: root.store !== null ? root.store.endedNote : ""
             // A look at the list: let go as soon as the store lets go of one.
             Ask {

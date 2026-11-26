@@ -3,6 +3,7 @@
 #include "backend/SessionManager.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFile>
@@ -10,6 +11,7 @@
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QNetworkRequest>
 #include <QPointer>
 #include <QSettings>
@@ -28,6 +30,7 @@ const QString kSessionId = QStringLiteral("10000000-0000-4000-8000-000000000001"
 const QString kHomeId = QStringLiteral("20000000-0000-4000-8000-000000000002");
 const QString kProfileId = QStringLiteral("30000000-0000-4000-8000-000000000003");
 const QString kSecondProfileId = QStringLiteral("40000000-0000-4000-8000-000000000004");
+const QString kPlaybackSessionId = QStringLiteral("80000000-0000-4000-8000-000000000008");
 
 class MemoryCredentialStore final : public CredentialStore {
 public:
@@ -1839,6 +1842,409 @@ private slots:
         QCOMPARE(server.countPath("/api/v1/auth/logout"), 0);
         QCOMPARE(server.countPath("/api/v1/auth/session"), 0);
         QCOMPARE(expired.count(), 0);
+    }
+
+    // The server answers 401 "invalid session" for a playback session it does not know. With a
+    // sign-in that was just renewed, that is about the playback session, not the sign-in.
+    void stopping_a_playback_session_the_server_has_forgotten_keeps_the_sign_in() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray endPath = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8() + "/end";
+        server.setHandler([endPath](const HttpRequest &request) {
+            if (request.path == endPath) {
+                return HttpResponse{401, R"({"code":"unauthorized","message":"invalid session"})", 0};
+            }
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            if (request.path == "/api/v1/playback/admin/sessions") {
+                return HttpResponse{200, R"({"generated_at":"2026-01-01T00:00:00Z","sessions":[]})", 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy ended(&client, &ApiClient::playbackSessionAlreadyEnded);
+        QSignalSpy failures(&client, &ApiClient::requestFailed);
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+
+        const quint64 ticket = client.beginRequestTicket();
+        client.stopPlaybackSessionIfStillThere(QStringLiteral(" ") + kPlaybackSessionId);
+        client.endRequestTicket(ticket);
+
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.first().at(0).toULongLong(), ticket);
+        QCOMPARE(finished.first().at(1).toBool(), true);
+        QCOMPARE(finished.first().at(2).toMap().value("requests").toInt(), 2);  // the stop and the list
+        QCOMPARE(ended.count(), 1);
+        QCOMPARE(ended.first().at(0).toString(), kPlaybackSessionId);
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(failures.count(), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("access-2"));
+        QCOMPARE(client.refreshToken(), QStringLiteral("refresh-2"));
+        QCOMPARE(server.countPath(endPath), 2);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 1);
+        QCOMPARE(server.countPath("/api/v1/playback/admin/sessions"), 1);
+    }
+
+    // An access token that had run out: renewed, replayed, and the stop goes through as usual.
+    void stopping_a_playback_session_after_the_access_token_ran_out_stops_it() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray endPath = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8() + "/end";
+        int stops = 0;
+        server.setHandler([endPath, &stops](const HttpRequest &request) {
+            if (request.path == endPath) {
+                return ++stops == 1
+                    ? HttpResponse{401, R"({"code":"unauthorized","message":"invalid or expired token"})", 0}
+                    : HttpResponse{200, R"({"ok":true,"playback_state":null})", 0};
+            }
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            if (request.path == "/api/v1/playback/admin/sessions") {
+                return HttpResponse{200, R"({"generated_at":"2026-01-01T00:00:00Z","sessions":[]})", 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy ended(&client, &ApiClient::playbackSessionAlreadyEnded);
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+
+        const quint64 ticket = client.beginRequestTicket();
+        client.stopPlaybackSessionIfStillThere(kPlaybackSessionId);
+        client.endRequestTicket(ticket);
+
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.first().at(1).toBool(), true);
+        QCOMPARE(ended.count(), 0);
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(server.countPath(endPath), 2);
+        QCOMPARE(findRequest(server.requests(), endPath, 1)->headers.value("authorization"), QByteArray("Bearer access-2"));
+        QCOMPARE(server.countPath("/api/v1/playback/admin/sessions"), 1);
+        QCOMPARE(client.authToken(), QStringLiteral("access-2"));
+    }
+
+    // No way to renew the sign-in: an ordinary failure of this request, and the sign-in stays.
+    void stopping_a_playback_session_without_a_refresh_token_fails_without_signing_out() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray endPath = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8() + "/end";
+        server.setHandler([endPath](const HttpRequest &request) {
+            if (request.path == endPath) {
+                return HttpResponse{401, R"({"code":"unauthorized","message":"invalid session"})", 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy ended(&client, &ApiClient::playbackSessionAlreadyEnded);
+        QSignalSpy failures(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+
+        const quint64 ticket = client.beginRequestTicket();
+        client.stopPlaybackSessionIfStillThere(kPlaybackSessionId);
+        client.endRequestTicket(ticket);
+
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.first().at(1).toBool(), false);
+        QCOMPARE(finished.first().at(2).toMap().value("failed").toInt(), 1);
+        QCOMPARE(failures.count(), 1);
+        QCOMPARE(failures.first().at(0).toString(), QString::fromLatin1(endPath));
+        QCOMPARE(failures.first().at(1).toString(), QStringLiteral("invalid session"));
+        QCOMPARE(detailed.count(), 1);
+        QCOMPARE(detailed.first().at(1).toMap().value("status").toInt(), 401);
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(ended.count(), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+        QCOMPARE(server.countPath(endPath), 1);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 0);
+        QCOMPARE(server.countPath("/api/v1/playback/admin/sessions"), 0);
+    }
+
+    // The old call is unchanged: the same answers still sign the person out.
+    void stopping_a_forgotten_playback_session_the_old_way_still_signs_out() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray endPath = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8() + "/end";
+        server.setHandler([endPath](const HttpRequest &request) {
+            if (request.path == endPath) {
+                return HttpResponse{401, R"({"code":"unauthorized","message":"invalid session"})", 0};
+            }
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy ended(&client, &ApiClient::playbackSessionAlreadyEnded);
+        client.stopPlaybackAdminSession(kPlaybackSessionId);
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(ended.count(), 0);
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(client.refreshToken().isEmpty());
+        QCOMPARE(server.countPath(endPath), 2);
+    }
+
+    // Signing out forgets the sign-in at once and tells the server with the old token. A change
+    // of server meanwhile does not cancel or redirect the log-out request.
+    void signing_out_telling_the_server_forgets_at_once_and_reports_the_answer() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/logout") {
+                return HttpResponse{200, R"({"ok":true})", 200};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy loggedOut(&client, &ApiClient::logoutCompleted);
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+
+        client.signOutTellingServer(5000);
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(client.refreshToken().isEmpty());
+        QCOMPARE(loggedOut.count(), 1);
+        QCOMPARE(told.count(), 0);
+        client.setBaseUrl(QStringLiteral("http://127.0.0.1:9"));
+
+        QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        QCOMPARE(told.first().at(0).toBool(), true);
+        QCOMPARE(told.first().at(1).toString(), QString());
+        QCOMPARE(server.countPath("/api/v1/auth/logout"), 1);
+        const HttpRequest *logout = findRequest(server.requests(), "/api/v1/auth/logout");
+        QVERIFY(logout);
+        QCOMPARE(logout->method, QByteArray("POST"));
+        QCOMPARE(logout->headers.value("authorization"), QByteArray("Bearer access-1"));
+        QCOMPARE(logout->headers.value("content-type"), QByteArray("application/json"));
+        QJsonParseError parseError;
+        const QJsonDocument body = QJsonDocument::fromJson(logout->body, &parseError);
+        QCOMPARE(parseError.error, QJsonParseError::NoError);
+        QVERIFY(body.isObject());
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(loggedOut.count(), 1);
+    }
+
+    // A server that answers too late: the request is given up after the limit and says so.
+    void signing_out_telling_the_server_gives_up_after_the_limit() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/logout") {
+                return HttpResponse{200, R"({"ok":true})", 3000};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+        QSignalSpy failures(&client, &ApiClient::requestFailed);
+        QElapsedTimer clock;
+        clock.start();
+        client.signOutTellingServer(10);    // raised to the least limit, 1000 ms
+        QVERIFY(client.authToken().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 2500);
+        const qint64 waited = clock.elapsed();
+        QVERIFY2(waited >= 900 && waited < 2500, qPrintable(QString::number(waited)));
+        QCOMPARE(told.first().at(0).toBool(), false);
+        QVERIFY(!told.first().at(1).toString().isEmpty());
+        QCOMPARE(failures.count(), 0);
+    }
+
+    // A renewal under way is dropped, and its late answer cannot sign the person in again.
+    void signing_out_telling_the_server_drops_a_renewal_under_way() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 400};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            if (request.path == "/api/v1/auth/logout") {
+                return HttpResponse{200, R"({"ok":true})", 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+
+        client.refreshAuth();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/refresh"), 1, 5000);
+        client.signOutTellingServer(5000);
+        QVERIFY(!client.refreshInFlight());
+        QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        QTest::qWait(600);      // the renewal's answer comes back, and must change nothing
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(client.refreshToken().isEmpty());
+        QVERIFY(!client.refreshInFlight());
+        QCOMPARE(server.countPath("/api/v1/auth/session"), 0);
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(findRequest(server.requests(), "/api/v1/auth/logout")->headers.value("authorization"),
+                 QByteArray("Bearer access-1"));
+    }
+
+    // Signing in again while the log-out request is still out: its answer touches nothing.
+    void signing_in_while_the_sign_out_is_still_out_stays_signed_in() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/logout") {
+                return HttpResponse{401, R"({"code":"unauthorized","message":"account session is no longer valid"})", 600};
+            }
+            if (request.path == "/api/v1/auth/login") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-3", "refresh-3")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+        QSignalSpy loggedIn(&client, &ApiClient::loginSucceeded);
+        QSignalSpy loggedOut(&client, &ApiClient::logoutCompleted);
+
+        client.signOutTellingServer(5000);
+        client.login(QStringLiteral("owner@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(loggedIn.count(), 1, 5000);
+        QCOMPARE(told.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        QCOMPARE(told.first().at(0).toBool(), true);    // the server had already ended that sign-in
+        QCOMPARE(client.authToken(), QStringLiteral("access-3"));
+        QCOMPARE(client.refreshToken(), QStringLiteral("refresh-3"));
+        QCOMPARE(client.activeProfileId(), kProfileId);
+        QCOMPARE(loggedOut.count(), 1);
+        QCOMPARE(expired.count(), 0);
+    }
+
+    // The server answers 401 both for a sign-in it has already ended and for an access token that
+    // has merely run out. In the second case the sign-in is still alive there and was not ended,
+    // so the client must not say that the server was told.
+    void signing_out_with_an_access_token_that_ran_out_does_not_claim_the_server_was_told() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/logout") {
+                return HttpResponse{401, R"({"code":"unauthorized","message":"invalid or expired token"})", 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+
+        client.signOutTellingServer(5000);
+        QCOMPARE(client.authToken(), QString());        // signed out here all the same
+        QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        QCOMPARE(told.first().at(0).toBool(), false);
+        QVERIFY(!told.first().at(1).toString().isEmpty());
+    }
+
+    void signing_out_telling_the_server_with_no_sign_in_sends_nothing() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+        QSignalSpy loggedOut(&client, &ApiClient::logoutCompleted);
+        client.signOutTellingServer(5000);
+        QCOMPARE(loggedOut.count(), 1);
+        QTest::qWait(100);
+        QCOMPARE(told.count(), 0);
+        QCOMPARE(server.requests().size(), 0);
+    }
+
+    // logout() with a sign-in is unchanged: other requests are turned away until the server
+    // answers, and only then is the sign-in forgotten.
+    void logout_with_a_sign_in_still_waits_for_the_server() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/logout") {
+                return HttpResponse{200, R"({"ok":true})", 200};
+            }
+            return HttpResponse{200, "[]", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy loggedOut(&client, &ApiClient::logoutCompleted);
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+        QSignalSpy failures(&client, &ApiClient::requestFailed);
+        client.logout();
+        QCOMPARE(loggedOut.count(), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+        client.fetchLibrary();
+        QCOMPARE(failures.count(), 1);
+        QCOMPARE(failures.first().at(1).toString(), QStringLiteral("Sign-out is in progress."));
+        QTRY_COMPARE_WITH_TIMEOUT(loggedOut.count(), 1, 5000);
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(client.refreshToken().isEmpty());
+        QCOMPARE(findRequest(server.requests(), "/api/v1/auth/logout")->headers.value("authorization"),
+                 QByteArray("Bearer access-1"));
+        QCOMPARE(server.countPath("/api/v1/library/items"), 0);
+        QCOMPARE(told.count(), 0);
     }
 
     void a13_login_profile_switch_logout_and_server_switch_reset_state() {

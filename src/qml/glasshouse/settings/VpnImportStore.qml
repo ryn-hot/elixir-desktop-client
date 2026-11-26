@@ -28,6 +28,13 @@ import "../Plain.js" as Plain
 // The password is kept only until it is sent: the store clears it as it sends, never logs it,
 // and nothing that can send again holds it. The settings text holds the person's private key,
 // so it goes too once the VPN is added, when the sheet closes (`clearDraft()`) and on sign-out.
+//
+// A VPN saved with settings that cannot be used can be corrected in place (`startCorrecting()`
+// or, right after such an add, `correctAdded()`). The draft is then for that one VPN: the
+// server keeps a VPN's kind, so only settings of its own kind are taken, and `add()` sends the
+// replace call with its id. The saved settings are secret and never come back, so the box
+// starts empty. The VPN in use is never corrected here: the server would change its settings
+// and restart nothing. Everything after the send is as for an add.
 Item {
     id: root
     visible: false
@@ -234,6 +241,88 @@ Item {
     property string draftPortSource: "manual"
     property bool passwordUsed: false           // a password was sent and cleared; it has to be typed again
 
+    // ---- correcting a saved VPN ----
+    property string correctTarget: ""           // the id of the VPN being corrected; "" for an add
+    property string correctKind: ""             // its kind of settings, which the server keeps
+    property string correctName: ""             // its name when correcting began
+    property string correctProvider: ""         // its company, sent again as it was
+    readonly property bool correcting: correctTarget !== ""
+
+    // The saved VPN with this id, as the protection store last heard it from the server.
+    function savedProfile(id) {
+        var list = partner !== null && partner.profiles ? partner.profiles : []
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i] && String(list[i].id || "") === String(id)) {
+                return list[i]
+            }
+        }
+        return null
+    }
+    function kindOfProfile(kind) {
+        return kind === "wireguard_config" ? "wireguard" : kind === "openvpn_config" ? "openvpn" : ""
+    }
+    function inUseNow(id) {
+        return partner !== null && id !== "" && (String(partner.activeId || "") === id || String(partner.vpnInUse || "") === id)
+    }
+    // A saved WireGuard or OpenVPN VPN whose settings the server could not use, and not the
+    // one in use. The list does not say this itself, so the VPN's own status is read.
+    function canCorrect(id) {
+        var saved = savedProfile(id)
+        return saved !== null && kindOfProfile(String(saved.kind || "")) !== ""
+            && String(saved.status || "") === "blocked" && !inUseNow(String(id))
+    }
+    // The company the VPN was added with, or "Another company" of its kind.
+    function companyFor(provider, kind) {
+        var fallback = ""
+        for (var i = 0; i < companyOptions.length; ++i) {
+            var one = companyOptions[i]
+            if (one.kinds.indexOf(kind) < 0) {
+                continue
+            }
+            if (!one.custom && provider !== "" && one.provider === provider) {
+                return one.id
+            }
+            if (one.custom && fallback === "") {
+                fallback = one.id
+            }
+        }
+        return fallback
+    }
+    function beginCorrecting(id, kind, name, provider) {
+        correctTarget = id
+        correctKind = kind
+        correctName = name
+        correctProvider = provider
+        draftKind = kind
+        draftName = name
+        var company = companyFor(provider, kind)
+        if (company !== "") {
+            chooseCompany(company)
+        }
+        draftKind = kind
+    }
+    // Opens the draft for correcting a saved VPN from Your VPNs, with an empty settings box.
+    function startCorrecting(id) {
+        var target = String(id || "")
+        if (importing.busy || !canCorrect(target)) {
+            return false
+        }
+        var saved = savedProfile(target)
+        clearDraft()
+        var name = String(saved.name || "").trim()
+        beginCorrecting(target, kindOfProfile(String(saved.kind)), name !== "" ? name : "Unnamed VPN", String(saved.provider || ""))
+        return true
+    }
+    // Right after an add whose settings cannot be used: corrects that VPN instead of making a
+    // second one. What was pasted is kept, to be fixed.
+    function correctAdded() {
+        if (importing.busy || result === null || result.state !== "not-usable" || inUseNow(result.id)) {
+            return false
+        }
+        beginCorrecting(result.id, result.kind, result.name, sentProvider)
+        return true
+    }
+
     readonly property var chosen: {
         for (var i = 0; i < companyOptions.length; ++i) {
             if (companyOptions[i].id === draftCompany) {
@@ -249,10 +338,14 @@ Item {
     // cannot be used.
     readonly property bool loginApplies: draftKind === "openvpn"
     readonly property bool loginNeeded: loginApplies && /^\s*auth-user-pass/im.test(draftText)
-    readonly property bool portOffered: chosen !== null && chosen.offersPort
+    // A correction always offers it, whatever company was found for the VPN or whether the list
+    // of companies has come: what is sent replaces the saved port, so leaving the port out would
+    // remove it without a word.
+    readonly property bool portOffered: correcting || (chosen !== null && chosen.offersPort)
     // What the new VPN is called when the name is left blank. Not "My own VPN": that is the
     // name of the choice it sits under.
-    readonly property string nameHint: chosen === null ? "My VPN"
+    readonly property string nameHint: correcting ? correctName
+                                     : chosen === null ? "My VPN"
                                      : chosen.custom ? "My " + kindWords(draftKind) + " VPN" : chosen.label
 
     function guessKind(text) {
@@ -287,17 +380,21 @@ Item {
         if (kind !== "wireguard" && kind !== "openvpn") {
             return false
         }
+        if (correcting && kind !== correctKind) {
+            return false                        // the server keeps a saved VPN's kind
+        }
         if (chosen !== null && chosen.kinds.indexOf(kind) < 0) {
             return false
         }
         draftKind = kind
         return true
     }
-    // Pasting settings text also picks its kind, when the company gives that kind.
+    // Pasting settings text also picks its kind, when the company gives that kind. Not while
+    // correcting: the kind is the saved VPN's.
     function setText(text) {
         draftText = String(text || "")
         var kind = guessKind(draftText)
-        if (kind !== "" && kind !== draftKind && (chosen === null || chosen.kinds.indexOf(kind) >= 0)) {
+        if (!correcting && kind !== "" && kind !== draftKind && (chosen === null || chosen.kinds.indexOf(kind) >= 0)) {
             draftKind = kind
         }
     }
@@ -319,15 +416,20 @@ Item {
     // What each field still needs, in plain words; "" when it needs nothing. Worked out once per
     // change of the draft.
     readonly property var problems: {
-        var out = { company: "", kind: "", text: "", name: "", user: "", password: "", port: "" }
+        var out = { company: "", kind: "", text: "", name: "", user: "", password: "", port: "", save: "" }
         var picked = chosen
         if (picked === null) {
-            out.company = "Choose your VPN company."
+            if (!correcting) {
+                out.company = "Choose your VPN company."
+            }
         } else if (picked.kinds.indexOf(draftKind) < 0) {
             out.kind = (picked.custom ? "This choice" : picked.label) + " gives " + kindWords(picked.kinds[0]) + " settings only."
         }
         if (draftText.trim() === "") {
             out.text = "Paste the settings text from your VPN company."
+        } else if (correcting && textKind !== "" && textKind !== correctKind) {
+            out.text = "This VPN was added with " + kindWords(correctKind) + " settings. Paste " + kindWords(correctKind)
+                    + " settings, or add a new VPN for " + kindWords(textKind) + " ones."
         } else if (textKind !== "" && textKind !== draftKind) {
             if (picked !== null && picked.kinds.indexOf(textKind) < 0) {
                 out.text = "This looks like " + kindWords(textKind) + " settings, but " + (picked.custom ? "this choice" : picked.label)
@@ -354,10 +456,19 @@ Item {
                 out.port = "A port number is a whole number from 1 to 65535."
             }
         }
+        // Correcting the VPN in use would change its settings and restart nothing; and while a
+        // change of the VPN runs, it may be moving downloads onto this very one.
+        if (correcting) {
+            if (inUseNow(correctTarget)) {
+                out.save = "This VPN is in use now, so its settings cannot be corrected here."
+            } else if (vpnBusy) {
+                out.save = "Another change to the VPN is under way. You can save when it is done."
+            }
+        }
         return out
     }
     readonly property var problemList: {
-        var order = ["company", "kind", "text", "name", "user", "password", "port"]
+        var order = ["company", "kind", "text", "name", "user", "password", "port", "save"]
         var out = []
         for (var i = 0; i < order.length; ++i) {
             if (problems[order[i]] !== "") {
@@ -381,9 +492,14 @@ Item {
         draftPortProtocol = "tcp"
         draftPortSource = "manual"
         passwordUsed = false
+        correctTarget = ""
+        correctKind = ""
+        correctName = ""
+        correctProvider = ""
         if (!importing.busy) {
             importing.clear()
             result = null
+            sentTarget = ""
         }
         if (!switching.busy) {
             switching.clear()
@@ -392,14 +508,17 @@ Item {
     }
 
     // ---- adding the VPN ----
-    // How the last add went; null before one. One of
-    //     { state: "added", id, name, canUse: true, words, detail: "", checks }
-    //     { state: "not-usable", id, name, canUse: false, words, detail, checks }   saved, but a check failed
+    // How the last add or correction went; null before one. One of
+    //     { state: "added", id, name, kind, canUse: true, words, detail: "", checks }
+    //     { state: "not-usable", id, name, kind, canUse: false, words, detail, checks }   saved, but a check failed
     //     { state: "refused", canUse: false, words, detail }                         nothing was saved
     // `checks` is a list of { code, status ("pass", "warn", "fail" or "unknown"), words, detail },
     // one per check, worst first; `detail` is the server's own words, to show after ours.
     property var result: null
     property bool sentLogin: false              // the last add sent a user name and password
+    property string sentTarget: ""              // the VPN the last press corrected; "" for an add
+    property string sentKind: ""                // the kind of settings the last press sent
+    property string sentProvider: ""            // the company the last press sent
 
     // Sends the draft. False when the draft is not ready or an add is already under way.
     function add() {
@@ -411,6 +530,11 @@ Item {
             switching.clear()
             useResult = null
         }
+        // A correction made right after an add would otherwise go on showing that add's answer
+        // while it is out, and after one that gets no answer, as if it were this one's.
+        if (correcting) {
+            result = null
+        }
         return importing.run(function() { root.sendImport() })
     }
     // The password goes as it was typed; one made only of spaces counts as none.
@@ -421,11 +545,21 @@ Item {
         sentLogin = user !== "" && password !== ""
         passwordUsed = loginApplies && password !== ""
         var name = draftName.trim() !== "" ? draftName.trim() : nameHint
-        var provider = chosen !== null ? chosen.provider : ""
+        var provider = correcting ? correctProvider : (chosen !== null ? chosen.provider : "")
         var port = portOffered ? portNumber() : 0
         var protocol = port > 0 ? draftPortProtocol : ""
         var source = port > 0 ? draftPortSource : ""
-        if (draftKind === "openvpn") {
+        var target = correctTarget
+        sentTarget = target
+        sentKind = draftKind
+        sentProvider = provider
+        if (target !== "") {
+            if (draftKind === "openvpn") {
+                apiClient.replaceOpenVpnProfile(target, name, draftText, user, password, provider, port, protocol, source)
+            } else {
+                apiClient.replaceWireGuardProfile(target, name, draftText, provider, port, protocol, source)
+            }
+        } else if (draftKind === "openvpn") {
             apiClient.importOpenVpnProfileWithOptions(name, draftText, user, password, provider, port, protocol, source)
         } else {
             apiClient.importWireGuardProfileWithOptions(name, draftText, provider, port, protocol, source)
@@ -493,6 +627,14 @@ Item {
         if (String(profile.id || "") === "") {
             return null
         }
+        // A correction's answer is about the VPN it corrected, and no other.
+        if (sentTarget !== "" && String(profile.id) !== sentTarget) {
+            return null
+        }
+        var kind = kindOfProfile(String(profile.kind || ""))
+        if (kind === "") {
+            kind = sentKind
+        }
         var name = String(profile.name || "") !== "" ? String(profile.name) : "Your VPN"
         var checks = checkLines(answer.checks)
         var blocker = answer.blocker
@@ -500,13 +642,13 @@ Item {
         if (!blocked) {
             var warned = checks.filter(function(one) { return one.status === "warn" }).length
             return {
-                state: "added", id: String(profile.id), name: name, canUse: true, checks: checks, detail: "",
-                words: name + " is added." + (warned > 0 ? " Elixir checks it again before using it." : "")
+                state: "added", id: String(profile.id), name: name, kind: kind, canUse: true, checks: checks, detail: "",
+                words: name + (sentTarget !== "" ? " is saved." : " is added.") + (warned > 0 ? " Elixir checks it again before using it." : "")
             }
         }
         var worst = checks.length > 0 && checks[0].status === "fail" ? checks[0].words : "Its settings did not pass Elixir's checks."
         return {
-            state: "not-usable", id: String(profile.id), name: name, canUse: false, checks: checks,
+            state: "not-usable", id: String(profile.id), name: name, kind: kind, canUse: false, checks: checks,
             words: name + " was saved, but Elixir cannot use it yet. " + worst,
             detail: blocker ? String(blocker.detail || "") : ""
         }
@@ -522,8 +664,9 @@ Item {
     Step {
         id: importStep
         answerName: "networkProtectionImportResult"
-        failWords: "Could not add this VPN."
-        unclearWords: "Elixir could not tell whether this VPN was added. Look in Your VPNs before you try again."
+        failWords: root.sentTarget !== "" ? "Could not save these settings." : "Could not add this VPN."
+        unclearWords: root.sentTarget !== "" ? "Elixir could not tell whether these settings were saved. Look in Your VPNs before you try again."
+                                             : "Elixir could not tell whether this VPN was added. Look in Your VPNs before you try again."
         keepsLate: false
         read: function(answer) { return root.readImport(answer) }
         resend: function() { return root.add() }

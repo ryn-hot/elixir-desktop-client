@@ -27,6 +27,19 @@ TestCase {
             dropped += 1
             refreshInFlight = false
         }
+        // Signing out the new way: forgotten at once, everything under way dropped, the server
+        // told in the background.
+        signal serverToldOfSignOut(bool told, string problem)
+        function signOutTellingServer(timeoutMs) {
+            if (authToken === "") {
+                logout()
+                return
+            }
+            note("signOutTellingServer", [timeoutMs])
+            dropped += 1
+            refreshInFlight = false
+            authToken = ""
+        }
     }
     QtObject {
         id: sessionManager
@@ -585,14 +598,17 @@ TestCase {
 
     // ---- signing out ----
 
-    function test_signing_out_of_this_server_forgets_the_sign_in_and_sends_nothing() {
+    function test_signing_out_of_this_server_forgets_the_sign_in_at_once_and_tells_the_server() {
         var store = makeStore()
+        apiClient.dropped = 0
         store.signOut()
-        compare(sessionManager.authCleared, 1)
-        compare(apiClient.authToken, "")
-        compare(apiClient.calls.length, 0)                   // nothing to wait for, so nothing can hang
-        compare(apiClient.sent("logout"), 0)
-        compare(apiClient.dropped, 1)                        // what was under way is dropped, once the sign-in is gone
+        compare(apiClient.authToken, "")                     // at once: nothing is waited for
+        compare(sessionManager.authCleared, 1)               // and what this computer stored is gone too
+        compare(apiClient.sent("signOutTellingServer"), 1)   // the server is told in the background
+        compare(apiClient.last("signOutTellingServer").args[0], 5000)
+        compare(apiClient.last("signOutTellingServer").ticket, 0)   // not inside a ticket: nothing waits for it
+        compare(apiClient.sent("logout"), 0)                 // never the log-out that holds other requests back
+        compare(apiClient.dropped, 1)                        // what was under way is dropped
         compare(sessionManager.onlineCleared, 0)             // the online account is left alone
     }
 
@@ -606,7 +622,6 @@ TestCase {
         compare(apiClient.authToken, "")
         compare(apiClient.dropped, 1)
         verify(!apiClient.refreshInFlight)
-        compare(apiClient.sent("logout"), 0)                 // and still nothing is sent to the server
     }
 
     function test_signing_out_of_the_online_account_sends_nothing_and_keeps_this_server() {

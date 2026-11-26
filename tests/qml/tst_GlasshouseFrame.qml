@@ -38,6 +38,7 @@ TestCase {
         signal authExpired(string message)
         signal sessionRestored()
         signal loginSucceeded()
+        signal serverToldOfSignOut(bool told, string problem)
         signal scanCompleted()
         signal libraryReceived(var items)
         signal requestFailed(string endpoint, string error)
@@ -1160,6 +1161,33 @@ TestCase {
         apiClient.hasRefreshToken = false
         apiClient.refreshInFlight = false
         apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    // "Sign out…" tells the server in the background. The frame outlives the page that asked, so
+    // it is the frame that says so when the server could not be told.
+    function test_a_sign_out_the_server_could_not_be_told_of_is_said() {
+        var frame = withRebuiltSettings()
+        apiClient.serverToldOfSignOut(true, "")
+        verify(!frame.toastHost.showing)                     // told: nothing to say
+        apiClient.serverToldOfSignOut(false, "The server did not answer in time.")
+        verify(frame.toastHost.showing)
+        compare(frame.toastHost.text, "Signed out on this computer")
+        compare(child(frame, "toastDetail").text, "The server could not be told, so that sign-in still works there until it runs out.")
+        frame.toastHost.dismiss()
+    }
+
+    // The two biggest pages are read and compiled in the background a moment after sign-in, so
+    // that opening one for the first time does not hold the window. Nothing is built from them.
+    function test_the_big_pages_are_read_in_the_background_after_sign_in() {
+        var frame = frameOnHome()
+        compare(frame.warmedPages.length, 0)                 // not at once: the app starts first
+        tryVerify(function() { return frame.warmedPages.length === 2 }, 4000)
+        for (var i = 0; i < frame.warmedPages.length; ++i) {
+            var page = frame.warmedPages[i]
+            tryVerify(function() { return page.status !== Component.Loading }, 8000)
+            compare(page.status, Component.Ready, page.errorString())
+        }
+        compare(Object.keys(frame.stacks).length, 1)         // no page was made
     }
 
     function test_clicking_settings_inside_the_rebuilt_settings_stays() {

@@ -10,8 +10,8 @@ import "../Plain.js" as Plain
 // `load()` asks for the list in the background. "Check again" is a person's action, so it
 // belongs to the row's own Ask:
 //     checking.run(function() { store.checkAgain() })
-// "Stop" takes two requests, so the store owns its Ask, `stopping`, and the line of the video
-// being stopped (`stoppingId`) shows it. Ask the person first, then call
+// "Stop" belongs to the store's own Ask, `stopping`, and the line of the video being stopped
+// (`stoppingId`) shows it. Ask the person first, then call
 //     store.stop(video.id, askAgain)
 //
 // The server's answer names no title, no picture size and no start time (see `name` and
@@ -66,9 +66,7 @@ Item {
     readonly property string checkFailWords: "Could not check again."
     readonly property string stopFailWords: "Could not stop this video."
     readonly property string endedWords: "That video had already ended."
-    // No answer to the look a stop takes first: nothing was sent to stop it.
-    readonly property string lookGaveUpWords: "Could not stop this video. The server did not answer, so nothing was stopped."
-    // No answer to the stop itself: it may have worked.
+    // No answer to a stop: it may have worked.
     readonly property string stopGaveUpWords: "No answer came, so it is not known whether this worked. Check again to see how it stands."
     // A video not heard from for this long is not said to be playing.
     property double idleAfter: 5 * 60000
@@ -121,19 +119,16 @@ Item {
     // ---- stopping one video ----
 
     // Ends one video on the server: its conversion stops and its temporary files are deleted.
-    // Two requests, both for the one press, and `stopping` is busy from the first to the last:
-    // first the list is asked for again, and the stop is sent only if the video is still in it.
-    // The server answers a stop of a video it has already cleared away as if the sign-in had
-    // run out, and the app then signs the person out; looking first makes that much rarer.
-    // (The cure is in the client's handling of that answer, not here.)
-    // The stop's answer is a bare "ok", so the client asks for the list again by itself once it
-    // is in, under the same ticket: when `stopping` is done the list already shows the truth.
+    // One request. A video the server no longer knows is answered with
+    // playbackSessionAlreadyEnded, never with a sign-out, and the ticket still ends well.
+    // Either way the client asks for the list again by itself, under the same ticket: when
+    // `stopping` is done the list already shows the truth.
     // `askAgain` is what "Try again" does: ask the person again, never stop without asking.
     // Gives false, and sends nothing, while another stop is under way.
     property string stoppingId: ""              // the video the last stop was for
-    property string stopStep: ""                // "looking", "stopping", or "" between stops
-    // Said on the row when a video's line has gone after a press on it: the video had gone
-    // before the stop was sent, or the stop worked and the server no longer lists it.
+    property bool hadEnded: false               // the server said this stop's video was gone
+    // Said on the row when a video's line has gone after a press on it: the video had already
+    // ended, or the stop worked and the server no longer lists it.
     property string endedNote: ""
     property string stoppingWords: ""           // what to say once the stop has worked
     function stoppedWords(session) {
@@ -147,17 +142,12 @@ Item {
             return false
         }
         endedNote = ""
+        hadEnded = false
         stoppingId = which
+        stoppingWords = stoppedWords(sessionOf(which) || ({}))
         stopAsk.retryVia = typeof askAgain === "function" ? askAgain : null
         stopAsk.canRetry = typeof askAgain === "function"
-        stopStep = "looking"
-        stopAsk.limit = loadLimit
-        stopAsk.gaveUpWords = lookGaveUpWords
-        if (!stopAsk.run(function() { apiClient.fetchPlaybackAdminDiagnostics() })) {
-            stopStep = ""
-            return false
-        }
-        return true
+        return stopAsk.run(function() { apiClient.stopPlaybackSessionIfStillThere(which) })
     }
     function sessionOf(id) {
         for (var i = 0; i < sessions.length; ++i) {
@@ -165,61 +155,43 @@ Item {
                 return sessions[i]
             }
         }
-        return ({})
+        return null
     }
-    function listed(id) {
-        for (var i = 0; i < sessions.length; ++i) {
-            if (String(sessions[i].id || "") === id) {
-                return true
-            }
-        }
-        return false
-    }
-    function stepDone(ok, result) {
-        var step = stopStep
-        stopStep = ""
-        if (step === "looking" && ok) {
-            if (listed(stoppingId)) {
-                var which = stoppingId
-                stoppingWords = stoppedWords(sessionOf(which))
-                stopStep = "stopping"
-                stopAsk.limit = stopLimit
-                stopAsk.gaveUpWords = stopGaveUpWords
-                stopAsk.run(function() { apiClient.stopPlaybackAdminSession(which) })
-            } else {
-                stopAsk.clear()
-                endedNote = endedWords
-            }
-        } else if (step === "stopping" && ok) {
+    function stopDone(ok, result) {
+        var ended = hadEnded
+        hadEnded = false
+        if (ok) {
             if (stopAsk.stale) {
-                // The stop worked but the list after it did not come. The server has ended the
-                // video, so it is not left showing as playing; the list is asked for again in
+                // The list after the stop did not come. The server has ended the video, or had
+                // already, so it is not left showing as playing; the list is asked for again in
                 // the background to catch up.
                 var gone = stoppingId
                 sessions = sessions.filter(function(one) { return String(one.id || "") !== gone })
                 rebuild()
                 load()
             }
-            // Its line has gone with it, and "Stopped" with the line: the row says it instead.
-            if (!listed(stoppingId)) {
+            if (ended) {
+                stopAsk.clear()                 // not "Stopped": nothing was stopped
+                endedNote = endedWords
+            } else if (sessionOf(stoppingId) === null) {
+                // Its line has gone with it, and "Stopped" with the line: the row says it instead.
                 endedNote = stoppingWords
             }
-        } else if (step === "stopping" && !ok && result.cancelled !== true && result.gaveUp !== true) {
+        } else if (result.cancelled !== true && result.gaveUp !== true) {
             load()                              // the list may be out of date after a stop that did not work
         }
         // A stop that got no answer may still have worked: the row says so in its words, and
         // "Check again" shows how it stands. Nothing stays busy.
     }
 
-    // What to say when a stop did not work, in place of the Ask's own words. The server's reply
-    // to a stop of a video that is gone is a bare "invalid session", which means nothing to a
-    // person. A reason the app can put in its own words is given; anything else is not shown.
+    // What to say when a stop did not work, in place of the Ask's own words. A bare "invalid
+    // session" from the server means nothing to a person, and the video may be gone. A reason the app can put in its own words is given; anything else is not shown.
     function stopProblem(result) {
         if (result && result.cancelled === true) {
             return ""
         }
         var said = Plain.firstMessage(result)
-        if (stopStep !== "looking" && said.toLowerCase().indexOf("invalid session") >= 0) {
+        if (said.toLowerCase().indexOf("invalid session") >= 0) {
             return stopFailWords + " It may have ended already."
         }
         var why = Plain.reason(said)
@@ -228,13 +200,24 @@ Item {
         }
         return stopFailWords + " Check again in a moment."
     }
-    // The look a stop takes first is a request for the list, and is let go as soon as one is;
-    // the stop itself has the longer wait of a change.
+    // A stop has the longer wait of a change.
     Ask {
         id: stopAsk
         failWords: root.stopFailWords
+        limit: root.stopLimit
+        gaveUpWords: root.stopGaveUpWords
         explain: function(result) { return root.stopProblem(result) }
-        onFinished: function(ok, result) { root.stepDone(ok, result) }
+        onFinished: function(ok, result) { root.stopDone(ok, result) }
+    }
+    // Comes before the stop's ticket ends, and before the list the client then asks for.
+    Connections {
+        target: apiClient
+        ignoreUnknownSignals: true          // a stand-in client may not have it
+        function onPlaybackSessionAlreadyEnded(sessionId) {
+            if (stopAsk.busy && String(sessionId) === root.stoppingId) {
+                root.hadEnded = true
+            }
+        }
     }
 
     // ---- working out the words, once per change ----
@@ -504,7 +487,7 @@ Item {
         failed = false
         failure = ""
         owner = ""
-        stopStep = ""                           // a stop under way for them is not carried on
+        hadEnded = false                        // a stop under way for them is not carried on
         if (stopAsk.busy) {
             // ...and its answer is not waited for: the next person's buttons are not kept off
             // by it. An answer that still comes is no longer the Ask's.

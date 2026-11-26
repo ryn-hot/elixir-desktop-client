@@ -104,9 +104,10 @@ groups on the left and the one that is open on the right. The classic look keeps
   a first load says the server did not answer, with "Try again", and a later refresh changes
   nothing on screen. Whatever a press raised (a count, a guard) comes down on every way the
   press can end, and what is not known after a give-up is said in words: no control stays shut
-  until the app is restarted. "Sign out…" acts at once for the same reason: it forgets the
-  sign-in and then calls the client's `logout()`, which with no sign-in left sends nothing and
-  drops what is under way, a renewal of the sign-in among it.
+  until the app is restarted. "Sign out…" acts at once for the same reason:
+  `apiClient.signOutTellingServer()` forgets the sign-in, drops what is under way (a renewal of
+  the sign-in among it) and tells the server in the background with a time limit; the frame
+  says so if the server could not be told.
 - **Kept as they are**, until their own screens are rebuilt: the add-ons manager and the Live TV
   set-up page are pushed as the classic buttons push them, and the add-on store's connection and
   the Live TV protection are the classic blocks, loaded only while their group is open.
@@ -115,6 +116,34 @@ To add a row: add it to `SettingsIndex.qml`, write the `Setting` in its group or
 it a test (`tests/qml/tst_GlasshouseSettings*.qml`; `tests/qml/support/` has stand-ins for the
 client, the session, server discovery and the online account). `tst_GlasshouseSettingsWhole.qml`
 fails if a row in the index is not built, or one is built that the index does not list.
+
+### The rebuilt Details page
+
+In the new look the page for one movie, show or anime is
+`src/qml/glasshouse/details/DetailsPage.qml`. It keeps the classic page's name for the frame
+and the tools (`objectName: "detailsView"`); the classic look keeps `views/DetailsView.qml`.
+`DestinationStack` hands every page a `detailsPage`, and whoever opens a title pushes that.
+
+- **Two stores.** `TitleStore` holds the title itself: the details, the library row read live,
+  a film's watched state, the seasons, the files with their pending reviews, and what the big
+  button says. `SeasonStore` holds the episodes of the season shown, as rows in a
+  `KeyedListModel` that are updated in place, with the count and the strip.
+- **Marks come from the server.** A press on an episode's mark sends one request; the mark
+  changes when the server's answer for that one episode arrives (`mediaWatchStateUpdated`), not
+  from a refetch and never by itself. A toast then offers Undo, which sends the opposite mark.
+  The server cannot put back the place an episode had reached, and the toast says so.
+- **The big button plays what it names.** "Resume S2 · E4" plays that episode by name; "Play"
+  lets the server choose.
+- **Parts** (`DetailsHeader`, `SeasonBar`, `EpisodeList`, `FilesGroup`, the two delete sheets)
+  bind to the stores and own the `Ask` of each of their buttons. `EpisodeRow`, `MoreMenu`,
+  `WatchedStrip`, `ProgressRing` and `Tag` are shared parts in `glasshouse/`.
+- **Kept as they are for now:** the Find Episodes dialog and the Fix Match dialog, as copies of
+  today's code in `details/kept/`, opened from the new page. Their own milestones rebuild them.
+- Nothing is asked of the server while the page is hidden; when it is shown again it asks again
+  for what it shows, and the rows and the chosen season stay.
+
+Tests are `tests/qml/tst_GlasshouseDetails*.qml`, with `tests/qml/support/DetailsClient.qml` as
+the stand-in client.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar

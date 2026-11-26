@@ -34,6 +34,7 @@ TestCase {
         signal authExpired(string message)
         signal sessionRestored()
         signal loginSucceeded()
+        signal serverToldOfSignOut(bool told, string problem)
         function fetchMediaAcquisition() {}
         function fetchAcquisitionReleases(state, subscription, limit) {}
         function accessTokenNearExpiry(seconds) { return false }

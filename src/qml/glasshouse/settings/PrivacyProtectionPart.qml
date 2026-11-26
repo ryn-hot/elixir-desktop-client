@@ -89,6 +89,15 @@ SettingsPart {
         page.confirm(question)
     }
 
+    // Opens the add-a-VPN sheet to correct a saved VPN whose settings cannot be used.
+    function correctVpn(id) {
+        if (vpnImport === null || !vpnImport.startCorrecting(id)) {
+            return
+        }
+        reportingAdded = false                  // the sheet says how its own switch goes
+        addSheet.open()
+    }
+
     LoadNotice {
         loading: root.store !== null && root.store.loading
         failed: root.store !== null && root.store.failed && !root.store.loaded
@@ -234,7 +243,10 @@ SettingsPart {
                         first: index === 0
                         title: name
                         detail: kindWords
-                        problem: !inUse && note !== "" ? note : ""
+                        readonly property bool correctable: !inUse && note !== "" && root.vpnImport !== null
+                                                            && root.vpnImport.canCorrect(root.store.vpns.keyAt(index))
+                        problem: correctable ? "These settings could not be used. Correct them, or add the VPN again."
+                               : !inUse && note !== "" ? note : ""
                         StatusWord {
                             objectName: "vpnInUse"
                             visible: line.inUse
@@ -250,6 +262,15 @@ SettingsPart {
                             busy: root.store.switching.busy && root.switchingId === root.store.vpns.keyAt(line.index)
                             enabled: !root.vpnBusy || busy
                             onClicked: root.useVpn(root.store.vpns.keyAt(line.index))
+                        }
+                        // Only for a VPN whose settings cannot be used and that is not in use.
+                        Btn {
+                            objectName: "vpnCorrect"
+                            visible: line.correctable
+                            size: "small"
+                            text: "Correct…"
+                            enabled: !root.vpnBusy
+                            onClicked: root.correctVpn(root.store.vpns.keyAt(line.index))
                         }
                     }
                 }

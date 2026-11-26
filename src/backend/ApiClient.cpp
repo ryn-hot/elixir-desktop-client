@@ -17,6 +17,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -1119,6 +1120,81 @@ void ApiClient::logout() {
             emit logoutCompleted();
         },
         true);
+}
+
+void ApiClient::signOutTellingServer(int timeoutMs) {
+    if (m_authToken.isEmpty()) {
+        // Nothing to tell the server: exactly what logout() does with no sign-in.
+        logout();
+        return;
+    }
+    // Kept before anything is cleared. The request is fixed to this address and token, so a
+    // later change of server or a new sign-in cannot redirect it or be touched by its answer.
+    const QByteArray token = m_authToken.toUtf8();
+    const QUrl url = makeUrl(QStringLiteral("/api/v1/auth/logout"));
+    const bool hasServer = !m_baseUrl.trimmed().isEmpty();
+
+    // Dropping what is under way first means a renewal of the sign-in cannot bring it back.
+    cancelOutstandingRequests(QStringLiteral("Signed out."));
+    clearAuthenticationState(true);
+    emit logoutCompleted();
+
+    if (!hasServer) {
+        emit serverToldOfSignOut(false, QStringLiteral("Base URL is not set."));
+        return;
+    }
+
+    QNetworkRequest networkRequest(url);
+    networkRequest.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    networkRequest.setAttribute(
+        QNetworkRequest::RedirectPolicyAttribute,
+        QNetworkRequest::ManualRedirectPolicy);
+    networkRequest.setRawHeader("Authorization", QByteArray("Bearer ") + token);
+    qInfo() << "API request POST /api/v1/auth/logout (background sign-out)";
+    // Not in m_activeReplies and not through sendRequest: nothing else waits on it, and
+    // cancelOutstandingRequests leaves it alone.
+    QNetworkReply *reply = m_manager.post(networkRequest, QByteArrayLiteral("{}"));
+
+    const int limit = std::clamp(timeoutMs, 1000, 30000);
+    auto timedOut = std::make_shared<bool>(false);
+    QTimer::singleShot(limit, reply, [reply, timedOut]() {
+        if (!reply->isFinished()) {
+            *timedOut = true;
+            reply->abort();
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, timedOut]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        // An aborted reply is closed and has nothing to read.
+        const QByteArray payload = reply->isOpen() ? reply->readAll() : QByteArray();
+        qInfo() << "API response /api/v1/auth/logout (background sign-out) status" << status
+                << "error" << reply->error();
+        reply->deleteLater();
+        if (status >= 200 && status < 300) {
+            emit serverToldOfSignOut(true, QString());
+            return;
+        }
+        if (status == 401) {
+            // Two different things answer 401. "account session is no longer valid": the server
+            // has already ended this sign-in, which was the point. Anything else (the access
+            // token had merely run out, say): the sign-in may still be alive on the server and
+            // could not be ended with this token, so the server was NOT told.
+            const QString said = formatApiErrorDetail(payload, QString());
+            if (said.contains(QStringLiteral("no longer valid"), Qt::CaseInsensitive)) {
+                emit serverToldOfSignOut(true, QString());
+            } else {
+                emit serverToldOfSignOut(
+                    false,
+                    QStringLiteral("The sign-in had run out on this computer, so the server could not be asked to end it."));
+            }
+            return;
+        }
+        if (*timedOut) {
+            emit serverToldOfSignOut(false, QStringLiteral("The server did not answer in time."));
+            return;
+        }
+        emit serverToldOfSignOut(false, formatApiErrorDetail(payload, reply->errorString()));
+    });
 }
 
 void ApiClient::fetchProfiles() {
@@ -3847,6 +3923,29 @@ void ApiClient::stopPlaybackAdminSession(const QString &sessionId) {
         true);
 }
 
+void ApiClient::stopPlaybackSessionIfStillThere(const QString &sessionId) {
+    const QString trimmed = sessionId.trimmed();
+    if (trimmed.isEmpty()) {
+        emit requestFailed("/api/v1/playback/admin/sessions", "Playback session id is required.");
+        return;
+    }
+    // Built here rather than through sendRequest, which has no way to set the 401 handling.
+    PendingRequest request;
+    request.method = "POST";
+    request.path = QString("/api/v1/sessions/%1/end").arg(trimmed);
+    request.onSuccess = [this](const QJsonDocument &) {
+        fetchPlaybackAdminDiagnostics();
+    };
+    request.allowNonJson = true;
+    request.attachAuthorization = !isPublicAuthPath(request.path);
+    request.generation = m_requestGeneration;
+    request.onPlaybackSessionGone = [this, trimmed]() {
+        emit playbackSessionAlreadyEnded(trimmed);
+        fetchPlaybackAdminDiagnostics();
+    };
+    submitRequest(std::move(request));
+}
+
 void ApiClient::applyFirstRunDownloadSetup(const QString &choice) {
     const QString trimmedChoice = choice.trimmed();
     if (trimmedChoice.isEmpty()) {
@@ -4047,6 +4146,103 @@ void ApiClient::importOpenVpnProfileWithOptions(
             setNetworkProtectionLoading(false);
             if (!doc.isObject()) {
                 emit requestFailed("/api/v1/network/protection/import/openvpn", "OpenVPN import response was not an object.");
+                return;
+            }
+            updateNetworkProtectionImportResult(doc.object());
+            fetchNetworkProtectionProfiles();
+            fetchNetworkProtectionStatus();
+            fetchNetworkProtectionListenPortSyncPlan();
+        },
+        [this](const QString &) {
+            setNetworkProtectionLoading(false);
+        });
+}
+
+void ApiClient::replaceWireGuardProfile(
+    const QString &profileId,
+    const QString &name,
+    const QString &config,
+    const QString &provider,
+    int forwardedPort,
+    const QString &forwardedPortProtocol,
+    const QString &forwardedPortSource) {
+    const QString path = QStringLiteral("/api/v1/network/protection/import/wireguard");
+    const QString trimmedId = profileId.trimmed();
+    if (trimmedId.isEmpty()) {
+        emit requestFailed(path, "Network profile id is required.");
+        return;
+    }
+    const QString trimmedConfig = config.trimmed();
+    if (trimmedConfig.isEmpty()) {
+        emit requestFailed(path, "WireGuard config is required.");
+        return;
+    }
+    QJsonObject body{
+        {"profileId", trimmedId},
+        {"name", name.trimmed().isEmpty() ? QString("Imported WireGuard") : name.trimmed()},
+        {"config", trimmedConfig}
+    };
+    const QString trimmedProvider = provider.trimmed();
+    if (!trimmedProvider.isEmpty()) {
+        body.insert("provider", trimmedProvider);
+    }
+    insertForwardedPort(body, forwardedPort, forwardedPortProtocol, forwardedPortSource);
+    sendNetworkProfileReplacement(path, body, "WireGuard import response was not an object.");
+}
+
+void ApiClient::replaceOpenVpnProfile(
+    const QString &profileId,
+    const QString &name,
+    const QString &config,
+    const QString &username,
+    const QString &password,
+    const QString &provider,
+    int forwardedPort,
+    const QString &forwardedPortProtocol,
+    const QString &forwardedPortSource) {
+    const QString path = QStringLiteral("/api/v1/network/protection/import/openvpn");
+    const QString trimmedId = profileId.trimmed();
+    if (trimmedId.isEmpty()) {
+        emit requestFailed(path, "Network profile id is required.");
+        return;
+    }
+    const QString trimmedConfig = config.trimmed();
+    if (trimmedConfig.isEmpty()) {
+        emit requestFailed(path, "OpenVPN config is required.");
+        return;
+    }
+    QJsonObject body{
+        {"profileId", trimmedId},
+        {"name", name.trimmed().isEmpty() ? QString("Imported OpenVPN") : name.trimmed()},
+        {"config", trimmedConfig}
+    };
+    if (!username.trimmed().isEmpty()) {
+        body.insert("username", username.trimmed());
+    }
+    // A password may begin or end with a space, so it goes as typed. Only spaces counts as none.
+    if (!password.trimmed().isEmpty()) {
+        body.insert("password", password);
+    }
+    const QString trimmedProvider = provider.trimmed();
+    if (!trimmedProvider.isEmpty()) {
+        body.insert("provider", trimmedProvider);
+    }
+    insertForwardedPort(body, forwardedPort, forwardedPortProtocol, forwardedPortSource);
+    sendNetworkProfileReplacement(path, body, "OpenVPN import response was not an object.");
+}
+
+// The answer handling of the two import calls, shared by the two replace calls only.
+void ApiClient::sendNetworkProfileReplacement(
+    const QString &path, const QJsonObject &body, const QString &notObjectMessage) {
+    setNetworkProtectionLoading(true);
+    sendRequest(
+        "POST",
+        path,
+        body,
+        [this, path, notObjectMessage](const QJsonDocument &doc) {
+            setNetworkProtectionLoading(false);
+            if (!doc.isObject()) {
+                emit requestFailed(path, notObjectMessage);
                 return;
             }
             updateNetworkProtectionImportResult(doc.object());
@@ -5676,6 +5872,48 @@ void ApiClient::updateMediaItemWatchState(
         });
 }
 
+void ApiClient::fetchMediaItemWatchState(const QString &itemType, const QString &mediaItemId) {
+    const QString trimmedMediaItemId = mediaItemId.trimmed();
+    // The same normalising as updateMediaItemWatchState.
+    QString normalizedItemType = itemType.trimmed().toLower();
+    if (normalizedItemType == "tv" || normalizedItemType == "show") {
+        normalizedItemType = QStringLiteral("series");
+    }
+    if (trimmedMediaItemId.isEmpty()) {
+        emit requestFailed(
+            "/api/v1/items/:item_type/:item_id/watch-state",
+            "Media item id is required.");
+        return;
+    }
+    // The server keeps a watched state only for single movies and episodes.
+    if (normalizedItemType != "movie" && normalizedItemType != "episode") {
+        emit requestFailed(
+            "/api/v1/items/:item_type/:item_id/watch-state",
+            "Watch state is kept only for a movie or an episode.");
+        return;
+    }
+
+    const QString encodedItemType = QString::fromUtf8(QUrl::toPercentEncoding(normalizedItemType));
+    const QString encodedMediaItemId =
+        QString::fromUtf8(QUrl::toPercentEncoding(trimmedMediaItemId));
+    const QString path = QString("/api/v1/items/%1/%2/watch-state")
+                             .arg(encodedItemType, encodedMediaItemId);
+    sendRequest(
+        "GET",
+        path,
+        QJsonObject(),
+        [this, trimmedMediaItemId, normalizedItemType, path](const QJsonDocument &doc) {
+            if (!doc.isObject()) {
+                emit requestFailed(path, "Watch state response was not an object.");
+                return;
+            }
+            // The answer wraps the state: {"ok": true, "action": "get", "playback_state": {...}}.
+            const QVariantMap playbackState =
+                doc.object().value("playback_state").toObject().toVariantMap();
+            emit mediaWatchStateReceived(trimmedMediaItemId, normalizedItemType, playbackState);
+        });
+}
+
 void ApiClient::cancelMediaSegmentJob(
     const QString &jobId,
     const QString &reason) {
@@ -6050,6 +6288,13 @@ void ApiClient::sendRequest(
     request.quiet = quiet;
     request.attachAuthorization = !isPublicAuthPath(path);
     request.generation = m_requestGeneration;
+    submitRequest(std::move(request));
+}
+
+// The part of sendRequest after the request is built, so a caller that needs a field
+// sendRequest does not take can build the request itself and still go the same way.
+void ApiClient::submitRequest(PendingRequest request) {
+    const QString path = request.path;
     adoptTicket(request);
 
     const bool isProfileSelection = path.startsWith("/api/v1/profiles/")
@@ -6173,6 +6418,19 @@ void ApiClient::dispatchRequest(PendingRequest request) {
                     ++request.retryCount;
                     reply->deleteLater();
                     queueForRefresh(std::move(request));
+                    return;
+                }
+                if (status == 401 && request.onPlaybackSessionGone) {
+                    reply->deleteLater();
+                    if (request.retryCount > 0) {
+                        // Refused again with a sign-in that was just renewed: the server no
+                        // longer knows this playback session, so it has ended.
+                        finishTicketRequest(request, [&request]() { request.onPlaybackSessionGone(); });
+                        return;
+                    }
+                    // No way to renew: an ordinary failure. If the sign-in really is dead, the
+                    // next ordinary request finds that out.
+                    emitRequestError(request, errorDetail, detail);
                     return;
                 }
                 if (status == 401 && request.attachAuthorization && !m_refreshInFlight) {

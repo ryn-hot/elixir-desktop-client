@@ -5,16 +5,17 @@ import ".."
 // now the group holds signing out: of this server, and of the online account that finds your
 // servers when you are away from home.
 //
-// Both sign-outs ask first and send nothing: this computer forgets the sign-in, and for this
-// server the frame then goes to the sign-in page by itself. The server is not told, so the
-// sign-in stays valid there until it runs out; the question says so.
+// Both sign-outs ask first. This computer forgets the sign-in at once, and for this server the
+// frame then goes to the sign-in page by itself; the server is told in the background, and the
+// frame says so if it could not be. The online account has no way to be told.
 SettingsPane {
     id: root
     groupId: "people"
     readonly property Item store: page !== null ? page.server : null
     // Signing out happens at once, whatever else the app is doing: it is the person's way out
     // when the server has stopped answering. The store also stops a renewal of the sign-in that
-    // may be under way, so that its answer cannot sign the person in again.
+    // may be under way, so that its answer cannot sign the person in again, and tells the server
+    // without waiting for it.
     function signOutNow() {
         root.store.signOut()
         signOutRow.noteSaved()
@@ -33,7 +34,7 @@ SettingsPane {
                 text: "Sign out…"
                 onClicked: root.page.confirm({
                     title: "Sign out of this server?",
-                    message: "This computer forgets your sign-in. The server is not told, so that sign-in still works there until it runs out. You will need to sign in again to use Elixir here.",
+                    message: "This computer forgets your sign-in, and the server is told to end it. You will need to sign in again to use Elixir here.",
                     confirmText: "Sign out",
                     destructive: true,
                     accepted: function() { root.signOutNow() }

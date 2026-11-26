@@ -17,10 +17,12 @@ StackView {
     property bool hasBase: false
     property bool seeded: false
     signal emptied()
-    // For the pages: the frame they are in (for toasts and for moving between places), and the
-    // page this look uses for the library, which the first-run check hands over to.
+    // For the pages: the frame they are in (for toasts and for moving between places), the
+    // page this look uses for the library, which the first-run check hands over to, and the
+    // page this look uses for a title, which the classic pages it holds open.
     property Item frame: null
     property var libraryPage: undefined
+    property var detailsPage: Qt.resolvedUrl("details/DetailsPage.qml")
     // A page drawn on the window's own wash says so; the stack's background then stays away.
     readonly property bool seeThrough: currentItem !== null && currentItem.seeThrough === true
 
