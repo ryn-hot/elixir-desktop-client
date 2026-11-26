@@ -111,7 +111,7 @@ Item {
         objectName: "glasshouseBrand"
         x: 22; y: root.topInset > 0 ? root.topInset + 20 : 24
         size: 24; wordAt: 28
-        TapHandler { onTapped: root.homeRequested() }
+        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.homeRequested() }
     }
 
     component SectionLabel: Txt {

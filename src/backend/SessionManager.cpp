@@ -527,6 +527,20 @@ void SessionManager::setPlaybackSupportedContainers(const QStringList &value) {
     emit playbackSupportedContainersChanged();
 }
 
+bool SessionManager::playbackFormatsAreBuiltIn() const {
+    // Order counts too, because the lists are sent to the server as they are.
+    return m_playbackSupportedContainers == nativeMpvContainers()
+        && m_playbackSupportedVideoCodecs == nativeMpvVideoCodecs()
+        && m_playbackSupportedAudioCodecs == nativeMpvAudioCodecs();
+}
+
+void SessionManager::restoreBuiltInPlaybackFormats() {
+    // The setters store each list and announce it only when it really changes.
+    setPlaybackSupportedContainers(nativeMpvContainers());
+    setPlaybackSupportedVideoCodecs(nativeMpvVideoCodecs());
+    setPlaybackSupportedAudioCodecs(nativeMpvAudioCodecs());
+}
+
 QStringList SessionManager::playbackSupportedVideoCodecs() const {
     return m_playbackSupportedVideoCodecs;
 }

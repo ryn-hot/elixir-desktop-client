@@ -1540,6 +1540,54 @@ private slots:
         QVERIFY(client.marketplaceSettings().isEmpty()); QVERIFY(!expiry->isActive());
     }
 
+    // Settings offers a way back to the formats the built-in player can play.
+    void built_in_playback_formats_can_be_restored() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        QVERIFY(manager.playbackFormatsAreBuiltIn());
+        const QStringList builtInContainers = manager.playbackSupportedContainers();
+        const QStringList builtInVideo = manager.playbackSupportedVideoCodecs();
+        const QStringList builtInAudio = manager.playbackSupportedAudioCodecs();
+
+        manager.setPlaybackSupportedVideoCodecs({QStringLiteral("h264")});
+        QVERIFY(!manager.playbackFormatsAreBuiltIn());
+        {
+            // The changed list is stored, so the restore below has something to undo.
+            SessionManager reread(store);
+            QCOMPARE(reread.playbackSupportedVideoCodecs(), QStringList{QStringLiteral("h264")});
+            QVERIFY(!reread.playbackFormatsAreBuiltIn());
+        }
+
+        // The same items in another order are not the built-in lists either.
+        QStringList reordered = builtInAudio;
+        std::reverse(reordered.begin(), reordered.end());
+        manager.setPlaybackSupportedAudioCodecs(reordered);
+        QVERIFY(!manager.playbackFormatsAreBuiltIn());
+
+        QSignalSpy containers(&manager, &SessionManager::playbackSupportedContainersChanged);
+        QSignalSpy video(&manager, &SessionManager::playbackSupportedVideoCodecsChanged);
+        QSignalSpy audio(&manager, &SessionManager::playbackSupportedAudioCodecsChanged);
+        manager.restoreBuiltInPlaybackFormats();
+        QVERIFY(manager.playbackFormatsAreBuiltIn());
+        QCOMPARE(manager.playbackSupportedContainers(), builtInContainers);
+        QCOMPARE(manager.playbackSupportedVideoCodecs(), builtInVideo);
+        QCOMPARE(manager.playbackSupportedAudioCodecs(), builtInAudio);
+        QCOMPARE(containers.count(), 0);
+        QCOMPARE(video.count(), 1);
+        QCOMPARE(audio.count(), 1);
+
+        SessionManager reread(store);
+        QVERIFY(reread.playbackFormatsAreBuiltIn());
+        QCOMPARE(reread.playbackSupportedVideoCodecs(), builtInVideo);
+        QCOMPARE(reread.playbackSupportedAudioCodecs(), builtInAudio);
+
+        // Restoring again changes nothing and says nothing.
+        manager.restoreBuiltInPlaybackFormats();
+        QCOMPARE(containers.count(), 0);
+        QCOMPARE(video.count(), 1);
+        QCOMPARE(audio.count(), 1);
+    }
+
     void a13_refresh_token_is_vaulted_and_server_scoped() {
         auto store = std::make_shared<MemoryCredentialStore>();
         SessionManager manager(store);
@@ -1748,6 +1796,49 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(failures.count() >= 1, 5000);
         QCOMPARE(origin.countPath("/api/v1/library/items"), 1);
         QCOMPARE(destination.requests().size(), 0);
+    }
+
+    // The rebuilt Settings signs out by forgetting the sign-in and then calling logout(). With
+    // no sign-in left that sends nothing to the server, so it cannot hang. It must also stop a
+    // renewal of the sign-in that is under way, so that the renewal's answer cannot sign the
+    // person in again.
+    void sign_out_with_the_sign_in_forgotten_sends_nothing_and_stops_a_renewal() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 400};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODateWithMs));
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+
+        client.refreshAuth();
+        QVERIFY(client.refreshInFlight());
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/refresh"), 1, 5000);
+
+        // What Settings does: the sign-in is forgotten first, then everything under way is dropped.
+        client.setRefreshToken(QString());
+        client.setAuthToken(QString());
+        client.logout();
+        QVERIFY(!client.refreshInFlight());
+
+        QTest::qWait(900);      // the renewal's answer comes back, and must change nothing
+        QCOMPARE(client.authToken(), QString());
+        QCOMPARE(client.refreshToken(), QString());
+        QVERIFY(!client.refreshInFlight());
+        QCOMPARE(server.countPath("/api/v1/auth/logout"), 0);
+        QCOMPARE(server.countPath("/api/v1/auth/session"), 0);
+        QCOMPARE(expired.count(), 0);
     }
 
     void a13_login_profile_switch_logout_and_server_switch_reset_state() {

@@ -701,7 +701,7 @@ Item {
             visible: note.kind === "empty" && root.scanFoundNothing && !root.scanning
             width: parent.width; horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap; maximumLineCount: 2
-            text: "The scan finished and found nothing. Check the library folders in Settings."
+            text: "The scan finished and found nothing. Check the folders the server is set to look in."
             color: Tokens.text2; font.pixelSize: Tokens.fsSmall
         }
         Item { visible: scanFailed.visible; width: 1; height: 12 }

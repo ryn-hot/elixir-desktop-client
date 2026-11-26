@@ -55,6 +55,6 @@ Item {
             color: "transparent"; border.width: 2; border.color: Tokens.accent
         }
         HoverHandler { id: linkHover; cursorShape: Qt.PointingHandCursor }
-        TapHandler { onTapped: root.linkClicked() }
+        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.linkClicked() }
     }
 }

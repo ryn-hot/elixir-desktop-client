@@ -1,0 +1,178 @@
+import QtQuick
+
+// One setting: a plain title, a help line under it, and its control on the right.
+//
+// What the row can say about itself, besides the control:
+//   detail      a live line under the help ("Downloads are waiting: the VPN is down."), in the
+//               colour of `detailTone`: "" (quiet) | good | attention | bad
+//   ask         the request behind the control (an Ask). The row shows a spinner beside the
+//               control once the answer takes longer than a moment, "Saved" for a moment when it
+//               worked, and what went wrong under the help, with "Try again". A request that
+//               takes long says so quietly and the row stays busy.
+//   note        a small word beside the control, e.g. "Always on"
+//   ownProgress the control is a button that shows busy and done itself, so the row adds only
+//               what went wrong
+// stacked puts a wide control (a list, a block) under the text; give it the width `innerWidth`.
+// A stacked row's own button ("Check again", "Look again") goes in `actions`, at the top right,
+// level with the title.
+Item {
+    id: root
+    property string title: ""
+    property string help: ""
+    property string detail: ""
+    property string detailTone: ""
+    property string note: ""
+    property string noteIcon: ""
+    property Item ask: null
+    property string savedWords: "Saved"
+    property bool ownProgress: false
+    property bool last: false
+    property bool stacked: false
+    property bool shown: true              // false takes the row away; a section counts the rows that show
+    readonly property bool isSettingsRow: true
+    visible: shown
+    property bool flashing: false          // lit for a moment, when a search brought the person here
+    default property alias control: slot.data
+    property alias actions: actionSlot.data
+    readonly property real innerWidth: width - 36
+    readonly property bool asking: !ownProgress && ask !== null && ask.slow === true
+    readonly property bool saved: (!ownProgress && ask !== null && ask.done === true) || savedHere
+    // For a setting kept on this computer, which is saved the moment it is set: no request to
+    // wait for, so the row is told to say "Saved" for a moment.
+    property bool savedHere: false
+    function noteSaved() { savedHere = true; savedOff.restart() }
+    // Set on a row that saves on this computer (and so calls noteSaved): room for "Saved" is then
+    // kept from the start, and the words do not wrap again when it appears.
+    property bool savesHere: false
+    readonly property string problem: ask !== null ? String(ask.error || "") : ""
+    // The request is taking long; the row says it is still going, quietly, and stays busy.
+    readonly property string stillGoing: ask !== null && ask.waiting === true ? String(ask.stillGoing || "") : ""
+    // The change was made, but the list the app fetches afterwards did not arrive.
+    // It is said until the next press, not only for the moment "Saved" shows.
+    readonly property string staleWords: ask !== null && ask.stale === true ? "What is shown here may be out of date." : ""
+    readonly property color detailInk: detailTone === "good" ? Tokens.green : detailTone === "attention" ? Tokens.orange
+                                     : detailTone === "bad" ? Tokens.redText : Tokens.text2
+    // Room kept beside the control for the spinner, "Saved" or the note, so that the words do
+    // not wrap again when one of them appears, and are never drawn over.
+    readonly property real feedbackRoom: stacked ? 0 : (ask !== null && !ownProgress) || note !== "" || savesHere || savedHere
+                                         ? Math.max(Math.ceil(roomMetrics.advanceWidth(savedWords)) + 30, note !== "" ? Math.ceil(roomMetrics.advanceWidth(note)) + 30 : 0) : 0
+    implicitWidth: 720
+    implicitHeight: stacked ? Math.max(words.implicitHeight, topRight.height - 4) + (slot.height > 0 ? slot.height + 12 : 0) + 32
+                            : Math.max(78, words.implicitHeight + 38, trailing.height + 28)
+    height: implicitHeight
+    Accessible.role: Accessible.Grouping
+    Accessible.name: title
+    // what went wrong is part of what the row says, for a screen reader too
+    Accessible.description: problem !== "" ? help + " " + problem : help
+
+    FontMetrics { id: roomMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fsSmall }
+    function flash() { flashing = true; flashOff.restart() }
+    Timer { id: flashOff; interval: 1400; onTriggered: root.flashing = false }
+    Timer { id: savedOff; interval: 2200; onTriggered: root.savedHere = false }
+    Rectangle {
+        anchors.fill: parent; anchors.margins: 4; radius: Tokens.rControl
+        color: Tokens.accentSoft
+        opacity: root.flashing ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 260; easing.type: Tokens.ease } }
+    }
+
+    Column {
+        id: words
+        x: 18; y: root.stacked ? 16 : Math.round((parent.height - implicitHeight) / 2)
+        width: root.stacked ? parent.width - 36 - (topRight.width > 0 ? topRight.width + 16 : 0)
+                            : parent.width - 36 - trailing.width - 24 - root.feedbackRoom
+        spacing: 3
+        Txt { objectName: "rowTitle"; width: parent.width; text: root.title; font.pixelSize: Tokens.fsBody; font.weight: Font.Medium; wrapMode: Text.WordWrap; elide: Text.ElideNone }
+        Txt {
+            objectName: "rowHelp"
+            visible: root.help !== ""
+            width: parent.width; text: root.help; font.pixelSize: Tokens.fsSmall; color: Tokens.text2
+            wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+        }
+        Txt {
+            objectName: "rowDetail"
+            visible: root.detail !== ""
+            width: parent.width; text: root.detail; font.pixelSize: Tokens.fsSmall; color: root.detailInk
+            wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+        }
+        Txt {
+            objectName: "rowWaiting"
+            visible: root.stillGoing !== ""
+            width: parent.width; text: root.stillGoing; font.pixelSize: Tokens.fsSmall; color: Tokens.text2
+            wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+        }
+        Txt {
+            objectName: "rowStale"
+            visible: root.staleWords !== ""
+            width: parent.width; text: root.staleWords; font.pixelSize: Tokens.fsSmall; color: Tokens.text2
+            wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+        }
+        // what went wrong, beside the setting it belongs to
+        Item {
+            objectName: "rowProblem"
+            visible: root.problem !== ""
+            width: parent.width; height: visible ? Math.max(problemText.implicitHeight, again.visible ? again.height : 0) + 4 : 0
+            Icon { id: problemIcon; y: 5; name: "warning"; size: 13; color: Tokens.redText; strokeWidth: 2.0 }
+            Txt {
+                id: problemText
+                objectName: "rowProblemText"
+                x: 19; y: 4; width: parent.width - 19 - (again.visible ? again.width + 10 : 0)
+                text: root.problem; font.pixelSize: Tokens.fsSmall; color: Tokens.redText
+                wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 1.2
+            }
+            Btn {
+                id: again
+                objectName: "rowTryAgain"
+                visible: root.ask !== null && root.ask.offersRetry === true
+                anchors.right: parent.right; y: 0
+                size: "small"; variant: "quiet"; text: "Try again"
+                onClicked: if (root.ask) root.ask.retry()
+            }
+        }
+    }
+    // spinner, then "Saved", or the note: in the room kept for them beside the control
+    Row {
+        id: feedback
+        objectName: "rowState"
+        visible: root.asking || root.saved || root.note !== ""
+        spacing: 5
+        x: root.stacked ? topRight.x - width - (topRight.width > 0 ? 12 : 0) : trailing.x - width - 10
+        y: root.stacked ? 18 : Math.round((parent.height - height) / 2)
+        height: 16
+        Spinner { visible: root.asking; size: 13; color: Tokens.text2; anchors.verticalCenter: parent.verticalCenter }
+        Icon { visible: root.saved && !root.asking; name: "check"; size: 13; strokeWidth: 2.4; color: Tokens.green; anchors.verticalCenter: parent.verticalCenter }
+        Txt {
+            objectName: "rowSaved"
+            visible: root.saved && !root.asking
+            text: root.savedWords; font.pixelSize: Tokens.fsSmall; color: Tokens.green; elide: Text.ElideNone
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        Icon { visible: !root.asking && !root.saved && root.noteIcon !== ""; name: root.noteIcon !== "" ? root.noteIcon : "dot"; size: 12; strokeWidth: 2.2; color: Tokens.text3; anchors.verticalCenter: parent.verticalCenter }
+        Txt {
+            objectName: "rowNote"
+            visible: !root.asking && !root.saved && root.note !== ""
+            text: root.note; font.pixelSize: Tokens.fsSmall; color: Tokens.text3; elide: Text.ElideNone
+            anchors.verticalCenter: parent.verticalCenter
+        }
+    }
+    // a stacked row's own button, at the top right, level with the title
+    Item {
+        id: topRight
+        width: actionSlot.width; height: actionSlot.height
+        x: parent.width - width - 18
+        y: 12
+        Row { id: actionSlot; spacing: 10 }
+    }
+    Item {
+        id: trailing
+        width: slot.width; height: slot.height
+        x: root.stacked ? 18 : parent.width - width - 18
+        y: root.stacked ? words.y + Math.max(words.implicitHeight, topRight.height) + 12 : Math.round((parent.height - height) / 2)
+        Row { id: slot; spacing: 10 }
+    }
+    Rectangle {
+        visible: !root.last
+        x: 18; width: parent.width - 36; height: 1; anchors.bottom: parent.bottom; color: Tokens.hairline
+    }
+}

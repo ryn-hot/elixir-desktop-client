@@ -11,6 +11,7 @@ Item {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: text
+    Accessible.onPressAction: if (live) clicked()
     Keys.onReturnPressed: if (live) clicked()
     Keys.onEnterPressed: if (live) clicked()
     Keys.onSpacePressed: if (live) clicked()
@@ -75,8 +76,13 @@ Item {
     }
 
     implicitHeight: h
-    implicitWidth: Math.round(row.implicitWidth + padH * 2)
+    // `sizeFor` is the longest words the button will ever show ("Checking…"), so that it keeps
+    // one width while its words change and what stands beside it does not shift.
+    property string sizeFor: ""
+    readonly property real steadyWidth: sizeFor === "" ? 0 : Math.ceil(sizeMetrics.advanceWidth(sizeFor)) + iconPx + 6
+    implicitWidth: Math.round(Math.max(row.implicitWidth, steadyWidth) + padH * 2)
 
+    FontMetrics { id: sizeMetrics; font.family: Tokens.fontFamily; font.pixelSize: root.fs; font.weight: Font.DemiBold }
     // keyboard focus ring
     Rectangle {
         visible: root.focused
@@ -166,5 +172,7 @@ Item {
         }
     }
     HoverHandler { id: hover; enabled: root.live; cursorShape: Qt.PointingHandCursor }
-    TapHandler { id: tap; enabled: root.live; onTapped: root.clicked() }
+    // The press is the button's own: nothing under it reacts to the same click, and it does not
+    // react to a click that something over it (a menu, a panel) has taken.
+    TapHandler { id: tap; enabled: root.live; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.clicked() }
 }

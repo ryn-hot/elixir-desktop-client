@@ -64,9 +64,57 @@ Screens are rebuilt one at a time, and only in the new look. So far: Home and th
 Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.qml`, made from
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
 `EpisodeNames` beside it.
-The classic look keeps `views/HomeView.qml`. Every other page is still the classic one in both
-looks. A rebuilt page asks for its data inside a request ticket, keeps its cards and its place
-when the data arrives again, and builds only the cards near the window.
+The classic look keeps `views/HomeView.qml`. Settings is rebuilt too (below). Every other page
+is still the classic one in both looks. A rebuilt page asks for its data inside a request
+ticket, keeps its cards and its place when the data arrives again, and builds only the cards
+near the window.
+
+### The rebuilt Settings screen
+
+In the new look Settings is `src/qml/glasshouse/settings/SettingsPage.qml`: a short list of
+groups on the left and the one that is open on the right. The classic look keeps
+`views/SettingsView.qml`, one long page.
+
+- **The words** of every row (title, help line, who it is for) are in `SettingsIndex.qml` and
+  nowhere else. The page, the groups and the toolbar's search all read them from there, so what
+  the search finds is what the screen shows. A row is written `Setting { name: "playback.quality" }`
+  and shows only to the people the index says it is for (`SettingsPage.can()`); a section or a
+  group with no row for the person is not shown, and nothing is asked of the server on their
+  behalf. The server does not enforce most of this: the hiding is the app's.
+- **A group** is one file with `SettingsPane` as its root (`PlaybackGroup.qml`, `LibraryGroup.qml`,
+  `PeopleGroup.qml`), or a few lines that put parts together (`PrivacyGroup.qml`,
+  `SourcesGroup.qml`, `ServerGroup.qml`, `AdvancedGroup.qml`; a part has `SettingsPart` as its
+  root). A group is built the first time it is opened and kept. It asks the server for what it
+  shows when it comes into sight (`onShown`) and does nothing while it is out of sight.
+- **A store** (`PlaybackStore`, `ProtectionStore`, `VpnImportStore`, `RoutesStore`, `FindStore`,
+  `SourcesStore`, `ServerStore`, `AbilitiesStore`, `PlayingStore`) talks to the server for one
+  part of Settings and turns what it says into plain words and ready-to-show values, once per
+  change. The page owns the stores. `loaded` turns true at a store's first good answer and
+  stays true; a later refresh that fails changes nothing on screen.
+- **A change** is one request tied to the press that caused it: a row owns an `Ask`
+  (`glasshouse/Ask.qml`) and runs the store's plain sender inside it. The control (`Toggle`,
+  `Select`, `Check`, `Segmented`, `NumberBox`) shows what the server says and never changes
+  itself: it moves when the store's value does. The row (`SettingsRow`) shows a spinner when the
+  answer is slow, "Saved" when it worked, and what went wrong with "Try again" when it did not.
+  Anything hard to take back asks first (`page.confirm({...})`, a `ConfirmSheet`).
+- **A request that never answers.** The app's requests have no time limit of their own, so
+  nothing on the screen may wait for one to end. A change gives up through its `Ask` (ten
+  minutes unless the row says otherwise) and says that no answer came. A store's request for a
+  list or a state has a `LoadWatch` on its ticket: after a minute the store forgets the ticket,
+  a first load says the server did not answer, with "Try again", and a later refresh changes
+  nothing on screen. Whatever a press raised (a count, a guard) comes down on every way the
+  press can end, and what is not known after a give-up is said in words: no control stays shut
+  until the app is restarted. "Sign out…" acts at once for the same reason: it forgets the
+  sign-in and then calls the client's `logout()`, which with no sign-in left sends nothing and
+  drops what is under way, a renewal of the sign-in among it.
+- **Kept as they are**, until their own screens are rebuilt: the add-ons manager and the Live TV
+  set-up page are pushed as the classic buttons push them, and the add-on store's connection and
+  the Live TV protection are the classic blocks, loaded only while their group is open.
+
+To add a row: add it to `SettingsIndex.qml`, write the `Setting` in its group or part, and give
+it a test (`tests/qml/tst_GlasshouseSettings*.qml`; `tests/qml/support/` has stand-ins for the
+client, the session, server discovery and the online account). `tst_GlasshouseSettingsWhole.qml`
+fails if a row in the index is not built, or one is built that the index does not list.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar
@@ -101,6 +149,12 @@ fetched again.
   ticket still hears of it. `glasshouse/EpisodeNames.qml` uses it to say which episode a series
   stopped in ("S2 · E4  The Night Market"): one request per season, kept for the session by the
   frame. Use the same pattern for any detail a card wants that is not worth an error message.
+- **A press that nothing under it can take too.** Qt goes on offering a press to the handlers
+  of everything under the pointer, even after an item on top has accepted it. So a button under
+  an open menu, or behind a question, would be pressed by the same click. The controls of the
+  new look take a press for themselves (`gesturePolicy: TapHandler.ReleaseWithinBounds`), and
+  menus and panels lay a `PressShield` over what is behind them, which takes the press first and
+  keeps it. A new control must do the same.
 - **Request tickets.** Wrap any existing `apiClient` call in `beginRequestTicket()` and
   `endRequestTicket(ticket)`, and `requestFinished(ticket, ok, result)` arrives once when
   everything that call caused has finished. That ties an answer to the click that asked for it,

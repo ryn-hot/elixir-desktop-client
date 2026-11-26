@@ -451,6 +451,13 @@ public:
         const QString &logicalId,
         const QString &bindingKind,
         const QString &ownerId);
+    // The server replaces a route's whole binding on every change, so this one also sends back
+    // the route's folder, category, network profile and pinned provider from keep.
+    Q_INVOKABLE void updateDownloadBrokerRouteKeeping(
+        const QString &logicalId,
+        const QString &bindingKind,
+        const QString &ownerId,
+        const QVariantMap &keep);
     Q_INVOKABLE void findMedia(
         const QString &query,
         const QString &mediaType,

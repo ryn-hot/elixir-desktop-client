@@ -118,5 +118,5 @@ Item {
         font.pixelSize: Tokens.fsSmall; color: Tokens.text3
     }
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-    TapHandler { id: tap; onTapped: root.clicked() }
+    TapHandler { id: tap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.clicked() }
 }

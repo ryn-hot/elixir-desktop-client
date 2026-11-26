@@ -4137,6 +4137,49 @@ void ApiClient::updateDownloadBrokerRouteForOwner(
         });
 }
 
+void ApiClient::updateDownloadBrokerRouteKeeping(
+    const QString &logicalId,
+    const QString &bindingKind,
+    const QString &ownerId,
+    const QVariantMap &keep) {
+    const QString trimmedLogicalId = logicalId.trimmed();
+    const QString trimmedBindingKind = bindingKind.trimmed();
+    if (trimmedLogicalId.isEmpty() || trimmedBindingKind.isEmpty()) {
+        emit requestFailed("/api/v1/download-broker/routes", "Route and binding kind are required.");
+        return;
+    }
+    QJsonObject body{{"bindingKind", trimmedBindingKind}};
+    const QString trimmedOwnerId = ownerId.trimmed();
+    if (!trimmedOwnerId.isEmpty() && trimmedOwnerId != QStringLiteral("default")) {
+        body.insert("ownerId", trimmedOwnerId);
+    }
+    // The route list and the change use the same names, so a screen can pass a route's own
+    // record as keep. Only providerId, profileId, category, downloadPath and allowSharedPath
+    // are read; anything else in keep is ignored. Empty values are left out, because the
+    // server reads a missing field as "none" but may reject an empty one.
+    const QStringList keptText{"providerId", "profileId", "category", "downloadPath"};
+    for (const QString &name : keptText) {
+        const QString value = keep.value(name).toString().trimmed();
+        if (!value.isEmpty()) {
+            body.insert(name, value);
+        }
+    }
+    if (keep.value("allowSharedPath").toBool()) {
+        body.insert("allowSharedPath", true);
+    }
+    sendRequest(
+        "PUT",
+        "/api/v1/download-broker/routes/" + trimmedLogicalId,
+        body,
+        [this](const QJsonDocument &doc) {
+            if (!doc.isObject()) {
+                emit requestFailed("/api/v1/download-broker/routes", "Download broker route response was not an object.");
+                return;
+            }
+            fetchDownloadBrokerRoutes();
+        });
+}
+
 void ApiClient::setNetworkProtectionLoading(bool loading) {
     if (m_networkProtectionLoading == loading) {
         return;

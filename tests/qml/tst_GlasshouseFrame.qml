@@ -37,6 +37,7 @@ TestCase {
         signal playbackFailed(var error)
         signal authExpired(string message)
         signal sessionRestored()
+        signal loginSucceeded()
         signal scanCompleted()
         signal libraryReceived(var items)
         signal requestFailed(string endpoint, string error)
@@ -50,6 +51,16 @@ TestCase {
         property int refreshes: 0
         // As the real client: one refresh at a time, over when the token is back.
         function refreshAuth() { refreshes += 1; refreshInFlight = true }
+        // As the real client with nobody signed in: log-out sends nothing, drops what is under
+        // way (a renewal among it) and forgets the stored sign-in.
+        property int dropped: 0
+        function logout() {
+            if (authToken === "") {
+                dropped += 1
+                refreshInFlight = false
+                hasRefreshToken = false
+            }
+        }
         onAuthTokenChanged: if (authToken !== "") refreshInFlight = false
         function runScan(forceMetadata) {}
         function startPlayback(mediaId, fileId) {}
@@ -112,6 +123,15 @@ TestCase {
     Component { id: downloadsPage; Page { objectName: "acquisitionView" } }
     Component { id: addonsPage; Page { objectName: "extensionsView" } }
     Component { id: settingsPage; Page { objectName: "settingsView" } }
+    // The rebuilt Settings page, by its name and by what it tells the frame about its search.
+    Component {
+        id: rebuiltSettingsPage
+        Page {
+            objectName: "settingsPage"
+            readonly property string searchPlaceholder: "Search settings"
+            readonly property string searchQuery: lastSearch
+        }
+    }
     Component { id: playerPage; Page { objectName: "playerView" } }
     Component { id: livePlayerPage; Page { objectName: "livePlayerView" } }
     Component { id: detailsPage; Page { objectName: "detailsView" } }
@@ -992,6 +1012,172 @@ TestCase {
         waitForRendering(frame)
         verify(frame.topItem === home)
         compare(page.contentY, 280)
+    }
+
+    function withRebuiltSettings() {
+        var pages = Object.assign({}, standIns, { "settings": rebuiltSettingsPage })
+        var frame = makeFrame(pages)
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        return frame
+    }
+
+    function test_a_page_with_a_search_of_its_own_gets_the_toolbar_field() {
+        libraryModel.searchQuery = "title 1"
+        var frame = withRebuiltSettings()
+        var search = child(frame, "glasshouseSearch")
+        compare(search.placeholder, "Search your library")
+        compare(search.text, "title 1")
+        frame.open("settings")
+        settle(frame)
+        compare(frame.topName, "settingsPage")
+        compare(frame.lit, "settings")                       // the rebuilt page lights the Settings entry too
+        verify(search.visible)
+        compare(search.placeholder, "Search settings")
+        compare(search.text, "")                             // the library's search is not the page's
+        var input = find(search, function(it) { return it.cursorPosition !== undefined && it.echoMode !== undefined })
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        input.forceActiveFocus()
+        tryCompare(input, "activeFocus", true)
+        keyClick(Qt.Key_V); keyClick(Qt.Key_P); keyClick(Qt.Key_N)
+        compare(frame.topItem.lastSearch, "vpn")             // what is typed goes to the page
+        compare(libraryModel.searchQuery, "title 1")         // and not to the library
+        frame.topItem.lastSearch = ""                        // the page ends its search (a match was opened)
+        compare(search.text, "")
+        // back in the library, the field is the library's again, with the search it had
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        compare(search.placeholder, "Search your library")
+        compare(search.text, "title 1")
+        libraryModel.searchQuery = ""
+    }
+
+    function test_a_page_without_a_search_gets_no_field() {
+        var frame = withRebuiltSettings()
+        frame.open("live")
+        settle(frame)
+        verify(!child(frame, "glasshouseSearch").visible)
+    }
+
+    function test_signed_out_inside_the_rebuilt_settings_goes_to_sign_in_at_once() {
+        var frame = withRebuiltSettings()
+        frame.open("settings")
+        settle(frame)
+        compare(frame.topName, "settingsPage")
+        // The rebuilt page asks before it changes server or signs out, so nothing is left to wait
+        // for: the pages go at once, as from anywhere else.
+        apiClient.authToken = ""
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.current, "home")
+        compare(Object.keys(frame.stacks).length, 1)
+        verify(!frame.resetWaiting)
+    }
+
+    function test_switching_to_a_server_with_a_stored_sign_in_goes_straight_to_its_pages() {
+        var frame = withRebuiltSettings()
+        frame.open("find_media")
+        settle(frame)
+        frame.open("settings")
+        settle(frame)
+        // "Connect…" in the rebuilt Settings: another server, for which the app holds a sign-in
+        apiClient.hasRefreshToken = true
+        apiClient.refreshes = 0
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)                // the stored sign-in is asked for
+        compare(frame.topName, "settingsPage")               // and no sign-in page is put up meanwhile
+        verify(frame.resetWaiting)
+        apiClient.authToken = "token-there"                  // it came back
+        tryCompare(frame, "topName", "marketplaceSetupView") // that server's pages, from the start
+        compare(Object.keys(frame.stacks).length, 1)
+        verify(!frame.resetWaiting)
+        compare(frame.pagesServer, "http://192.168.1.99:44301")
+        apiClient.hasRefreshToken = false
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    function test_switching_to_a_server_whose_stored_sign_in_has_run_out_ends_on_the_sign_in_page() {
+        var frame = withRebuiltSettings()
+        frame.open("settings")
+        settle(frame)
+        apiClient.hasRefreshToken = true
+        apiClient.refreshes = 0
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)
+        apiClient.hasRefreshToken = false
+        apiClient.refreshInFlight = false
+        apiClient.authExpired("")                            // the stored sign-in was refused
+        tryCompare(frame, "topName", "connectView")
+        compare(Object.keys(frame.stacks).length, 1)
+        verify(!frame.resetWaiting)
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    // The app's requests have no time limit, so the wait for a stored sign-in has its own.
+    function test_a_stored_sign_in_that_never_comes_ends_on_the_sign_in_page() {
+        var frame = withRebuiltSettings()
+        frame.storedSignInWait = 120
+        frame.open("settings")
+        settle(frame)
+        apiClient.hasRefreshToken = true
+        apiClient.refreshes = 0
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)
+        verify(frame.resetWaiting)
+        compare(frame.topName, "settingsPage")
+        apiClient.dropped = 0
+        tryCompare(frame, "topName", "connectView", 2000)    // nothing came: the sign-in page after all
+        verify(!frame.resetWaiting)
+        compare(Object.keys(frame.stacks).length, 1)
+        // The request for the stored sign-in was dropped, so its answer cannot come later and
+        // replace a sign-in that someone makes by hand on the sign-in page meanwhile.
+        compare(apiClient.dropped, 1)
+        verify(!apiClient.refreshInFlight)
+        apiClient.authToken = "by-hand"
+        compare(frame.pagesServer, "http://192.168.1.99:44301")
+        compare(apiClient.authToken, "by-hand")
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    function test_a_press_in_the_sidebar_while_a_stored_sign_in_is_waited_for_goes_to_the_sign_in_page() {
+        var frame = withRebuiltSettings()
+        frame.storedSignInWait = 60000
+        frame.open("settings")
+        settle(frame)
+        apiClient.hasRefreshToken = true
+        apiClient.refreshes = 0
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)
+        verify(frame.resetWaiting)
+        frame.open("find_media")                             // the old server's pages are not what is wanted
+        tryCompare(frame, "topName", "connectView")
+        verify(!frame.resetWaiting)
+        compare(frame.openWhenSignedIn, "")
+        apiClient.hasRefreshToken = false
+        apiClient.refreshInFlight = false
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    function test_clicking_settings_inside_the_rebuilt_settings_stays() {
+        var frame = withRebuiltSettings()
+        frame.open("settings")
+        settle(frame)
+        var page = frame.topItem
+        page.note = "kept"
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(frame.topItem === page)
+        compare(frame.topItem.note, "kept")
+        // a page it opened over itself is closed by the click, as in every other place
+        frame.navigationStack.push(advancedPage, { stackView: frame.navigationStack })
+        settle(frame)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(frame.topItem === page)
     }
 
     function test_the_search_field_starts_with_the_search_in_force() {

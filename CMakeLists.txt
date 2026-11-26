@@ -458,8 +458,9 @@ if(BUILD_TESTING)
         n12-live-network-qml
         PROPERTIES TIMEOUT 30)
     # c10-qml runs every QML test file in one go. That takes longer than the 30 seconds the
-    # other tests are given, which went unnoticed while it stopped early on a QML warning.
-    set_tests_properties(c10-qml PROPERTIES TIMEOUT 120)
+    # other tests are given, which went unnoticed while it stopped early on a QML warning. The
+    # rebuilt Settings screen added some twenty files to it (milestone 5).
+    set_tests_properties(c10-qml PROPERTIES TIMEOUT 600)
     set_tests_properties(
         c10-qml
         c12-live-qml

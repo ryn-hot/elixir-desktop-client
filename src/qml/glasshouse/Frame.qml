@@ -6,7 +6,8 @@ import Elixir 1.0
 // bottom edge. It is the new look's counterpart of ClassicFrame.qml, and main.qml loads one or
 // the other.
 //
-// The pages inside are still the classic ones. What is different is how you move between them:
+// Home, the three library pages and Settings are rebuilt for this look; the other pages inside
+// are still the classic ones. What is different is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. The classic frame has
@@ -19,8 +20,11 @@ import Elixir 1.0
 //   Sidebar and toolbar are hidden then, so glass is never drawn over video.
 //
 //   Signing out, or losing the session, throws every stack away. No page of one account is
-//   left for the next. Signed out from inside Settings, that happens when the person leaves
-//   Settings; and not at all if the app signs them in again on the same server by itself.
+//   left for the next. (The classic Settings page signs the person out at the first letter
+//   typed into its server address, so signed out from inside that page the stacks are thrown
+//   away when the person leaves it, and not at all if the app signs them in again on the same
+//   server by itself. The rebuilt Settings page asks before it changes server, and needs none
+//   of that.)
 //
 //   A video never goes on playing in a destination that is not showing.
 //
@@ -67,7 +71,7 @@ Item {
             var section = topItem.sectionFilter
             return section === "movies" || section === "series" || section === "anime" ? section : "home"
         }
-        if (name === "settingsView") return "settings"
+        if (name === "settingsView" || name === "settingsPage") return "settings"
         if (name === "findMediaView") return "find_media"
         if (name === "liveView" || name === "liveDetailsView" || name === "livePlayerView") return "live"
         if (name === "acquisitionView" || name === "acquisitionReviewView") return "acquisition"
@@ -80,21 +84,40 @@ Item {
     // on top does nothing, wherever that page was opened from: the classic frame's rule.
     readonly property var ownPage: ({
         "live": "liveView", "find_media": "findMediaView", "acquisition": "acquisitionView",
-        "extensions": "extensionsView", "settings": "settingsView"
+        "extensions": "extensionsView", "settings": "settingsPage"
     })
-    // Signed out while in Settings. The pages are thrown away when the person leaves Settings,
-    // not under their hands: typing a new server address there signs them out at the first
-    // letter. The classic frame leaves them in Settings as well.
+    // Signed out while in the classic Settings page. The pages are thrown away when the person
+    // leaves it, not under their hands: typing a new server address there signs them out at the
+    // first letter. The classic frame leaves them in Settings as well.
     property bool resetWaiting: false
     // The server the kept pages were built for, to tell "signed in again where I was" from
     // "signed in somewhere else".
     property string pagesServer: ""
     // The destination asked for while a stored sign-in was still on its way back.
     property string openWhenSignedIn: ""
+    // How long a stored sign-in for a newly chosen server is waited for before the sign-in page
+    // is shown after all. The app's requests have no time limit of their own.
+    property int storedSignInWait: 8000
+    Timer {
+        id: storedSignInTimer
+        interval: Math.max(1, root.storedSignInWait)
+        onTriggered: {
+            if (root.resetWaiting && apiClient.authToken === "" && !root.inSettings()) {
+                // No answer in time: the stored sign-in is given up, and the person signs in
+                // on the sign-in page. The request for it is dropped first (the client's
+                // log-out, which sends nothing when nobody is signed in). Left out, its answer
+                // could come later and put that stored sign-in over one made by hand meanwhile,
+                // perhaps by another person.
+                root.resetWaiting = false
+                apiClient.logout()
+                root.resetIfSignedOut()
+            }
+        }
+    }
     onTopNameChanged: checkWaiting()
     onCurrentChanged: checkWaiting()
 
-    // The pages, by what they are: the classic ones. A test may put stand-ins here.
+    // The pages, by what they are. A test may put stand-ins here.
     property var pageSources: ({
         "connect": "../views/ConnectServerView.qml",
         "setup": "../views/InitialHomeView.qml",
@@ -103,7 +126,7 @@ Item {
         "find_media": "../views/FindMediaView.qml",
         "acquisition": "../views/AcquisitionView.qml",
         "extensions": "../views/ExtensionsRouteView.qml",
-        "settings": "../views/SettingsView.qml",
+        "settings": "settings/SettingsPage.qml",
         "player": "../views/PlayerView.qml"
     })
     function pageSource(kind) {
@@ -188,7 +211,29 @@ Item {
         }
     }
 
-    // True while Settings, or a page Settings opened over itself, is showing.
+    // Signed out from anywhere but the classic Settings page. Usually that means the sign-in
+    // page. The one other case: the rebuilt Settings page switched to another server, and the
+    // app still holds a sign-in for that one. Then the stored sign-in is asked for, and its
+    // answer settles it: that server's pages from the start, or the sign-in page if it has run
+    // out. Showing the sign-in page at once would leave the person looking at it while the app
+    // signed them in behind it.
+    function afterSignOut() {
+        if (apiClient.authToken !== "") {
+            return
+        }
+        if (String(apiClient.baseUrl || "") !== pagesServer && apiClient.hasRefreshToken && topName !== "connectView") {
+            resetWaiting = true
+            maintainAuth()
+            // The page left on screen belongs to the server just left and shows nothing now, so
+            // the wait is said, and it has an end.
+            toast("Signing in to the server you chose…", "", ({}))
+            storedSignInTimer.restart()
+            return
+        }
+        resetIfSignedOut()
+    }
+
+    // True while the classic Settings page, or a page it opened over itself, is showing.
     function inSettings() {
         var stack = currentStack
         if (!stack) {
@@ -244,10 +289,13 @@ Item {
     // stored sign-in can still bring the person back: then it is asked for, and they go where
     // they wanted when it has.
     function whenSignedOut(id) {
-        if (resetWaiting && apiClient.hasRefreshToken) {
+        if (resetWaiting && apiClient.hasRefreshToken && String(apiClient.baseUrl || "") === pagesServer) {
             openWhenSignedIn = id
             maintainAuth()
         } else {
+            // Nothing to wait for, or the wait is for another server, whose pages do not exist
+            // yet: the sign-in page, at once.
+            storedSignInTimer.stop()
             resetAll(false)
         }
     }
@@ -311,7 +359,7 @@ Item {
                 seed(currentStack, id, false)
                 fresh = true
             }
-        } else if (!isLibrary(id) && topName === ownPage[id]) {
+        } else if (!isLibrary(id) && (topName === ownPage[id] || (id === "settings" && topName === "settingsView"))) {
             // This entry's own page is already on top, opened from where you are (the downloads
             // list opened from a film's page). Stay, as the classic frame does.
         } else {
@@ -535,12 +583,18 @@ Item {
         // over a featured picture the bar is clearer, so the picture reads through the frost
         tintOpacity: root.topItem !== null && root.topItem.toolbarTint !== undefined ? root.topItem.toolbarTint : 0.50
         canGoBack: root.currentStack !== null && root.currentStack.depth > 1 && !root.currentStack.busy
-        searchVisible: root.topName === "homeView"
-        searchPlaceholder: "Search your library"
-        searchText: libraryModel.searchQuery
+        // The library pages search the library. Another page that has a search of its own says so
+        // with `searchPlaceholder`, keeps what was typed in `searchQuery` and takes it through
+        // `setSearchQuery`.
+        readonly property bool pageSearches: root.topItem !== null && root.topName !== "homeView"
+                                             && root.topItem.searchPlaceholder !== undefined
+                                             && typeof root.topItem.setSearchQuery === "function"
+        searchVisible: root.topName === "homeView" || pageSearches
+        searchPlaceholder: pageSearches ? String(root.topItem.searchPlaceholder) : "Search your library"
+        searchText: pageSearches ? String(root.topItem.searchQuery || "") : root.topName === "homeView" ? libraryModel.searchQuery : ""
         onBack: root.currentStack.pop()
         onSearchEdited: function(text) {
-            if (root.topName === "homeView" && typeof root.topItem.setSearchQuery === "function") {
+            if ((root.topName === "homeView" || pageSearches) && typeof root.topItem.setSearchQuery === "function") {
                 root.topItem.setSearchQuery(text)
             }
         }
@@ -584,6 +638,7 @@ Item {
         target: apiClient
         function onAuthTokenChanged() {
             if (apiClient.authToken !== "") {
+                storedSignInTimer.stop()
                 apiClient.fetchMediaAcquisition()
                 apiClient.fetchAcquisitionReleases("review_required", "", 50)
                 if (!root.resetWaiting) {
@@ -599,7 +654,7 @@ Item {
                     root.resetWaiting = true
                 } else {
                     // Later: the page that signed out may still be in the middle of its own steps.
-                    Qt.callLater(root.resetIfSignedOut)
+                    Qt.callLater(root.afterSignOut)
                 }
             }
         }
@@ -624,6 +679,7 @@ Item {
         function onAuthExpired(message) {
             root.authNotice = message !== "" ? message : "Session expired. Please sign in again."
             root.resetWaiting = false           // the stored sign-in did not come back either
+            storedSignInTimer.stop()
             root.openWhenSignedIn = ""
             playerController.endSession()
             sessionManager.clearAuth()

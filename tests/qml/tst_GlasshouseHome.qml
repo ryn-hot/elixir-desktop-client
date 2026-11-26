@@ -33,6 +33,7 @@ TestCase {
         signal playbackFailed(var error)
         signal authExpired(string message)
         signal sessionRestored()
+        signal loginSucceeded()
         function fetchMediaAcquisition() {}
         function fetchAcquisitionReleases(state, subscription, limit) {}
         function accessTokenNearExpiry(seconds) { return false }
@@ -756,6 +757,31 @@ TestCase {
         compare(page.stackView.currentItem.mediaId, "item-2")
     }
 
+    // A press on a card is the card's own, but a drag that starts on one still moves the row,
+    // and opens nothing.
+    function test_a_row_can_be_dragged_by_a_card_and_the_drag_opens_nothing() {
+        var page = makePage()
+        var stack = page.stackView
+        var row = shelf(page, "shelf_recent")
+        reveal(page, row)
+        verify(row.overflows)
+        var card = cardFor(row, "item-2")
+        verify(card !== null)
+        var start = row.list.contentX
+        var x = card.posterW / 2, y = card.posterH / 2
+        // sent to the row, which stays put, at the place the card is: the card moves with the drag
+        var at = card.mapToItem(row.list, x, y)
+        mousePress(row.list, at.x, at.y)
+        for (var moved = 10; moved <= 160; moved += 10) {
+            mouseMove(row.list, at.x - moved, at.y, 8)
+        }
+        mouseRelease(row.list, at.x - 160, at.y)
+        tryVerify(function() { return row.list.contentX > start + 40 })
+        wait(50)
+        compare(stack.depth, 1)                             // the drag opened no title
+        compare(apiClient.plays, 0)
+    }
+
     function test_a_rows_arrows_show_what_does_not_fit() {
         var page = makePage()
         var row = shelf(page, "shelf_recent")
@@ -954,7 +980,7 @@ TestCase {
         verify(!child(page, "libraryScanEmpty").visible)    // not said before the list has come
         apiClient.answer(apiClient.fetchTicket)             // and the library is still empty
         verify(child(page, "libraryScanEmpty").visible)
-        compare(child(page, "libraryScanEmpty").text, "The scan finished and found nothing. Check the library folders in Settings.")
+        compare(child(page, "libraryScanEmpty").text, "The scan finished and found nothing. Check the folders the server is set to look in.")
         page.refresh()                                      // a later refresh: the note and the line stay as they are
         verify(button.visible)
         verify(child(page, "libraryScanEmpty").visible)

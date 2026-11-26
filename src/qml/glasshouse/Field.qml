@@ -16,6 +16,10 @@ Item {
     property int fieldH: 32
     property bool clearable: false          // a small x that empties the field, shown while it has text
     signal edited(string text)              // the person changed the text (typing, pasting, the x)
+    signal accepted()                       // Return or Enter was pressed in the field
+    signal cancelled()                      // Escape was pressed in the field
+    property string name: ""                // what the field is, for a screen reader, when it has no label
+    function takeFocus() { input.forceActiveFocus() }
     function clear() { input.text = ""; root.edited("") }
     implicitWidth: 240
     implicitHeight: (label !== "" ? 22 : 0) + fieldH + (error !== "" ? 22 : 0)
@@ -57,7 +61,11 @@ Item {
             anchors.leftMargin: root.icon !== "" ? 30 : 11
             anchors.rightMargin: root.clearable && input.text !== "" ? 30 : 11
             onTextEdited: root.edited(text)
+            onAccepted: root.accepted()
+            Keys.onEscapePressed: function(event) { root.cancelled(); event.accepted = false }
             activeFocusOnTab: true                  // reachable with Tab, as a system text field is
+            Accessible.role: Accessible.EditableText
+            Accessible.name: root.label !== "" ? root.label : root.name !== "" ? root.name : root.placeholder
             anchors.verticalCenter: parent.verticalCenter
             readonly property bool secret: echoMode === TextInput.Password
             color: Tokens.text; renderType: Tokens.textRender
@@ -80,11 +88,22 @@ Item {
             width: 1.5; height: 16; radius: 1; color: Tokens.accentText
         }
         HoverHandler { id: hover; enabled: root.enabled; cursorShape: Qt.IBeamCursor }
+        // A click anywhere in the box, not only on the line of text, puts the keyboard in it.
+        // It takes the press for itself where the press is on the box, so that nothing under
+        // the field gets it too; but never from the text, which needs the press and what
+        // follows it to place the cursor and to select by dragging.
+        TapHandler {
+            enabled: root.enabled
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            grabPermissions: PointerHandler.CanTakeOverFromHandlersOfDifferentType | PointerHandler.ApprovesTakeOverByAnything
+            onTapped: input.forceActiveFocus()
+        }
         IconBtn {
             objectName: "fieldClear"
             visible: root.clearable && input.text !== ""
             anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter
             size: 22; iconSize: 11; iconStroke: 2.4; icon: "close"; color: Tokens.text2
+            label: "Clear"
             onClicked: root.clear()
         }
     }

@@ -107,6 +107,6 @@ Item {
     Txt { y: root.cardH + 9; width: root.cardW; text: root.title; font.pixelSize: Tokens.fsControl; font.weight: Font.DemiBold }
     Txt { objectName: "cardSub"; y: root.cardH + 27; width: root.cardW; text: root.sub; maximumLineCount: 1; font.pixelSize: Tokens.fsSmall; color: Tokens.text2 }
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-    TapHandler { id: tap; onTapped: root.clicked() }
+    TapHandler { id: tap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.clicked() }
     onLiftedChanged: if (!lifted) playLingers.restart()
 }

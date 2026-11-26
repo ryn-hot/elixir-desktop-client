@@ -1178,6 +1178,14 @@ int main(int argc, char *argv[]) {
   g_timings.insert("main_started_epoch_ms", QDateTime::currentMSecsSinceEpoch());
   QString server = QStringLiteral("http://127.0.0.1:44391");
   QString planPath;
+  // Who the sample person is: their role in the home and what they may do. A real sign-in
+  // learns these from the server and keeps them with the sign-in; the preview is handed a
+  // sign-in ready made, so it is handed these too. Without them the app would treat the person
+  // as someone who may do nothing, which no signed-in person is.
+  QString personRole;
+  QString personName;
+  QString personType;
+  QStringList personCapabilities;
   for (int i = 1; i < argc; ++i) {
     const QByteArray argument(argv[i]);
     const bool hasValue = i + 1 < argc;
@@ -1206,10 +1214,28 @@ int main(int argc, char *argv[]) {
       g.glasshouseLook = look == "glasshouse";
     } else if (argument == "--stay") {
       g.stay = true;
+    } else if (argument == "--person-role" && hasValue) {
+      personRole = QString::fromLatin1(argv[++i]);
+      static const QRegularExpression word(QStringLiteral("^[a-z_]{1,40}$"));
+      if (!word.match(personRole).hasMatch()) {
+        return fail("--person-role must be a word such as owner or viewer");
+      }
+    } else if (argument == "--person-name" && hasValue) {
+      personName = QString::fromUtf8(argv[++i]).left(80);
+    } else if (argument == "--person-type" && hasValue) {
+      personType = QString::fromLatin1(argv[++i]).left(40);
+    } else if (argument == "--person-capabilities" && hasValue) {
+      static const QRegularExpression words(QStringLiteral("^[a-z_]{1,60}(,[a-z_]{1,60})*$"));
+      const QString list = QString::fromLatin1(argv[++i]);
+      if (!list.isEmpty() && !words.match(list).hasMatch()) {
+        return fail("--person-capabilities must be words joined by commas");
+      }
+      personCapabilities = list.split(',', Qt::SkipEmptyParts);
     } else {
       std::fprintf(stderr,
                    "usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] "
                    "[--signed-out] [--look classic|glasshouse] "
+                   "[--person-role ROLE --person-capabilities A,B --person-name NAME --person-type TYPE] "
                    "[--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]\n"
                    "Start it through docs/client-contract/standin/preview.py.\n");
       return 2;
@@ -1310,6 +1336,18 @@ int main(int argc, char *argv[]) {
     preferences.setValue("session/baseUrl", serverText);
     preferences.setValue("session/registryUrl", serverText);
     preferences.setValue("appearance/glasshouse", g.glasshouseLook);
+    if (!g.signedOut && !personRole.isEmpty()) {
+      // Where the app keeps what it learned at sign-in, for this server.
+      const QString account = credentialAccountForServer(serverText);
+      const auto key = [&account](const char *name) {
+        return QStringLiteral("session/accounts/%1/%2").arg(account, QLatin1String(name));
+      };
+      preferences.setValue(key("homeRole"), personRole);
+      preferences.setValue(key("capabilities"), personCapabilities);
+      preferences.setValue(key("capabilityRevision"), 1);
+      preferences.setValue(key("activeProfileName"), personName);
+      preferences.setValue(key("activeProfileType"), personType);
+    }
     preferences.sync();
     if (preferences.status() != QSettings::NoError) {
       return fail("the private settings file could not be written");
@@ -1331,7 +1369,10 @@ int main(int argc, char *argv[]) {
   }
 
   std::fprintf(stdout, "preview: server %s, private folder %s, %s\n", qPrintable(serverText),
-               qPrintable(g.root), g.signedOut ? "signed out" : "signed in as the sample person");
+               qPrintable(g.root),
+               g.signedOut ? "signed out"
+                           : personRole.isEmpty() ? "signed in as the sample person"
+                                                  : qPrintable(QStringLiteral("signed in as %1 (%2)").arg(personName, personRole)));
   std::fflush(stdout);
 
   int applicationArgc = 1;

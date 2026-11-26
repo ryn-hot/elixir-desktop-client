@@ -1,0 +1,60 @@
+import QtQuick
+import ".."
+import "../Plain.js" as Plain
+
+// What a group shows in place of settings it could not show yet: a quiet "Loading" while the
+// first answer is on its way (after a moment, so a quick answer shows nothing), or what went
+// wrong with "Try again". Once a group has its settings it keeps showing them while it asks
+// again, so this is only ever seen before the first answer.
+Item {
+    id: root
+    property bool loading: false
+    property bool failed: false
+    property string loadingWords: "Loading…"
+    property string failedWords: "Could not load these settings."
+    property string detail: ""             // the message the client reported for the failure
+    readonly property string why: Plain.reason(detail)
+    property bool late: false              // loading for long enough to say so
+    signal again()
+    readonly property bool shown: failed || (loading && late)
+    objectName: "loadNotice"
+    width: parent ? parent.width : 0
+    visible: shown
+    height: shown ? 64 : 0
+    onLoadingChanged: {
+        late = false
+        if (loading) {
+            lateTimer.restart()
+        } else {
+            lateTimer.stop()
+        }
+    }
+    Component.onCompleted: if (loading) lateTimer.restart()
+    Timer { id: lateTimer; interval: 250; onTriggered: root.late = root.loading }
+
+    Row {
+        visible: root.loading && !root.failed && root.late
+        x: 2; y: 8; spacing: 9
+        Spinner { size: 15; color: Tokens.text2; anchors.verticalCenter: parent.verticalCenter }
+        Txt { objectName: "loadNoticeLoading"; text: root.loadingWords; font.pixelSize: Tokens.fsControl; color: Tokens.text2; anchors.verticalCenter: parent.verticalCenter }
+    }
+    Item {
+        visible: root.failed
+        width: parent.width; height: 48
+        Icon { x: 2; y: 9; name: "warning"; size: 15; color: Tokens.redText; strokeWidth: 2.0 }
+        Txt {
+            objectName: "loadNoticeFailed"
+            x: 26; y: 7; width: parent.width - 26 - retry.width - 14
+            text: root.why !== "" ? root.failedWords + " " + root.why : root.failedWords
+            font.pixelSize: Tokens.fsControl; color: Tokens.text
+            wrapMode: Text.WordWrap; elide: Text.ElideNone; maximumLineCount: 2
+        }
+        Btn {
+            id: retry
+            objectName: "loadNoticeAgain"
+            anchors.right: parent.right; y: 2
+            text: "Try again"; busy: root.loading
+            onClicked: root.again()
+        }
+    }
+}

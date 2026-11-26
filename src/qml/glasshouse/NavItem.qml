@@ -36,5 +36,6 @@ Item {
         text: root.badge > 99 ? "99+" : String(root.badge)   // as the classic sidebar caps it
     }
     HoverHandler { id: hover }
-    TapHandler { id: tap; onTapped: root.clicked() }
+    // takes the press for itself, so a question or a menu open over the window can keep it away
+    TapHandler { id: tap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.clicked() }
 }

@@ -131,6 +131,10 @@ public:
 
     Q_INVOKABLE void clearAuth();
     Q_INVOKABLE void clearControlPlaneAuth();
+    // The formats the built-in player can play. Settings uses these to offer a way back
+    // after the three lists were changed by hand.
+    Q_INVOKABLE bool playbackFormatsAreBuiltIn() const;
+    Q_INVOKABLE void restoreBuiltInPlaybackFormats();
 
 signals:
     void baseUrlChanged();

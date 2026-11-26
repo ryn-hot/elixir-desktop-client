@@ -123,8 +123,14 @@ private slots:
     void signingOutCancelsAnAskForEpisodeNames();
     void signingOutWhileAnAskForEpisodeNamesWaitsIsHeardByNobody();
     void aFailedRenewalFailsAnAskForEpisodeNamesQuietly();
+    void aRouteChangeCanKeepTheRouteSettings();
+    void aRouteChangeLeavesOutEmptyAndUnknownSettings();
+    void theOlderRouteChangesSendOnlyWhatTheySentBefore();
+    void aRouteChangeWithoutRouteOrKindSendsNothing();
+    void aRouteChangeAndItsRefreshFinishATicketOnce();
 
 private:
+    QList<QJsonObject> routeBodies() const;
     LocalHttpServer *m_server = nullptr;
     ApiClient *m_client = nullptr;
     Answers m_answers;
@@ -951,6 +957,148 @@ void RequestTicketTests::aScreenGetsBackTheTicketNumberItWasGiven() {
     QVERIFY(screen->property("mine").toDouble() > 3.0);
     QTRY_VERIFY_WITH_TIMEOUT(screen->property("same").toBool(), kWait);
     QVERIFY(screen->property("sameInResult").toBool());
+}
+
+namespace {
+
+const QByteArray kTorrentRoute = "/api/v1/download-broker/routes/downloaders.torrent.default";
+
+}  // namespace
+
+// The bodies of every route change sent so far, oldest first.
+QList<QJsonObject> RequestTicketTests::routeBodies() const {
+    QList<QJsonObject> bodies;
+    for (const LocalHttpRequest &request : m_server->requests()) {
+        if (request.method == "PUT" && request.path == kTorrentRoute) {
+            bodies.append(QJsonDocument::fromJson(request.body).object());
+        }
+    }
+    return bodies;
+}
+
+// The server replaces a route's whole binding on every change. A screen hands the route's own
+// record back, so the folder, category, network profile and pinned provider survive.
+void RequestTicketTests::aRouteChangeCanKeepTheRouteSettings() {
+    const QVariantMap record{
+        {"logicalId", "downloaders.torrent.default"},
+        {"ownerId", "default"},
+        {"bindingKind", "managed_protected"},
+        {"providerId", "40000000-0000-4000-8000-000000000004"},
+        {"profileId", "vpn-1"},
+        {"category", "movies"},
+        {"downloadPath", "/downloads/movies"},
+        {"allowSharedPath", true},
+        {"status", "selected"},
+        {"blocker", QVariant()},
+    };
+    m_client->updateDownloadBrokerRouteKeeping(
+        QStringLiteral("downloaders.torrent.default"), QStringLiteral("external"), QStringLiteral("default"), record);
+    QTRY_COMPARE_WITH_TIMEOUT(m_server->count("/api/v1/download-broker/routes"), 1, kWait);
+    const QList<QJsonObject> bodies = routeBodies();
+    QCOMPARE(bodies.size(), 1);
+    QCOMPARE(bodies.first(), (QJsonObject{
+                                 {"bindingKind", "external"},
+                                 {"providerId", "40000000-0000-4000-8000-000000000004"},
+                                 {"profileId", "vpn-1"},
+                                 {"category", "movies"},
+                                 {"downloadPath", "/downloads/movies"},
+                                 {"allowSharedPath", true},
+                             }));
+
+    // An extension's own route carries its owner; the owner in keep never wins.
+    m_client->updateDownloadBrokerRouteKeeping(
+        QStringLiteral("downloaders.torrent.default"), QStringLiteral(" debrid "), QStringLiteral(" ext.one "),
+        QVariantMap{{"ownerId", "ext.other"}, {"bindingKind", "auto"}, {"category", "ext-one-torrent"}});
+    QTRY_COMPARE_WITH_TIMEOUT(routeBodies().size(), 2, kWait);
+    QCOMPARE(routeBodies().at(1), (QJsonObject{
+                                      {"bindingKind", "debrid"},
+                                      {"ownerId", "ext.one"},
+                                      {"category", "ext-one-torrent"},
+                                  }));
+}
+
+void RequestTicketTests::aRouteChangeLeavesOutEmptyAndUnknownSettings() {
+    m_client->updateDownloadBrokerRouteKeeping(
+        QStringLiteral("downloaders.torrent.default"), QStringLiteral("auto"), QStringLiteral("default"),
+        QVariantMap{
+            {"providerId", QVariant()},
+            {"profileId", ""},
+            {"category", "  "},
+            {"allowSharedPath", false},
+            {"somethingElse", "ignored"},
+            {"candidates", QVariantList{1, 2}},
+        });
+    QTRY_COMPARE_WITH_TIMEOUT(routeBodies().size(), 1, kWait);
+    QCOMPARE(routeBodies().first(), (QJsonObject{{"bindingKind", "auto"}}));
+
+    m_client->updateDownloadBrokerRouteKeeping(
+        QStringLiteral("downloaders.torrent.default"), QStringLiteral("auto"), QString(), QVariantMap());
+    QTRY_COMPARE_WITH_TIMEOUT(routeBodies().size(), 2, kWait);
+    QCOMPARE(routeBodies().at(1), (QJsonObject{{"bindingKind", "auto"}}));
+}
+
+void RequestTicketTests::theOlderRouteChangesSendOnlyWhatTheySentBefore() {
+    m_client->updateDownloadBrokerRoute(QStringLiteral("downloaders.torrent.default"), QStringLiteral("external"));
+    QTRY_COMPARE_WITH_TIMEOUT(routeBodies().size(), 1, kWait);
+    m_client->updateDownloadBrokerRouteForOwner(
+        QStringLiteral("downloaders.torrent.default"), QStringLiteral("external"), QStringLiteral("default"));
+    QTRY_COMPARE_WITH_TIMEOUT(routeBodies().size(), 2, kWait);
+    m_client->updateDownloadBrokerRouteForOwner(
+        QStringLiteral("downloaders.torrent.default"), QStringLiteral("debrid"), QStringLiteral("ext.one"));
+    QTRY_COMPARE_WITH_TIMEOUT(routeBodies().size(), 3, kWait);
+    const QList<QJsonObject> bodies = routeBodies();
+    QCOMPARE(bodies.at(0), (QJsonObject{{"bindingKind", "external"}}));
+    QCOMPARE(bodies.at(1), (QJsonObject{{"bindingKind", "external"}}));
+    QCOMPARE(bodies.at(2), (QJsonObject{{"bindingKind", "debrid"}, {"ownerId", "ext.one"}}));
+}
+
+void RequestTicketTests::aRouteChangeWithoutRouteOrKindSendsNothing() {
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    const QVariantMap keep{{"category", "movies"}};
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->updateDownloadBrokerRouteKeeping(QStringLiteral("  "), QStringLiteral("external"), QString(), keep);
+    m_client->endRequestTicket(ticket);
+    m_client->updateDownloadBrokerRouteKeeping(
+        QStringLiteral("downloaders.torrent.default"), QString(), QString(), keep);
+    // The older call, for comparison.
+    m_client->updateDownloadBrokerRouteForOwner(QString(), QStringLiteral("external"), QString());
+
+    QCOMPARE(failures.count(), 3);
+    for (const QList<QVariant> &failure : failures) {
+        QCOMPARE(failure.at(0).toString(), QStringLiteral("/api/v1/download-broker/routes"));
+        QCOMPARE(failure.at(1).toString(), QStringLiteral("Route and binding kind are required."));
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    const QVariantMap result = resultOf(finished);
+    QCOMPARE(result.value("ok").toBool(), false);
+    QCOMPARE(result.value("requests").toInt(), 0);
+    QCOMPARE(result.value("failed").toInt(), 1);
+    QTest::qWait(50);
+    QCOMPARE(m_server->requests().size(), 0);
+}
+
+void RequestTicketTests::aRouteChangeAndItsRefreshFinishATicketOnce() {
+    m_answers.byPath.insert("/api/v1/download-broker/routes", {200, R"({"routes":[]})", 0, true});
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->updateDownloadBrokerRouteKeeping(
+        QStringLiteral("downloaders.torrent.default"), QStringLiteral("external"), QStringLiteral("default"),
+        QVariantMap{{"category", "movies"}});
+    m_client->endRequestTicket(ticket);
+
+    QTRY_COMPARE_WITH_TIMEOUT(m_server->held(), 1, kWait);
+    QTest::qWait(50);
+    QCOMPARE(finished.count(), 0);  // the refreshed list is still on its way
+    m_server->release();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(ticketOf(finished), ticket);
+    QCOMPARE(finished.first().at(1).toBool(), true);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 2);
+    QCOMPARE(m_server->count(kTorrentRoute), 1);
+    QCOMPARE(m_server->count("/api/v1/download-broker/routes"), 1);
+    QTest::qWait(100);
+    QCOMPARE(finished.count(), 1);
 }
 
 #include "RequestTicketTests.moc"

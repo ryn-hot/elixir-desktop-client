@@ -1,0 +1,158 @@
+import QtQuick
+
+// A stand-in for apiClient in the tests of the rebuilt Settings screen: everything any of the
+// screen's stores reads, listens to or calls. Every call only notes itself (see TicketClient);
+// the test gives the server's answer.
+//
+// To give an answer the way the real client does, put the new values in with `says()` and then
+// answer the ticket:
+//     apiClient.says({ networkProtectionStatus: { state: "protected" } })
+//     apiClient.answer()
+// `says()` matters because the real client tells of several values through one shared signal
+// (everything about download protection and the download routes through
+// networkProtectionChanged, the graphics card through playbackHardwareChanged, the add-ons
+// through extensionsCatalogChanged), and the stores listen to those. Setting a property by hand
+// does not send them.
+//
+// A test adds what only it needs when it declares the client:
+//     Support.SettingsClient { id: apiClient; property int refusals: 0 }
+TicketClient {
+    id: root
+    property string activeProfileId: "profile-1"
+    onActiveProfileIdChanged: sessionStateChanged()      // as the real client: another profile is a change of session
+    signal requestFailedDetailed(string endpoint, var error)
+    // As the real client: with a sign-in, log-out is a request to the server; with the sign-in
+    // already forgotten it sends nothing and drops every request that is under way, a renewal
+    // of the sign-in among them.
+    property int dropped: 0
+    function logout() {
+        if (authToken !== "") {
+            note("logout", [])
+            return
+        }
+        dropped += 1
+        refreshInFlight = false
+    }
+
+    // ---- playback and the library ----
+    property var playbackInteractionPreferences: ({})
+    function fetchPlaybackInteractionPreferences() { note("fetchPlaybackInteractionPreferences", []) }
+    function updatePlaybackInteractionPreferences(change) { note("updatePlaybackInteractionPreferences", [change]) }
+    function runScan(forceMetadata) { note("runScan", [forceMetadata]) }
+    signal scanCompleted()
+
+    // ---- download protection, adding a VPN, where each download goes ----
+    property var networkProtectionStatus: ({})
+    property var networkProtectionProfiles: ({})
+    property var networkProtectionWarpDiagnostics: ({})
+    property var networkProtectionListenPortSyncPlan: ({})
+    property var networkProtectionSwitchResult: ({})
+    property var networkProtectionProviderPresets: ({})
+    property var networkProtectionImportResult: ({})
+    property var downloadBrokerRoutes: ({})
+    signal networkProtectionChanged()
+    function fetchNetworkProtectionStatus() { note("fetchNetworkProtectionStatus", []) }
+    function fetchNetworkProtectionProfiles() { note("fetchNetworkProtectionProfiles", []) }
+    function fetchNetworkProtectionWarpDiagnostics() { note("fetchNetworkProtectionWarpDiagnostics", []) }
+    function fetchNetworkProtectionListenPortSyncPlan() { note("fetchNetworkProtectionListenPortSyncPlan", []) }
+    function fetchNetworkProtectionProviderPresets() { note("fetchNetworkProtectionProviderPresets", []) }
+    function fetchDownloadBrokerRoutes() { note("fetchDownloadBrokerRoutes", []) }
+    function applyFirstRunDownloadSetup(choice) { note("applyFirstRunDownloadSetup", [choice]) }
+    function switchNetworkProtectionProfile(id, apply) { note("switchNetworkProtectionProfile", [id, apply]) }
+    function resetCloudflareWarpProfile(recreate) { note("resetCloudflareWarpProfile", [recreate]) }
+    function applyNetworkProtectionListenPortSync() { note("applyNetworkProtectionListenPortSync", []) }
+    function importWireGuardProfileWithOptions(name, config, provider, port, protocol, source) {
+        note("importWireGuardProfileWithOptions", [name, config, provider, port, protocol, source])
+    }
+    function importOpenVpnProfileWithOptions(name, config, username, password, provider, port, protocol, source) {
+        note("importOpenVpnProfileWithOptions", [name, config, username, password, provider, port, protocol, source])
+    }
+    function updateDownloadBrokerRouteKeeping(logicalId, bindingKind, ownerId, keep) {
+        note("updateDownloadBrokerRouteKeeping", [logicalId, bindingKind, ownerId, keep])
+    }
+
+    // ---- where titles come from, the language of downloads, the sources, the add-ons ----
+    property var mediaManagerPreferences: ({})
+    property var extensionsInstalled: []
+    property string extensionsLastRefreshedAt: ""
+    property string extensionsLastRefreshSuccessAt: ""
+    property string extensionsLastRefreshError: ""
+    signal extensionsCatalogChanged()
+    function fetchManagerPreferences() { note("fetchManagerPreferences", []) }
+    function updateManagerPreferences(movie, series, anime, movieSource, seriesSource, animeSource, language) {
+        note("updateManagerPreferences", [movie, series, anime, movieSource, seriesSource, animeSource, language])
+    }
+    function updateStreamHttpEgressPolicy(policy) { note("updateStreamHttpEgressPolicy", [policy]) }
+    function fetchExtensionsCatalog() { note("fetchExtensionsCatalog", []) }
+    function refreshExtensionsCatalog() { note("refreshExtensionsCatalog", []) }
+    function setExtensionInstanceEnabled(instanceId, enabled) { note("setExtensionInstanceEnabled", [instanceId, enabled]) }
+
+    // ---- what the server's hardware can do ----
+    property var playbackHardwareReadiness: ({})
+    property var playbackHardwareWarnings: []
+    property var animeInferenceSettings: ({})
+    signal playbackHardwareChanged()
+    function refreshPlaybackHardwareStatus(diagnostics) { note("refreshPlaybackHardwareStatus", [diagnostics]) }
+    function fetchAnimeInferenceSettings() { note("fetchAnimeInferenceSettings", []) }
+    function setAnimeInferenceSlowHardwareEnabled(enabled) { note("setAnimeInferenceSlowHardwareEnabled", [enabled]) }
+
+    // ---- the Live TV block, whose state the page loads for it ----
+    property var liveEgressStatus: ({})
+    property bool liveEgressLoading: false
+    function fetchLiveEgressStatus() { note("fetchLiveEgressStatus", []) }
+
+    // ---- videos playing now ----
+    property var playbackAdminDiagnostics: ({})
+    property bool playbackAdminDiagnosticsLoading: false
+    function fetchPlaybackAdminDiagnostics() { note("fetchPlaybackAdminDiagnostics", []) }
+    function stopPlaybackAdminSession(id) { note("stopPlaybackAdminSession", [id]) }
+
+    // What the page itself asks for when it opens, for the lines in its list of groups: how
+    // downloads are protected and which sources work. A test of one group answers these with
+    // this and takes them out of the note, so that it counts only the group's own requests.
+    // Call it right after the page is made, before the group's own requests are answered.
+    function settleFacts() {
+        var names = ["fetchNetworkProtectionStatus", "fetchManagerPreferences"]
+        for (var i = 0; i < names.length; ++i) {
+            for (var c = 0; c < calls.length; ++c) {
+                if (calls[c].name === names[i] && waiting.indexOf(calls[c].ticket) >= 0) {
+                    answer(undefined, calls[c].ticket)
+                    break                               // the first of each is the page's own
+                }
+            }
+        }
+        var left = []
+        var taken = ({})
+        for (var k = 0; k < calls.length; ++k) {
+            if (names.indexOf(calls[k].name) >= 0 && taken[calls[k].name] !== true) {
+                taken[calls[k].name] = true
+                continue
+            }
+            left.push(calls[k])
+        }
+        calls = left
+    }
+
+    // The values the real client announces through a signal they share.
+    readonly property var sharedSignals: ({
+        "networkProtectionStatus": "networkProtectionChanged", "networkProtectionProfiles": "networkProtectionChanged",
+        "networkProtectionWarpDiagnostics": "networkProtectionChanged", "networkProtectionListenPortSyncPlan": "networkProtectionChanged",
+        "networkProtectionSwitchResult": "networkProtectionChanged", "networkProtectionProviderPresets": "networkProtectionChanged",
+        "networkProtectionImportResult": "networkProtectionChanged", "downloadBrokerRoutes": "networkProtectionChanged",
+        "playbackHardwareReadiness": "playbackHardwareChanged", "playbackHardwareWarnings": "playbackHardwareChanged",
+        "extensionsInstalled": "extensionsCatalogChanged"
+    })
+    // Takes new values from "the server" and sends the signals the real client would.
+    function says(values) {
+        var send = ({})
+        for (var name in values) {
+            root[name] = values[name]
+            if (sharedSignals[name] !== undefined) {
+                send[sharedSignals[name]] = true
+            }
+        }
+        for (var signalName in send) {
+            root[signalName]()
+        }
+    }
+}
