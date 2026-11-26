@@ -8,6 +8,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -112,6 +115,14 @@ private slots:
     void ticketsInsideTicketsKeepTheirOwnRequests();
     void endingTwiceOrEndingAnUnknownTicketIsHarmless();
     void existingSignalsAreUnchanged();
+    void aScreenGetsBackTheTicketNumberItWasGiven();
+    void episodeNamesComeOnTheirOwnSignal();
+    void aFailedAskForEpisodeNamesIsHeardOnlyByItsTicket();
+    void episodeNamesOfTheWrongShapeFailQuietly();
+    void aFailedAskForEpisodeNamesOutsideATicketIsHeardByNobody();
+    void signingOutCancelsAnAskForEpisodeNames();
+    void signingOutWhileAnAskForEpisodeNamesWaitsIsHeardByNobody();
+    void aFailedRenewalFailsAnAskForEpisodeNamesQuietly();
 
 private:
     LocalHttpServer *m_server = nullptr;
@@ -649,5 +660,297 @@ void RequestTicketTests::existingSignalsAreUnchanged() {
 }
 
 QTEST_GUILESS_MAIN(RequestTicketTests)
+
+// A card that says which episode a series stopped in asks for the season's episodes quietly:
+// the answer comes on a signal of its own, so a classic page that listens for episodes does not
+// take it for its own.
+void RequestTicketTests::episodeNamesComeOnTheirOwnSignal() {
+    m_answers.byPath.insert("/api/v1/library/seasons/season-2/episodes",
+                            {200, R"([{"id":"ep-3","season_number":2,"episode_number":3,"absolute_episode_number":null,"title":" Low Tide "},
+                                      {"id":"ep-4","season_number":2,"episode_number":4,"absolute_episode_number":16,"title":"The Night Market","runtime_seconds":2760},
+                                      {"season_number":2,"episode_number":5,"title":"No id"},
+                                      {"id":"ep-6","season_number":2,"episode_number":6,"title":null},
+                                      {"id":"ep-7","season_number":2,"episode_number":7,"title":"Part One\n  The Return"}])", 0});
+    QSignalSpy names(m_client, &ApiClient::episodeNamesReceived);
+    QSignalSpy episodes(m_client, &ApiClient::episodesReceived);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchEpisodeNames(QStringLiteral("season-2"));
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(m_server->count("/api/v1/library/seasons/season-2/episodes"), 1);
+    QCOMPARE(names.count(), 1);
+    QCOMPARE(episodes.count(), 0);          // the shared signal stays silent
+    QCOMPARE(failures.count(), 0);
+    QCOMPARE(names.first().at(0).toString(), QStringLiteral("season-2"));
+    const QVariantList rows = names.first().at(1).toList();
+    QCOMPARE(rows.size(), 4);               // the row with no id is left out
+    QCOMPARE(rows.at(3).toMap().value("title").toString(), QStringLiteral("Part One The Return"));   // on one line
+    const QVariantMap fourth = rows.at(1).toMap();
+    QCOMPARE(fourth.value("id").toString(), QStringLiteral("ep-4"));
+    QCOMPARE(fourth.value("season").toInt(), 2);
+    QCOMPARE(fourth.value("episode").toInt(), 4);
+    QCOMPARE(fourth.value("absolute").toInt(), 16);
+    QCOMPARE(fourth.value("title").toString(), QStringLiteral("The Night Market"));
+    QCOMPARE(fourth.size(), 5);             // the five values a card needs and no more
+    QCOMPARE(rows.at(0).toMap().value("absolute").toInt(), 0);
+    QCOMPARE(rows.at(0).toMap().value("title").toString(), QStringLiteral("Low Tide"));
+    QCOMPARE(rows.at(2).toMap().value("title").toString(), QString());
+    QCOMPARE(ticketOf(finished), ticket);
+    QCOMPARE(finished.first().at(1).toBool(), true);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 1);
+
+    // no season named: nothing is sent
+    QSignalSpy later(m_client, &ApiClient::requestFinished);
+    const quint64 empty = m_client->beginRequestTicket();
+    m_client->fetchEpisodeNames(QStringLiteral("  "));
+    m_client->endRequestTicket(empty);
+    QTRY_COMPARE_WITH_TIMEOUT(later.count(), 1, kWait);
+    QCOMPARE(resultOf(later).value("notSent").toBool(), true);
+}
+
+// The failure is the ticket's alone: no screen that listens to requestFailed hears of it.
+void RequestTicketTests::aFailedAskForEpisodeNamesIsHeardOnlyByItsTicket() {
+    m_answers.byPath.insert("/api/v1/library/seasons/season-2/episodes", {500, R"({"message":"The season could not be read."})", 0});
+    QSignalSpy names(m_client, &ApiClient::episodeNamesReceived);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy detailed(m_client, &ApiClient::requestFailedDetailed);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchEpisodeNames(QStringLiteral("season-2"));
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(names.count(), 0);
+    QCOMPARE(failures.count(), 0);
+    QCOMPARE(detailed.count(), 0);
+    QCOMPARE(finished.first().at(1).toBool(), false);
+    QCOMPARE(resultOf(finished).value("failed").toInt(), 1);
+    QCOMPARE(resultOf(finished).value("cancelled").toBool(), false);
+    const QVariantMap failure = resultOf(finished).value("failures").toList().value(0).toMap();
+    QCOMPARE(failure.value("endpoint").toString(), QStringLiteral("/api/v1/library/seasons/season-2/episodes"));
+    QCOMPARE(failure.value("message").toString(), QStringLiteral("The season could not be read."));
+
+    // The ordinary request for the same address still tells everyone, as it always has.
+    QSignalSpy again(m_client, &ApiClient::requestFinished);
+    const quint64 loud = m_client->beginRequestTicket();
+    m_client->fetchEpisodes(QStringLiteral("season-2"));
+    m_client->endRequestTicket(loud);
+    QTRY_COMPARE_WITH_TIMEOUT(again.count(), 1, kWait);
+    QCOMPARE(failures.count(), 1);
+    QCOMPARE(detailed.count(), 1);
+    QCOMPARE(resultOf(again).value("failed").toInt(), 1);
+}
+
+void RequestTicketTests::episodeNamesOfTheWrongShapeFailQuietly() {
+    // the default answer for this address is an object, not a list
+    QSignalSpy names(m_client, &ApiClient::episodeNamesReceived);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchEpisodeNames(QStringLiteral("season-9"));
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(names.count(), 0);
+    QCOMPARE(failures.count(), 0);
+    QCOMPARE(finished.first().at(1).toBool(), false);
+    const QVariantMap failure = resultOf(finished).value("failures").toList().value(0).toMap();
+    QCOMPARE(failure.value("endpoint").toString(), QStringLiteral("/api/v1/library/seasons/:id/episodes"));
+    QCOMPARE(failure.value("message").toString(), QStringLiteral("Episodes response was not a list."));
+}
+
+// What the client logs, so a test can wait until an answer has been handled without a signal
+// to wait for: the client logs each answer in the same step in which it deals with it.
+QStringList *g_logged = nullptr;
+void keepLog(QtMsgType, const QMessageLogContext &, const QString &message) {
+    if (g_logged) {
+        g_logged->append(message);
+    }
+}
+
+void RequestTicketTests::aFailedAskForEpisodeNamesOutsideATicketIsHeardByNobody() {
+    m_answers.byPath.insert("/api/v1/library/seasons/season-2/episodes", {404, R"({"message":"season not found"})", 0});
+    QSignalSpy names(m_client, &ApiClient::episodeNamesReceived);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy detailed(m_client, &ApiClient::requestFailedDetailed);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QStringList logged;
+    g_logged = &logged;
+    const QtMessageHandler before = qInstallMessageHandler(keepLog);
+    m_client->fetchEpisodeNames(QStringLiteral("season-2"));
+    const auto handled = [&logged]() {
+        for (const QString &line : logged) {
+            if (line.contains(QStringLiteral("API response")) && line.contains(QStringLiteral("seasons/season-2/episodes"))) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const bool seen = QTest::qWaitFor(handled, kWait);
+    qInstallMessageHandler(before);
+    g_logged = nullptr;
+    QVERIFY2(seen, "the client never logged the answer to the quiet request");
+    // The answer has been dealt with: nobody was told.
+    QCOMPARE(names.count(), 0);
+    QCOMPARE(failures.count(), 0);
+    QCOMPARE(detailed.count(), 0);
+    QCOMPARE(finished.count(), 0);
+}
+
+void RequestTicketTests::signingOutCancelsAnAskForEpisodeNames() {
+    m_answers.byPath.insert("/api/v1/library/seasons/season-2/episodes", {200, "[]", 0, true});
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy names(m_client, &ApiClient::episodeNamesReceived);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchEpisodeNames(QStringLiteral("season-2"));
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(m_server->count("/api/v1/library/seasons/season-2/episodes"), 1, kWait);
+
+    m_client->logout();
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() >= 1, kWait);
+    QHash<quint64, QVariantMap> results;
+    for (int i = 0; i < finished.count(); ++i) {
+        results.insert(ticketOf(finished, i), resultOf(finished, i));
+    }
+    QVERIFY(results.contains(ticket));
+    QCOMPARE(results.value(ticket).value("cancelled").toBool(), true);
+    QCOMPARE(results.value(ticket).value("failed").toInt(), 0);
+    QCOMPARE(names.count(), 0);
+    QCOMPARE(failures.count(), 0);
+}
+
+// The access token has run out, so the quiet request waits while the sign-in is renewed. The
+// renewal never answers and the person signs out. A loud request in that place tells every
+// screen "Signed out." (signingOutWhileARequestWaitsForARenewedSignInCancelsIt); this one tells nobody.
+void RequestTicketTests::signingOutWhileAnAskForEpisodeNamesWaitsIsHeardByNobody() {
+    m_answers.byPath.insert("/api/v1/auth/refresh", {200, renewedTokens(), 0, true});
+    m_client->setRefreshToken(QStringLiteral("refresh-1"));
+    m_client->setAccessTokenExpiresAt(QDateTime::currentDateTimeUtc().addSecs(-1).toString(Qt::ISODateWithMs));
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy detailed(m_client, &ApiClient::requestFailedDetailed);
+    QSignalSpy names(m_client, &ApiClient::episodeNamesReceived);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchEpisodeNames(QStringLiteral("season-2"));
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(m_server->held(), 1, kWait);   // the renewal is out, the quiet request waits
+    QCOMPARE(m_server->count("/api/v1/library/seasons/season-2/episodes"), 0);
+
+    m_client->logout();
+
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(ticketOf(finished), ticket);
+    const QVariantMap result = resultOf(finished);
+    QCOMPARE(result.value("cancelled").toBool(), true);
+    QCOMPARE(result.value("failed").toInt(), 0);
+    QCOMPARE(result.value("ok").toBool(), false);
+    QCOMPARE(failures.count(), 0);          // the whole point: no screen hears "Signed out." for it
+    QCOMPARE(detailed.count(), 0);
+    QCOMPARE(names.count(), 0);
+    m_server->release();
+    QTest::qWait(100);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(failures.count(), 0);
+}
+
+// The renewal is refused. A loud request then reports through requestFailed; the quiet one
+// fails its ticket and tells no screen. Signing out happens all the same.
+void RequestTicketTests::aFailedRenewalFailsAnAskForEpisodeNamesQuietly() {
+    m_answers.byPath.insert("/api/v1/auth/refresh", {401, R"({"message":"Refresh token was revoked."})", 0});
+    m_client->setRefreshToken(QStringLiteral("refresh-1"));
+    m_client->setAccessTokenExpiresAt(QDateTime::currentDateTimeUtc().addSecs(-1).toString(Qt::ISODateWithMs));
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy expired(m_client, &ApiClient::authExpired);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+    QSignalSpy detailed(m_client, &ApiClient::requestFailedDetailed);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->fetchEpisodeNames(QStringLiteral("season-2"));
+    m_client->endRequestTicket(ticket);
+
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(finished.first().at(1).toBool(), false);
+    const QVariantMap result = resultOf(finished);
+    QCOMPARE(result.value("requests").toInt(), 1);
+    QCOMPARE(result.value("failed").toInt(), 1);
+    const QVariantMap failure = result.value("failures").toList().value(0).toMap();
+    QCOMPARE(failure.value("endpoint").toString(), QStringLiteral("/api/v1/library/seasons/season-2/episodes"));
+    QCOMPARE(failure.value("message").toString(), QStringLiteral("Refresh token was revoked."));
+    QCOMPARE(expired.count(), 1);           // the sign-in is over for everyone, as before
+    // The refused renewal is announced as it always was, under its own address. The quiet
+    // request that was waiting for it is announced to no screen.
+    for (const QList<QVariant> &told : failures) {
+        QVERIFY2(!told.at(0).toString().contains(QStringLiteral("/library/seasons/")), qPrintable(told.at(0).toString()));
+    }
+    for (const QList<QVariant> &told : detailed) {
+        QVERIFY2(!told.at(0).toString().contains(QStringLiteral("/library/seasons/")), qPrintable(told.at(0).toString()));
+    }
+    QCOMPARE(m_server->count("/api/v1/library/seasons/season-2/episodes"), 0);
+
+    // The same with the ordinary request, to show the difference is the quiet one's: it is announced.
+    m_client->setAuthToken(QStringLiteral("access-1"));
+    m_client->setRefreshToken(QStringLiteral("refresh-1"));
+    m_client->setAccessTokenExpiresAt(QDateTime::currentDateTimeUtc().addSecs(-1).toString(Qt::ISODateWithMs));
+    failures.clear();
+    QSignalSpy again(m_client, &ApiClient::requestFinished);
+    const quint64 loud = m_client->beginRequestTicket();
+    m_client->fetchEpisodes(QStringLiteral("season-2"));
+    m_client->endRequestTicket(loud);
+    QTRY_COMPARE_WITH_TIMEOUT(again.count(), 1, kWait);
+    bool announced = false;
+    for (const QList<QVariant> &told : failures) {
+        announced = announced || told.at(0).toString() == QStringLiteral("/api/v1/library/seasons/season-2/episodes");
+    }
+    QVERIFY(announced);
+}
+
+// A screen keeps the number beginRequestTicket gave it and compares it with the one
+// requestFinished carries. Both cross from C++ (a 64-bit count) into QML (a number), so the
+// comparison is made here in QML, as a screen makes it.
+void RequestTicketTests::aScreenGetsBackTheTicketNumberItWasGiven() {
+    QQmlEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("apiClient"), m_client);
+    QQmlComponent component(&engine);
+    component.setData(R"QML(
+        import QtQml
+        QtObject {
+            id: screen
+            property double mine: 0
+            property int answers: 0
+            property bool same: false
+            property bool sameInResult: false
+            function ask() {
+                mine = apiClient.beginRequestTicket()
+                apiClient.fetchLibrary()
+                apiClient.endRequestTicket(mine)
+            }
+            property Connections listener: Connections {
+                target: apiClient
+                function onRequestFinished(ticket, ok, result) {
+                    screen.answers += 1
+                    screen.same = ticket === screen.mine
+                    screen.sameInResult = result.ticket === screen.mine
+                }
+            }
+        }
+    )QML", QUrl(QStringLiteral("test:/a-screen.qml")));
+    QTRY_VERIFY_WITH_TIMEOUT(component.status() != QQmlComponent::Loading, kWait);
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    std::unique_ptr<QObject> screen(component.create());
+    QVERIFY(screen);
+    // not the first ticket of the run: a few have been given out before
+    for (int i = 0; i < 3; ++i) {
+        m_client->endRequestTicket(m_client->beginRequestTicket());
+    }
+    QVERIFY(QMetaObject::invokeMethod(screen.get(), "ask"));
+    QVERIFY(screen->property("mine").toDouble() > 3.0);
+    QTRY_VERIFY_WITH_TIMEOUT(screen->property("same").toBool(), kWait);
+    QVERIFY(screen->property("sameInResult").toBool());
+}
 
 #include "RequestTicketTests.moc"

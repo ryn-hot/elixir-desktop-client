@@ -28,6 +28,10 @@ QList<int> changedRoles(const MediaItem &before, const MediaItem &after) {
     if (before.trackedByManager != after.trackedByManager) roles.append(MediaRoles::TrackedByManagerRole);
     if (before.canStopTracking != after.canStopTracking) roles.append(MediaRoles::CanStopTrackingRole);
     if (before.managerLabel != after.managerLabel) roles.append(MediaRoles::ManagerLabelRole);
+    if (before.resumeSeconds != after.resumeSeconds) roles.append(MediaRoles::ResumeSecondsRole);
+    if (before.durationSeconds != after.durationSeconds) roles.append(MediaRoles::DurationSecondsRole);
+    if (before.resumeEpisodeId != after.resumeEpisodeId) roles.append(MediaRoles::ResumeEpisodeIdRole);
+    if (before.resumeSeasonId != after.resumeSeasonId) roles.append(MediaRoles::ResumeSeasonIdRole);
     return roles;
 }
 
@@ -215,6 +219,14 @@ QVariant LibraryModel::data(const QModelIndex &index, int role) const {
             return item.canStopTracking;
         case MediaRoles::ManagerLabelRole:
             return item.managerLabel;
+        case MediaRoles::ResumeSecondsRole:
+            return item.resumeSeconds;
+        case MediaRoles::DurationSecondsRole:
+            return item.durationSeconds;
+        case MediaRoles::ResumeEpisodeIdRole:
+            return item.resumeEpisodeId;
+        case MediaRoles::ResumeSeasonIdRole:
+            return item.resumeSeasonId;
         default:
             return QVariant();
     }
@@ -237,6 +249,10 @@ QHash<int, QByteArray> LibraryModel::roleNames() const {
         {MediaRoles::TrackedByManagerRole, "trackedByManager"},
         {MediaRoles::CanStopTrackingRole, "canStopTracking"},
         {MediaRoles::ManagerLabelRole, "managerLabel"},
+        {MediaRoles::ResumeSecondsRole, "resumeSeconds"},
+        {MediaRoles::DurationSecondsRole, "durationSeconds"},
+        {MediaRoles::ResumeEpisodeIdRole, "resumeEpisodeId"},
+        {MediaRoles::ResumeSeasonIdRole, "resumeSeasonId"},
     };
 }
 
@@ -265,6 +281,10 @@ QVariantMap LibraryModel::get(int index) const {
         {"trackedByManager", item.trackedByManager},
         {"canStopTracking", item.canStopTracking},
         {"managerLabel", item.managerLabel},
+        {"resumeSeconds", item.resumeSeconds},
+        {"durationSeconds", item.durationSeconds},
+        {"resumeEpisodeId", item.resumeEpisodeId},
+        {"resumeSeasonId", item.resumeSeasonId},
     };
 }
 
@@ -473,7 +493,7 @@ MediaItem LibraryModel::itemFromVariant(const QVariantMap &map) const {
     item.runtimeSeconds = map.value("runtime_seconds").toInt();
     item.progress = map.value("progress").toDouble();
     const QVariantMap playbackState = map.value("playback_state").toMap();
-    if (item.progress <= 0.0 && !playbackState.isEmpty()) {
+    if (!playbackState.isEmpty()) {
         const double resumeSeconds = playbackState.value(
                                                 "resume_seconds",
                                                 playbackState.value("resumeSeconds"))
@@ -484,7 +504,18 @@ MediaItem LibraryModel::itemFromVariant(const QVariantMap &map) const {
                                                   .toDouble();
         const bool watched = playbackState.value("watched").toBool();
         if (!watched && resumeSeconds > 0.0 && durationSeconds > 0.0) {
-            item.progress = std::min(0.98, std::max(0.0, resumeSeconds / durationSeconds));
+            // Kept as they came, so a screen can say how much is left. For a series the
+            // server reports the episode playback stopped in.
+            item.resumeSeconds = int(resumeSeconds);
+            item.durationSeconds = int(durationSeconds);
+            // For a series the state is an episode's: keep which one, and its season.
+            if (playbackState.value("item_type", playbackState.value("itemType")).toString() == QLatin1String("episode")) {
+                item.resumeEpisodeId = playbackState.value("item_id", playbackState.value("itemId")).toString();
+                item.resumeSeasonId = playbackState.value("season_id", playbackState.value("seasonId")).toString();
+            }
+            if (item.progress <= 0.0) {
+                item.progress = std::min(0.98, std::max(0.0, resumeSeconds / durationSeconds));
+            }
         }
     }
     item.lastPlayedAt = playbackState.value(

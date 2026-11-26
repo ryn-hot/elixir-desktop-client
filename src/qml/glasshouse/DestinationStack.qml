@@ -17,6 +17,12 @@ StackView {
     property bool hasBase: false
     property bool seeded: false
     signal emptied()
+    // For the pages: the frame they are in (for toasts and for moving between places), and the
+    // page this look uses for the library, which the first-run check hands over to.
+    property Item frame: null
+    property var libraryPage: undefined
+    // A page drawn on the window's own wash says so; the stack's background then stays away.
+    readonly property bool seeThrough: currentItem !== null && currentItem.seeThrough === true
 
     initialItem: hasBase ? baseComponent : null
     onCurrentItemChanged: {
@@ -47,5 +53,7 @@ StackView {
 
     background: Rectangle {
         color: Theme.appBg
+        opacity: stack.seeThrough ? 0 : 1
+        Behavior on opacity { NumberAnimation { duration: 130 } }
     }
 }

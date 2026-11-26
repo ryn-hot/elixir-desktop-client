@@ -286,6 +286,12 @@ public:
     Q_INVOKABLE void fetchSeasons(const QString &seriesId);
     Q_INVOKABLE void fetchSeasonDetail(const QString &seasonId);
     Q_INVOKABLE void fetchEpisodes(const QString &seasonId);
+    // The numbers and names of a season's episodes, for a card that says which episode a series
+    // stopped in. The same request as fetchEpisodes, kept apart from it: the answer comes on
+    // episodeNamesReceived alone, and a failure reaches no shared signal (requestFailed,
+    // requestFailedDetailed), so no other screen takes it for its own. A request ticket still
+    // hears of the failure.
+    Q_INVOKABLE void fetchEpisodeNames(const QString &seasonId);
     Q_INVOKABLE void startPlayback(const QString &mediaItemId, const QString &preferredFileId);
     Q_INVOKABLE void startEpisodePlayback(const QString &mediaItemId, const QString &episodeId);
     Q_INVOKABLE void retryLastPlayback();
@@ -649,6 +655,9 @@ signals:
     void seasonsReceived(const QString &seriesId, const QVariantList &seasons);
     void seasonDetailReceived(const QString &seasonId, const QVariantMap &detail);
     void episodesReceived(const QString &seasonId, const QVariantList &episodes);
+    // One map per episode of the season: id, season, episode, absolute (0 when there is none), title
+    // (on one line; empty when the episode has none).
+    void episodeNamesReceived(const QString &seasonId, const QVariantList &episodes);
     void playbackStarted(const QVariantMap &info);
     void playbackFailed(const QVariantMap &error);
     void sessionPolled(const QVariantMap &info);
@@ -677,6 +686,7 @@ private:
         quint64 generation = 0;
         quint64 ticket = 0;
         bool ticketFollowUp = false;
+        bool quiet = false;     // a failure goes to onError and to its ticket, never to the shared signals
     };
 
     QString normalizeBaseUrl(const QString &value) const;
@@ -751,7 +761,8 @@ private:
         const QJsonObject &body,
         const SuccessHandler &onSuccess,
         const ErrorHandler &onError = ErrorHandler(),
-        bool allowNonJson = false);
+        bool allowNonJson = false,
+        bool quiet = false);
     void dispatchRequest(PendingRequest request);
     void queueForRefresh(PendingRequest request);
     void beginRefresh(bool restoring = false);

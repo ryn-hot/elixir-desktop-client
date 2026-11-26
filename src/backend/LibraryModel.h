@@ -23,7 +23,11 @@ namespace MediaRoles {
         UpdatedAtRole,
         TrackedByManagerRole,
         CanStopTrackingRole,
-        ManagerLabelRole
+        ManagerLabelRole,
+        ResumeSecondsRole,
+        DurationSecondsRole,
+        ResumeEpisodeIdRole,
+        ResumeSeasonIdRole
     };
 }
 

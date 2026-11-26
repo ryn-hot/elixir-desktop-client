@@ -239,7 +239,7 @@ if(BUILD_TESTING)
         PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/qml")
     target_link_libraries(elixir-auth-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
     target_include_directories(elixir-client-ticket-tests PRIVATE src tests)
-    target_link_libraries(elixir-client-ticket-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
+    target_link_libraries(elixir-client-ticket-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network Qt6::Qml)
     target_link_libraries(
         elixir-auth-real-server-tests
         PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
@@ -419,6 +419,14 @@ if(BUILD_TESTING)
         COMMAND elixir-client-qml-tests
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_GlasshouseFrame.qml")
     set_tests_properties(glasshouse-frame-qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+        TIMEOUT 60
+        LABELS "client;qml")
+    add_test(
+        NAME glasshouse-home-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_GlasshouseHome.qml")
+    set_tests_properties(glasshouse-home-qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 60
         LABELS "client;qml")

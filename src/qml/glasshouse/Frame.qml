@@ -98,7 +98,7 @@ Item {
     property var pageSources: ({
         "connect": "../views/ConnectServerView.qml",
         "setup": "../views/InitialHomeView.qml",
-        "library": "../views/HomeView.qml",
+        "library": "HomePage.qml",
         "live": "../views/LiveView.qml",
         "find_media": "../views/FindMediaView.qml",
         "acquisition": "../views/AcquisitionView.qml",
@@ -149,7 +149,9 @@ Item {
         if (stacks[id]) {
             return stacks[id]
         }
-        var stack = stackComponent.createObject(pages, { destination: id, hasBase: !isLibrary(id) })
+        var stack = stackComponent.createObject(pages, {
+            destination: id, hasBase: !isLibrary(id), frame: root, libraryPage: pageSource("library")
+        })
         var all = Object.assign({}, stacks)
         all[id] = stack
         stacks = all
@@ -159,6 +161,7 @@ Item {
 
     // Throws every page away and starts again at Home: the sign-in page when signed out.
     function resetAll(gate) {
+        episodeNames.forget()
         resetWaiting = false
         openWhenSignedIn = ""
         pagesServer = String(apiClient.baseUrl || "")
@@ -322,8 +325,11 @@ Item {
         }
         if (isLibrary(id) && !fresh) {
             // A click on a library entry has always asked for the library again. The page is
-            // kept now, and its rows update in place.
-            apiClient.fetchLibrary()
+            // kept now, and its rows update in place. A page that asks for itself whenever it is
+            // shown again is left to: it then knows which answer is its own.
+            if (topItem === null || typeof topItem.refresh !== "function") {
+                apiClient.fetchLibrary()
+            }
         }
     }
 
@@ -339,6 +345,18 @@ Item {
 
     function goHome() {
         showLibrarySection("all")
+    }
+
+    // A page's "See all" for a kind: that entry, at its list, whatever was last open over it.
+    function openLibraryList(section) {
+        var id = section === "all" ? "home" : section
+        // Back to the list first, while the entry is still out of sight: the list then asks for
+        // the library itself when it is shown, and the frame has nothing to ask for.
+        var stack = stacks[id]
+        if (id !== current && stack && stack.depth > 1 && apiClient.authToken !== "") {
+            stack.pop(stack.get(0, StackView.DontLoad), StackView.Immediate)
+        }
+        showLibrarySection(section)
     }
 
     function openInitialHome() {
@@ -445,6 +463,37 @@ Item {
         id: behind
         anchors.fill: parent
         Rectangle { anchors.fill: parent; color: Tokens.base }
+        // The picture of the page's featured title, when the page on top has one. It lies
+        // behind the glass, so the sidebar and toolbar frost it, under the wash, and moves with the page. The
+        // page only says which picture and how far it has scrolled; when the page goes, the
+        // picture it had fades out where it was.
+        HeroBackdrop {
+            id: pageBackdrop
+            objectName: "glasshouseBackdrop"
+            readonly property bool wanted: !root.covered && root.topItem !== null
+                                           && root.topItem.backdropSource !== undefined
+                                           && String(root.topItem.backdropSource) !== ""
+            property string shown: ""
+            property real shift: 0
+            // Each value stands by itself: whatever order Qt re-reads things in, a page that has
+            // no picture leaves the last one in place.
+            Binding {
+                target: pageBackdrop; property: "shown"; when: pageBackdrop.wanted; restoreMode: Binding.RestoreNone
+                value: root.topItem !== null && root.topItem.backdropSource !== undefined && String(root.topItem.backdropSource) !== ""
+                       ? String(root.topItem.backdropSource) : pageBackdrop.shown
+            }
+            Binding {
+                target: pageBackdrop; property: "shift"; when: pageBackdrop.wanted; restoreMode: Binding.RestoreNone
+                value: root.topItem !== null && root.topItem.backdropShift !== undefined ? root.topItem.backdropShift : pageBackdrop.shift
+            }
+            source: shown
+            width: behind.width; height: 430
+            y: -Math.round(shift)
+            fadeStart: 0.64; fadeEnd: 0.84
+            opacity: wanted ? 1 : 0
+            visible: opacity > 0 && y > -height
+            Behavior on opacity { NumberAnimation { duration: 130 } }
+        }
         // pools of colour, mostly behind the sidebar
         Glow { cx: 70; cy: 120; radius: 430; color: Qt.hsla(0.54, 0.80, 0.56, 0.34) }
         Glow { cx: 20; cy: behind.height * 0.62; radius: 400; color: Qt.hsla(0.62, 0.75, 0.50, 0.28) }
@@ -456,6 +505,7 @@ Item {
     Item {
         id: pages
         objectName: "glasshousePages"
+        clip: true                              // what a page scrolls out of sight takes no clicks under the glass
         x: root.covered ? 0 : Tokens.sidebarW
         y: root.covered ? root.topInset : Tokens.toolbarH
         width: parent.width - x
@@ -481,7 +531,9 @@ Item {
         x: Tokens.sidebarW
         width: parent.width - x
         source: behind
-        title: root.labels[root.lit] || ""
+        title: root.topItem !== null && root.topItem.pageTitle ? root.topItem.pageTitle : (root.labels[root.lit] || "")
+        // over a featured picture the bar is clearer, so the picture reads through the frost
+        tintOpacity: root.topItem !== null && root.topItem.toolbarTint !== undefined ? root.topItem.toolbarTint : 0.50
         canGoBack: root.currentStack !== null && root.currentStack.depth > 1 && !root.currentStack.busy
         searchVisible: root.topName === "homeView"
         searchPlaceholder: "Search your library"
@@ -519,6 +571,9 @@ Item {
         onDragStarted: if (root.Window.window) root.Window.window.startSystemMove()
     }
 
+    // One keeper of episode names for every page, so a page built again knows them at once.
+    property alias episodeNames: episodeNames
+    EpisodeNames { id: episodeNames }
     ToastHost {
         id: toasts
         source: behind

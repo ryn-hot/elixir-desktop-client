@@ -40,6 +40,9 @@ TestCase {
         signal scanCompleted()
         signal libraryReceived(var items)
         signal requestFailed(string endpoint, string error)
+        // what the frame's keeper of episode names listens for
+        signal requestFinished(double ticket, bool ok, var result)
+        signal episodeNamesReceived(string seasonId, var episodes)
         function fetchLibrary() { libraryFetches += 1 }
         function fetchMediaAcquisition() { acquisitionFetches += 1 }
         function fetchAcquisitionReleases(state, subscription, limit) { reviewFetches += 1 }
@@ -50,6 +53,7 @@ TestCase {
         onAuthTokenChanged: if (authToken !== "") refreshInFlight = false
         function runScan(forceMetadata) {}
         function startPlayback(mediaId, fileId) {}
+        function startEpisodePlayback(mediaId, episodeId) {}
     }
     QtObject {
         id: sessionManager

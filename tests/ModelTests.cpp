@@ -149,7 +149,7 @@ QList<QVariantList> contentsOf(QAbstractItemModel *model) {
     QList<QVariantList> rows;
     for (int i = 0; i < model->rowCount(); ++i) {
         QVariantList values;
-        for (int role = MediaRoles::IdRole; role <= MediaRoles::ManagerLabelRole; ++role) {
+        for (int role = MediaRoles::IdRole; role <= MediaRoles::ResumeSeasonIdRole; ++role) {   // every role, to the last
             values.append(model->index(i, 0).data(role));
         }
         rows.append(values);
@@ -308,6 +308,8 @@ private slots:
     void libraryEndsExactlyLikeAFreshModel();
     void libraryFallsBackToAResetWhenIdsCannotTellItemsApart();
     void libraryCountChangedFiresAfterEveryList();
+    void librarySaysWherePlaybackStoppedAndHowLongTheTitleIs();
+    void librarySaysWhichEpisodeASeriesStoppedIn();
     void libraryTakesInAListHandedOverWhileItIsBusy();
     void libraryWorstCaseStaysQuick();
 };
@@ -872,6 +874,138 @@ void ModelTests::libraryFirstListIsAResetAndLaterListsAreNot() {
     QCOMPARE(model.count(), 1);
 }
 
+// How far in and how long, kept as the server sent them, so a screen can say how much is left.
+// For a series the server reports the episode playback stopped in.
+// For a series in progress the server's list names the episode and its season by id. The model
+// keeps both, so a screen can ask for the episode's number and name.
+void ModelTests::librarySaysWhichEpisodeASeriesStoppedIn() {
+    LibraryModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    const auto stoppedIn = [](QVariantMap item, const QString &itemType, const QString &episode, const QVariant &season, bool watched = false) {
+        QVariantMap state = item.value(QStringLiteral("playback_state")).toMap();
+        state.insert(QStringLiteral("item_type"), itemType);
+        state.insert(QStringLiteral("item_id"), episode);
+        state.insert(QStringLiteral("season_id"), season);
+        state.insert(QStringLiteral("watched"), watched);
+        item.insert(QStringLiteral("playback_state"), state);
+        return item;
+    };
+    const QVariantMap show = libraryItem(QStringLiteral("b"), QStringLiteral("series"), QStringLiteral("B"), 2021,
+                                         QStringLiteral("2026-11-19 10:00:00"), 1380.0, QStringLiteral("2026-11-19 09:00:00"));
+    const QVariantMap film = libraryItem(QStringLiteral("a"), QStringLiteral("movie"), QStringLiteral("A"), 2020,
+                                         QStringLiteral("2026-11-20 10:00:00"), 1500.0, QStringLiteral("2026-11-20 09:00:00"));
+    QVariantList list{
+        stoppedIn(film, QStringLiteral("movie"), QStringLiteral("a"), QVariant()),
+        stoppedIn(show, QStringLiteral("episode"), QStringLiteral("ep-4"), QStringLiteral("season-2")),
+        libraryItem(QStringLiteral("c"), QStringLiteral("series"), QStringLiteral("C"), 2022, QStringLiteral("2026-11-18 10:00:00")),
+    };
+    model.setItems(list);
+    QCOMPARE(model.roleNames().value(MediaRoles::ResumeEpisodeIdRole), QByteArray("resumeEpisodeId"));
+    QCOMPARE(model.roleNames().value(MediaRoles::ResumeSeasonIdRole), QByteArray("resumeSeasonId"));
+    const QModelIndex second = model.index(1, 0);
+    QCOMPARE(second.data(MediaRoles::ResumeEpisodeIdRole).toString(), QStringLiteral("ep-4"));
+    QCOMPARE(second.data(MediaRoles::ResumeSeasonIdRole).toString(), QStringLiteral("season-2"));
+    QCOMPARE(model.get(1).value(QStringLiteral("resumeEpisodeId")).toString(), QStringLiteral("ep-4"));
+    QCOMPARE(model.get(1).value(QStringLiteral("resumeSeasonId")).toString(), QStringLiteral("season-2"));
+    // a film in progress names no episode, and a series nobody has started names none either
+    QCOMPARE(model.index(0, 0).data(MediaRoles::ResumeEpisodeIdRole).toString(), QString());
+    QCOMPARE(model.index(0, 0).data(MediaRoles::ResumeSeasonIdRole).toString(), QString());
+    QCOMPARE(model.index(2, 0).data(MediaRoles::ResumeEpisodeIdRole).toString(), QString());
+    QCOMPARE(model.get(0).value(QStringLiteral("resumeEpisodeId")).toString(), QString());
+
+    // The next episode of the same season: the row stays and says the episode changed, not the season.
+    Told told(&model);
+    QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+    list[1] = stoppedIn(show, QStringLiteral("episode"), QStringLiteral("ep-5"), QStringLiteral("season-2"));
+    model.setItems(list);
+    QCOMPARE(told.resets, 0);
+    QCOMPARE(changed.count(), 1);
+    const QList<int> roles = changed.first().at(2).value<QList<int>>();
+    QVERIFY(roles.contains(MediaRoles::ResumeEpisodeIdRole));
+    QVERIFY(!roles.contains(MediaRoles::ResumeSeasonIdRole));
+    QCOMPARE(second.data(MediaRoles::ResumeEpisodeIdRole).toString(), QStringLiteral("ep-5"));
+
+    // The same episode, said to be in another season: only the season is reported, and it is kept.
+    changed.clear();
+    list[1] = stoppedIn(show, QStringLiteral("episode"), QStringLiteral("ep-5"), QStringLiteral("season-3"));
+    model.setItems(list);
+    QCOMPARE(changed.count(), 1);
+    const QList<int> seasonOnly = changed.first().at(2).value<QList<int>>();
+    QVERIFY(seasonOnly.contains(MediaRoles::ResumeSeasonIdRole));
+    QVERIFY(!seasonOnly.contains(MediaRoles::ResumeEpisodeIdRole));
+    QCOMPARE(second.data(MediaRoles::ResumeSeasonIdRole).toString(), QStringLiteral("season-3"));
+    QCOMPARE(model.get(1).value(QStringLiteral("resumeSeasonId")).toString(), QStringLiteral("season-3"));
+
+    // An episode with no season named: the episode is kept, the season is empty.
+    list[1] = stoppedIn(show, QStringLiteral("episode"), QStringLiteral("ep-9"), QVariant());
+    model.setItems(list);
+    QCOMPARE(second.data(MediaRoles::ResumeEpisodeIdRole).toString(), QStringLiteral("ep-9"));
+    QCOMPARE(second.data(MediaRoles::ResumeSeasonIdRole).toString(), QString());
+
+    // Finished: nothing is in progress, so no episode is named.
+    list[1] = stoppedIn(show, QStringLiteral("episode"), QStringLiteral("ep-9"), QStringLiteral("season-2"), true);
+    model.setItems(list);
+    QCOMPARE(second.data(MediaRoles::ResumeEpisodeIdRole).toString(), QString());
+    QCOMPARE(second.data(MediaRoles::ResumeSeasonIdRole).toString(), QString());
+}
+
+void ModelTests::librarySaysWherePlaybackStoppedAndHowLongTheTitleIs() {
+    LibraryModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QVariantList list{
+        libraryItem(QStringLiteral("a"), QStringLiteral("movie"), QStringLiteral("A"), 2020, QStringLiteral("2026-11-20 10:00:00"),
+                    1500.0, QStringLiteral("2026-11-20 09:00:00")),
+        libraryItem(QStringLiteral("b"), QStringLiteral("series"), QStringLiteral("B"), 2021, QStringLiteral("2026-11-19 10:00:00")),
+    };
+    model.setItems(list);
+    QCOMPARE(model.roleNames().value(MediaRoles::ResumeSecondsRole), QByteArray("resumeSeconds"));
+    QCOMPARE(model.roleNames().value(MediaRoles::DurationSecondsRole), QByteArray("durationSeconds"));
+    const QModelIndex first = model.index(0, 0);
+    const QModelIndex second = model.index(1, 0);
+    QCOMPARE(first.data(MediaRoles::ResumeSecondsRole).toInt(), 1500);
+    QCOMPARE(first.data(MediaRoles::DurationSecondsRole).toInt(), 6000);
+    QCOMPARE(model.get(0).value(QStringLiteral("resumeSeconds")).toInt(), 1500);
+    QCOMPARE(model.get(0).value(QStringLiteral("durationSeconds")).toInt(), 6000);
+    QCOMPARE(first.data(MediaRoles::ProgressRole).toDouble(), 0.25);   // worked out from them, as before
+    QCOMPARE(second.data(MediaRoles::ResumeSecondsRole).toInt(), 0);   // nothing in progress: both are 0
+    QCOMPARE(second.data(MediaRoles::DurationSecondsRole).toInt(), 0);
+
+    // Playback moved on: the row stays and says which two values changed (and the fraction with them).
+    Told told(&model);
+    QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+    list[0] = libraryItem(QStringLiteral("a"), QStringLiteral("movie"), QStringLiteral("A"), 2020, QStringLiteral("2026-11-20 10:00:00"),
+                          3000.0, QStringLiteral("2026-11-20 09:00:00"));
+    model.setItems(list);
+    QCOMPARE(told.resets, 0);
+    QCOMPARE(changed.count(), 1);
+    const QList<int> roles = changed.first().at(2).value<QList<int>>();
+    QVERIFY(roles.contains(MediaRoles::ResumeSecondsRole));
+    QVERIFY(!roles.contains(MediaRoles::DurationSecondsRole));
+    QVERIFY(roles.contains(MediaRoles::ProgressRole));
+    QCOMPARE(first.data(MediaRoles::ResumeSecondsRole).toInt(), 3000);
+
+    // A finished title carries a state too, marked watched: nothing is in progress.
+    QVariantMap done = libraryItem(QStringLiteral("a"), QStringLiteral("movie"), QStringLiteral("A"), 2020,
+                                   QStringLiteral("2026-11-20 10:00:00"));
+    done.insert(QStringLiteral("playback_state"),
+                QVariantMap{{QStringLiteral("resume_seconds"), 5900.0}, {QStringLiteral("duration_seconds"), 6000.0},
+                            {QStringLiteral("watched"), true}});
+    list[0] = done;
+    model.setItems(list);
+    QCOMPARE(model.index(0, 0).data(MediaRoles::ResumeSecondsRole).toInt(), 0);
+    QCOMPARE(model.index(0, 0).data(MediaRoles::DurationSecondsRole).toInt(), 0);
+    QCOMPARE(model.index(0, 0).data(MediaRoles::ProgressRole).toDouble(), 0.0);
+
+    // The server's own fraction wins over the one worked out here, and the two values are kept beside it.
+    QVariantMap both = libraryItem(QStringLiteral("a"), QStringLiteral("movie"), QStringLiteral("A"), 2020,
+                                   QStringLiteral("2026-11-20 10:00:00"), 1500.0, QStringLiteral("2026-11-20 09:00:00"));
+    both.insert(QStringLiteral("progress"), 0.4);
+    list[0] = both;
+    model.setItems(list);
+    QCOMPARE(model.index(0, 0).data(MediaRoles::ProgressRole).toDouble(), 0.4);
+    QCOMPARE(model.index(0, 0).data(MediaRoles::ResumeSecondsRole).toInt(), 1500);
+}
+
 void ModelTests::libraryFetchedAgainUnchangedTellsViewsNothing() {
     LibraryModel model;
     model.setItems(sampleLibrary());
@@ -918,7 +1052,9 @@ void ModelTests::libraryChangedItemKeepsItsRowAndNamesItsRoles() {
     QCOMPARE(changed.first().at(1).toModelIndex().row(), 7);
     QList<int> roles = changed.first().at(2).value<QList<int>>();
     std::sort(roles.begin(), roles.end());
-    QCOMPARE(roles, (QList<int>{MediaRoles::ProgressRole, MediaRoles::LastPlayedAtRole}));
+    // the fraction, when it was played, and since milestone 4 where it stopped and how long it is
+    QCOMPARE(roles, (QList<int>{MediaRoles::ProgressRole, MediaRoles::LastPlayedAtRole,
+                                MediaRoles::ResumeSecondsRole, MediaRoles::DurationSecondsRole}));
     QCOMPARE(seven.row(), 7);
     QCOMPARE(seven.data(MediaRoles::ProgressRole).toDouble(), 0.1);
 

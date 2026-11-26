@@ -90,7 +90,9 @@ Item {
         pendingDestination = ""; pendingScope = ""; completed = true
         // Preserve the exact prepared search for the existing Community view.
         // Deferring changes no consent, contribution, connection or install state.
-        stackView.replace(Qt.resolvedUrl(browse ? "CommunityMarketplaceView.qml" : "HomeView.qml"),
+        // The new look names its own library page on the stack it hands in; the classic stack names none.
+        var home = stackView.libraryPage !== undefined ? stackView.libraryPage : Qt.resolvedUrl("HomeView.qml")
+        stackView.replace(browse ? Qt.resolvedUrl("CommunityMarketplaceView.qml") : home,
             browse ? {stackView:stackView,client:root.client} : {stackView:stackView,sectionFilter:"all"})
     }
     onScopeChanged: if (initialized) { resetContext(); Qt.callLater(activate) }

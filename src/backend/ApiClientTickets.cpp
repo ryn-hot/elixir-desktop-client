@@ -43,7 +43,8 @@
 quint64 ApiClient::beginRequestTicket() {
     if (!m_ticketFailuresWatched) {
         // Every failure goes through requestFailed, including the checks a call makes before
-        // it sends anything, so one listener sees them all.
+        // it sends anything, so one listener sees them all. The one exception is a quiet
+        // request (fetchEpisodeNames), which tells noteTicketFailure itself and nobody else.
         m_ticketFailuresWatched = true;
         connect(this, &ApiClient::requestFailed, this, &ApiClient::noteTicketFailure);
     }

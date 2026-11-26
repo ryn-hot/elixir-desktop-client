@@ -60,6 +60,7 @@ TestCase {
         property int replacements: 0
         property string destination: ""
         property var parameters: ({})
+        property var libraryPage: undefined     // the new look's stack names its own library page here
         function replace(url,properties) {
             replacements++; destination = String(url); parameters = properties
         }
@@ -105,6 +106,7 @@ TestCase {
         client.lastPrepareCatalog=false
         client.saveCalls=0; client.connectionCalls=0; client.retryCalls=0
         navigation.busy=false; navigation.replacements=0; navigation.destination=""; navigation.parameters=({})
+        navigation.libraryPage=undefined
     }
     function test_first_owner_waits_for_fresh_settings_and_never_accepts_consent() {
         client.marketplaceSettings=snapshot("auto",true,true)
@@ -139,6 +141,17 @@ TestCase {
             compare(client.searchStarts,0); compare(client.saveCalls,0)
             view.destroy(); wait(1); navigation.replacements=0
         }
+    }
+    // The first-run check hands over to the look's own library page when the stack names one,
+    // and to the classic page when it names none (every other test here).
+    function test_the_home_exit_goes_to_the_library_page_the_stack_names() {
+        navigation.libraryPage="qrc:/qml/glasshouse/HomePage.qml"
+        var view=createView()
+        view.requestFinish("home")
+        tryCompare(navigation,"replacements",1)
+        compare(navigation.destination,"qrc:/qml/glasshouse/HomePage.qml")
+        compare(navigation.parameters.sectionFilter,"all")
+        verify(navigation.parameters.stackView===navigation)
     }
     function test_defer_is_always_available_without_mutating_or_claiming_readiness() {
         var view=createView()

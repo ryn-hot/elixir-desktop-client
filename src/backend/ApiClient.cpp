@@ -1508,6 +1508,39 @@ void ApiClient::fetchEpisodes(const QString &seasonId) {
                 });
 }
 
+void ApiClient::fetchEpisodeNames(const QString &seasonId) {
+    if (seasonId.trimmed().isEmpty()) {
+        return;
+    }
+    sendRequest("GET", QString("/api/v1/library/seasons/%1/episodes").arg(seasonId), QJsonObject(),
+                [this, seasonId](const QJsonDocument &doc) {
+                    if (!doc.isArray()) {
+                        // Counted against a ticket as requestFailed would be, without telling every screen.
+                        noteTicketFailure("/api/v1/library/seasons/:id/episodes", "Episodes response was not a list.");
+                        return;
+                    }
+                    QVariantList names;
+                    const QJsonArray rows = doc.array();
+                    names.reserve(rows.size());
+                    for (const QJsonValue &value : rows) {
+                        const QJsonObject row = value.toObject();
+                        const QString id = row.value("id").toString();
+                        if (id.isEmpty()) {
+                            continue;
+                        }
+                        names.append(QVariantMap{
+                            {QStringLiteral("id"), id},
+                            {QStringLiteral("season"), row.value("season_number").toInt()},
+                            {QStringLiteral("episode"), row.value("episode_number").toInt()},
+                            {QStringLiteral("absolute"), row.value("absolute_episode_number").toInt()},
+                            {QStringLiteral("title"), row.value("title").toString().simplified()},     // one line, no stray spaces
+                        });
+                    }
+                    emit episodeNamesReceived(seasonId, names);
+                },
+                ErrorHandler(), false, true);
+}
+
 void ApiClient::startPlayback(const QString &mediaItemId, const QString &preferredFileId) {
     QJsonObject body{{"media_item_id", mediaItemId}};
     if (!preferredFileId.trimmed().isEmpty()) {
@@ -5962,7 +5995,8 @@ void ApiClient::sendRequest(
     const QJsonObject &body,
     const SuccessHandler &onSuccess,
     const ErrorHandler &onError,
-    bool allowNonJson) {
+    bool allowNonJson,
+    bool quiet) {
     PendingRequest request;
     request.method = method;
     request.path = path;
@@ -5970,6 +6004,7 @@ void ApiClient::sendRequest(
     request.onSuccess = onSuccess;
     request.onError = onError;
     request.allowNonJson = allowNonJson;
+    request.quiet = quiet;
     request.attachAuthorization = !isPublicAuthPath(path);
     request.generation = m_requestGeneration;
     adoptTicket(request);
@@ -6464,6 +6499,11 @@ void ApiClient::emitRequestError(
     finishTicketRequest(request, [this, &request, &errorDetail, &message]() {
         if (request.onError) {
             request.onError(message);
+        }
+        if (request.quiet) {
+            // No shared signal: only whoever asked hears of it, through onError or its ticket.
+            noteTicketFailure(request.path, message);
+            return;
         }
         if (request.path == "/api/v1/play") {
             emit playbackFailed(errorDetail);
