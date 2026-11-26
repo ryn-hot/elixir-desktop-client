@@ -479,6 +479,12 @@ if(BUILD_TESTING)
     set_tests_properties(c21-live-player-qml PROPERTIES LABELS "client;live;qml;player")
     set_tests_properties(c22-live-recovery PROPERTIES LABELS "client;live;player;recovery")
     set_tests_properties(c22-live-recovery-qml PROPERTIES LABELS "client;live;qml;player;recovery")
+    # The same real app with no look stored: the app's own default is the new look.
+    add_test(NAME full-app-default-look-is-the-new-look
+        COMMAND elixir-marketplace-full-app-tests --offline-default-look)
+    set_tests_properties(full-app-default-look-is-the-new-look PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        TIMEOUT 30 LABELS "client")
     set_tests_properties(c30-live-player PROPERTIES LABELS "client;live;player;advanced")
     set_tests_properties(c30-live-player-qml PROPERTIES LABELS "client;live;qml;player;advanced")
     set_tests_properties(c31-live-admin-qml PROPERTIES LABELS "client;live;qml;admin")

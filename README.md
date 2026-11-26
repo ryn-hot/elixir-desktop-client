@@ -51,7 +51,7 @@ cmake --build build-coverage --target elixir-client-coverage
 ## Two looks
 
 The app has two looks while its screens are being rebuilt, and a switch between them that is
-remembered between runs (off by default):
+remembered between runs (the new look when nothing is stored):
 
 - **The classic look** is the frame the app has always had: `src/qml/ClassicFrame.qml`, with
   `components/Sidebar.qml` and `components/TopBar.qml`.

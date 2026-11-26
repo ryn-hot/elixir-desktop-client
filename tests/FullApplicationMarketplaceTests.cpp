@@ -71,7 +71,7 @@ public:
 };
 struct Fixture {
   bool live = false;
-  bool newLook = false; // start with the new look already stored
+  bool newLook = false, defaultLook = false; // start with the new look stored / with none stored
   QString server = QStringLiteral("http://127.0.0.1:1");
   QString email, extension, release, captures, privateRoot;
   std::shared_ptr<VolatileFixtureVault> vault =
@@ -598,6 +598,39 @@ private slots:
                   5000));
   }
 
+  // Started with no look stored: the app's own default is the new look. One frame is built,
+  // and nothing is written until the person chooses.
+  void offline_no_stored_look_starts_in_the_new_look() {
+    QVERIFY(!fixture.live && fixture.defaultLook);
+    const auto stored = [&] {
+      QSettings preferences(QSettings::IniFormat, QSettings::UserScope,
+                            "ElixirMedia", "Elixir");
+      preferences.setFallbacksEnabled(false);
+      return preferences.value("appearance/glasshouse");
+    };
+    auto *frame = window->property("frame").value<QObject *>();
+    QVERIFY(frame);
+    QCOMPARE(frame->objectName(), QString("glasshouseFrame"));
+    QVERIFY(window->property("glasshouseLook").toBool());
+    QCOMPARE(window->property("framesBuilt").toInt(), 1);
+    QCOMPARE(currentPage(), QString("connectView"));
+    QVERIFY(!stored().isValid());
+    // "Classic look" in the new sidebar still switches back, and that choice is stored.
+    QVERIFY(QMetaObject::invokeMethod(frame, "lookRequested",
+                                      Q_ARG(bool, false)));
+    QVERIFY(until(
+        [&] {
+          auto *now = window->property("frame").value<QObject *>();
+          return now && now->objectName() == "classicFrame" &&
+                 currentPage() == "connectView" && navigationIdle();
+        },
+        5000));
+    QVERIFY(!window->property("glasshouseLook").toBool());
+    QCOMPARE(window->property("framesBuilt").toInt(), 2);
+    QVERIFY(until([&] { return stored().isValid() && !stored().toBool(); },
+                  5000));
+  }
+
   // Started with the new look stored: the window builds that frame and no other. (The first
   // version built the classic frame first, at every start, and threw it away.)
   void offline_stored_new_look_builds_one_frame() {
@@ -778,6 +811,9 @@ void scheduleTests() {
     if (fixture.newLook)
       arguments = {arguments.first(),
                    QStringLiteral("offline_stored_new_look_builds_one_frame")};
+    else if (fixture.defaultLook)
+      arguments = {arguments.first(),
+                   QStringLiteral("offline_no_stored_look_starts_in_the_new_look")};
     else if (!fixture.live)
       arguments << QStringLiteral(
           "offline_look_switch_swaps_the_frame_and_is_remembered");
@@ -790,12 +826,16 @@ Q_COREAPP_STARTUP_FUNCTION(scheduleTests)
 int main(int argc, char *argv[]) {
   if (argc != 2 || (QByteArray(argv[1]) != "--offline" &&
                     QByteArray(argv[1]) != "--offline-new-look" &&
+                    QByteArray(argv[1]) != "--offline-default-look" &&
                     QByteArray(argv[1]) != "--protected" &&
                     QByteArray(argv[1]) != "--validate-input"))
     return 2;
-  // --offline-new-look is --offline with the new look already chosen in the stored settings.
+  // --offline-new-look is --offline with the new look already chosen in the stored settings;
+  // --offline-default-look is --offline with no look stored, so the app's own default shows.
   fixture.newLook = QByteArray(argv[1]) == "--offline-new-look";
-  fixture.live = QByteArray(argv[1]) != "--offline" && !fixture.newLook;
+  fixture.defaultLook = QByteArray(argv[1]) == "--offline-default-look";
+  fixture.live = QByteArray(argv[1]) != "--offline" && !fixture.newLook &&
+                 !fixture.defaultLook;
   // Inherited production automation must never override the explicit fixture
   // URL or introduce real credentials/playback into this test process.
   const auto environment = QProcessEnvironment::systemEnvironment();
@@ -829,8 +869,11 @@ int main(int argc, char *argv[]) {
   preferences.setFallbacksEnabled(false);
   preferences.setValue("session/baseUrl", fixture.server);
   preferences.setValue("session/registryUrl", fixture.server);
-  if (fixture.newLook)
-    preferences.setValue("appearance/glasshouse", true);
+  // Every run but the default-look one says which look it starts in, so that the app's own
+  // default can change without changing what these runs drive: the classic look for --offline
+  // and for the protected run against a real server, the new look for --offline-new-look.
+  if (!fixture.defaultLook)
+    preferences.setValue("appearance/glasshouse", fixture.newLook);
   preferences.sync();
   if (preferences.status() != QSettings::NoError)
     return 2;

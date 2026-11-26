@@ -17,11 +17,11 @@ ApplicationWindow {
     title: unifiedTitleBar ? "" : "Elixir"
     color: Theme.appBg
 
-    // The chosen look, remembered between runs. Off means the classic look.
+    // The chosen look, remembered between runs. On is the new look, and the start with nothing stored.
     Settings {
         id: appearance
         category: "appearance"
-        property bool glasshouse: false
+        property bool glasshouse: true
     }
     readonly property bool glasshouseLook: appearance.glasshouse
     function setGlasshouseLook(on) {
