@@ -6,8 +6,8 @@ import Elixir 1.0
 // bottom edge. It is the new look's counterpart of ClassicFrame.qml, and main.qml loads one or
 // the other.
 //
-// Home, the three library pages and Settings are rebuilt for this look; the other pages inside
-// are still the classic ones. What is different is how you move between them:
+// Home, the library pages, Settings, a title's page, Downloads and the review page are rebuilt
+// for this look; the rest are still classic. What is different is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. The classic frame has
@@ -124,7 +124,7 @@ Item {
         "library": "HomePage.qml",
         "live": "../views/LiveView.qml",
         "find_media": "../views/FindMediaView.qml",
-        "acquisition": "../views/AcquisitionView.qml",
+        "acquisition": "downloads/DownloadsPage.qml",
         "extensions": "../views/ExtensionsRouteView.qml",
         "settings": "settings/SettingsPage.qml",
         "player": "../views/PlayerView.qml"
@@ -466,13 +466,11 @@ Item {
         acquisitionUnreadCount = unread
     }
 
+    // The Downloads page asks for what it shows when it comes into sight, so nothing is asked
+    // here.
     function openAcquisition() {
         open("acquisition")
         markCurrentAcquisitionSeen()
-        if (apiClient.authToken !== "") {
-            apiClient.fetchMediaAcquisition()
-            apiClient.fetchAcquisitionReleases("review_required", "", 50)
-        }
     }
 
     function showPlayer() {
@@ -704,12 +702,15 @@ Item {
         }
     }
 
+    // The regular look at the downloads. It keeps the badge fresh with the server's default 12;
+    // while the Downloads page is on top it asks for as many as that page shows.
+    readonly property int acquisitionLimit: topName === "acquisitionView" ? 50 : 12
     Timer {
         id: acquisitionPoll
         interval: 4000
         repeat: true
         running: apiClient.authToken !== "" && root.topItem !== null && root.topName !== "connectView"
-        onTriggered: apiClient.fetchMediaAcquisition()
+        onTriggered: apiClient.fetchMediaAcquisition(root.acquisitionLimit)
     }
 
     Timer {
@@ -720,12 +721,12 @@ Item {
         onTriggered: apiClient.fetchAcquisitionReleases("review_required", "", 50)
     }
 
-    // The two biggest pages of the new look are read and compiled in the background a moment
-    // after the person is signed in, so that the first opening of a title or of Settings does
-    // not hold the window while their files are read. Nothing is built from them here: a page
-    // is still made only when it is opened.
+    // The biggest pages of the new look are read and compiled in the background a moment after
+    // the person is signed in, so that the first opening of a title, of Settings, of Downloads
+    // or of the review page does not hold the window while their files are read. Nothing is
+    // built from them here: a page is still made only when it is opened.
     property var warmedPages: []
-    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml")]
+    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml"), Qt.resolvedUrl("downloads/DownloadsPage.qml"), Qt.resolvedUrl("downloads/ReviewPage.qml")]
     Timer {
         id: warmPages
         interval: 1200

@@ -19,10 +19,12 @@ StackView {
     signal emptied()
     // For the pages: the frame they are in (for toasts and for moving between places), the
     // page this look uses for the library, which the first-run check hands over to, and the
-    // page this look uses for a title, which the classic pages it holds open.
+    // pages this look uses for a title and for the review of downloads, which the classic
+    // pages it holds open.
     property Item frame: null
     property var libraryPage: undefined
     property var detailsPage: Qt.resolvedUrl("details/DetailsPage.qml")
+    property var reviewPage: Qt.resolvedUrl("downloads/ReviewPage.qml")
     // A page drawn on the window's own wash says so; the stack's background then stays away.
     readonly property bool seeThrough: currentItem !== null && currentItem.seeThrough === true
 

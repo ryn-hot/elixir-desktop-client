@@ -874,7 +874,7 @@ Item {
         if (actionId === "open_review") {
             var releaseId = String(action.releaseId || action.release_id || "")
             if (releaseId !== "" && stackView) {
-                stackView.push(Qt.resolvedUrl("AcquisitionReviewView.qml"), {
+                stackView.push(stackView.reviewPage !== undefined ? stackView.reviewPage : Qt.resolvedUrl("AcquisitionReviewView.qml"), {
                     stackView: stackView,
                     releaseId: releaseId,
                     subscriptionId: String(action.subscriptionId || action.subscription_id || "")

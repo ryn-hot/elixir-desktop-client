@@ -392,6 +392,31 @@ TestCase {
         verify(first.done)
     }
 
+    // The owner heard, by a signal, that the server answered the press; the ticket still waits
+    // for lists the client fetches afterwards.
+    function test_a_released_request_is_over_and_its_ticket_s_end_says_nothing_more() {
+        var ask = make(askComponent, { patience: 40, limit: 150 })
+        watch(ask, "finished")
+        compare(ask.release(), 0)                            // nothing out: nothing to release
+        verify(!ask.done)
+        ask.run(function() { apiClient.save(1) })
+        var ticket = apiClient.calls[0].ticket
+        compare(ask.release(), ticket)
+        verify(!ask.busy)
+        verify(!ask.slow)
+        verify(ask.done)
+        compare(ask.error, "")
+        wait(260)                                            // neither patience nor the limit speaks for it now
+        verify(!ask.waiting)
+        compare(ask.error, "")
+        apiClient.answer("The list could not be fetched", ticket)
+        compare(ask.error, "")                               // the ticket's end is the owner's business
+        compare(spy.count, 0)
+        verify(ask.run(function() { apiClient.save(2) }))    // and the next press is a new one
+        apiClient.answer()
+        compare(spy.count, 1)
+    }
+
     function test_a_request_that_sent_nothing_is_a_failure_not_a_wait() {
         var ask = make(askComponent)
         ask.run(function() {})                                // the call turned itself away

@@ -12,7 +12,7 @@ import "support" as Support
 // the real library model and a stand-in frame: what it asks for when a film or a series opens and
 // in which order, how it fits the frame, the season chosen and kept, nothing asked while hidden
 // and everything asked again when shown, the big button's episode, a row's mark, the kept
-// dialogs and what their answers do, the classic pages a row opens, deleting the title, another
+// dialogs and what their answers do, the pages a row opens, deleting the title, another
 // title on the same page, a page with no frame; the seasons' notice and an empty season list, a
 // season that leaves the list, the title asked for again after an episode's file changed, the
 // page's own toast taken down when the page goes; and where the app opens it.
@@ -79,7 +79,7 @@ TestCase {
                                          ? stackView.detailsPage : Qt.resolvedUrl("../../src/qml/views/DetailsView.qml")
         }
     }
-    // Stand-ins for the classic pages a row opens.
+    // Stand-ins for the pages a row opens.
     Component {
         id: reviewStandIn
         Item { objectName: "reviewStandIn"; property StackView stackView: null; property string releaseId: ""; property string subscriptionId: "" }
@@ -529,9 +529,9 @@ TestCase {
         tryCompare(dialog, "visible", false)
     }
 
-    // ---- the classic pages a row opens ----
+    // ---- the pages a row opens ----
 
-    function test_11_review_and_see_progress_open_the_classic_pages() {
+    function test_11_review_and_see_progress_open_the_new_pages() {
         var page = makePage({ mediaId: seriesId, reviewPage: reviewStandIn, progressPage: progressStandIn })
         libraryModel.setItems([seriesRow()])
         apiClient.detailsArrive(seriesDetails())
@@ -547,8 +547,7 @@ TestCase {
         compare(stack.currentItem.releaseId, "rel-9")
         compare(stack.currentItem.subscriptionId, "sub-3")
         verify(stack.currentItem.stackView === stack)
-        compare(names(apiClient.calls), ["fetchAcquisitionReleases"])
-        compare(apiClient.last("fetchAcquisitionReleases").args, ["review_required", "", 50])
+        compare(names(apiClient.calls), [])             // the page asks when it is shown, not this one
         stack.pop(StackView.Immediate)
         verify(page.visible)
         waitForRendering(page)
@@ -557,14 +556,14 @@ TestCase {
         tryCompare(stack, "busy", false)
         compare(stack.currentItem.objectName, "progressStandIn")
         compare(stack.currentItem.focusIntentId, "sub-4")
-        compare(apiClient.last("fetchMediaAcquisition").args, [50])
-        compare(apiClient.last("fetchAcquisitionReleases").args, ["review_required", "", 50])
+        verify(stack.currentItem.stackView === stack)
+        compare(names(apiClient.calls), [])
     }
 
-    function test_12_the_classic_pages_are_todays() {
+    function test_12_the_pages_are_the_new_ones() {
         var page = makePage({ mediaId: "" })
-        verify(String(page.reviewPage).endsWith("/views/AcquisitionReviewView.qml"))
-        verify(String(page.progressPage).endsWith("/views/AcquisitionView.qml"))
+        verify(String(page.reviewPage).endsWith("/glasshouse/downloads/ReviewPage.qml"))
+        verify(String(page.progressPage).endsWith("/glasshouse/downloads/DownloadsPage.qml"))
     }
 
     // ---- deleting the title ----

@@ -46,7 +46,16 @@ TestCase {
         signal requestFinished(double ticket, bool ok, var result)
         signal episodeNamesReceived(string seasonId, var episodes)
         function fetchLibrary() { libraryFetches += 1 }
-        function fetchMediaAcquisition() { acquisitionFetches += 1 }
+        property int lastLimit: 0
+        function fetchMediaAcquisition(limit) { acquisitionFetches += 1; lastLimit = limit === undefined ? 12 : limit }
+        // What the rebuilt Downloads page reads and calls besides.
+        property var mediaAcquisitionStatus: ({})
+        property int protectionFetches: 0
+        signal networkProtectionChanged()
+        function fetchNetworkProtectionStatus() { protectionFetches += 1 }
+        property double lastTicket: 0
+        function beginRequestTicket() { lastTicket += 1; return lastTicket }
+        function endRequestTicket(ticket) {}
         function fetchAcquisitionReleases(state, subscription, limit) { reviewFetches += 1 }
         function accessTokenNearExpiry(seconds) { return false }
         property int refreshes: 0
@@ -167,6 +176,9 @@ TestCase {
         apiClient.acquisitionReviewReleases = []
         apiClient.libraryFetches = 0
         apiClient.acquisitionFetches = 0
+        apiClient.lastLimit = 0
+        apiClient.mediaAcquisitionStatus = ({})
+        apiClient.protectionFetches = 0
         apiClient.reviewFetches = 0
         apiClient.refreshes = 0
         sessionManager.authCleared = 0
@@ -660,8 +672,9 @@ TestCase {
         compare(frame.topName, "acquisitionView")
         compare(frame.acquisitionUnreadCount, 0)     // opening Downloads marks everything seen
         compare(row.badge, 0)
-        compare(apiClient.acquisitionFetches, fetches + 1)
-        compare(apiClient.reviewFetches, 1)
+        // The page asks for what it shows when it comes into sight; the frame asks nothing itself.
+        compare(apiClient.acquisitionFetches, fetches)
+        compare(apiClient.reviewFetches, 0)
 
         apiClient.mediaAcquisitionItems = [{ intentId: "a" }, { id: "b" }, { id: "d" }]
         apiClient.mediaAcquisitionChanged()
@@ -675,6 +688,80 @@ TestCase {
 
         apiClient.authToken = ""
         compare(frame.acquisitionUnreadCount, 0)
+    }
+
+    // The regular look at the downloads asks for 12, enough for the badge, and for 50 while the
+    // Downloads page is on top, which shows that many.
+    function test_the_regular_look_asks_for_as_many_as_the_page_on_top_shows() {
+        var frame = frameOnHome()
+        compare(frame.acquisitionLimit, 12)
+        tryVerify(function() { return apiClient.lastLimit === 12 }, 15000)   // the real 4-second look, with room on a busy machine
+        frame.openAcquisition()
+        settle(frame)
+        compare(frame.topName, "acquisitionView")
+        compare(frame.acquisitionLimit, 50)
+        apiClient.lastLimit = 0
+        tryVerify(function() { return apiClient.lastLimit === 50 }, 15000)
+        // A page opened over Downloads shows no list: back to 12.
+        frame.navigationStack.push(detailsPage, { stackView: frame.navigationStack })
+        settle(frame)
+        compare(frame.acquisitionLimit, 12)
+        frame.navigationStack.pop()
+        settle(frame)
+        compare(frame.acquisitionLimit, 50)
+        frame.open("home")
+        settle(frame)
+        compare(frame.acquisitionLimit, 12)
+        // A downloads page opened from a title's page counts too.
+        frame.navigationStack.push(downloadsPage, { stackView: frame.navigationStack })
+        settle(frame)
+        compare(frame.acquisitionLimit, 50)
+    }
+
+    // Find & Add is still the classic page. Its "Review" opens the page the stack names, so in
+    // this look it opens the rebuilt review page (and a title's rebuilt page likewise).
+    function test_a_stack_names_the_rebuilt_pages_for_the_classic_ones_it_holds() {
+        var frame = frameOnHome()
+        frame.open("find_media")
+        settle(frame)
+        var stack = frame.navigationStack
+        verify(String(stack.reviewPage).indexOf("glasshouse/downloads/ReviewPage.qml") >= 0, String(stack.reviewPage))
+        verify(String(stack.detailsPage).indexOf("glasshouse/details/DetailsPage.qml") >= 0, String(stack.detailsPage))
+    }
+
+    function test_open_acquisition_asks_for_nothing_itself() {
+        var frame = frameOnHome()
+        var fetches = apiClient.acquisitionFetches
+        var reviews = apiClient.reviewFetches
+        frame.openAcquisition()
+        settle(frame)
+        compare(frame.topName, "acquisitionView")
+        compare(apiClient.acquisitionFetches, fetches)
+        compare(apiClient.reviewFetches, reviews)
+    }
+
+    // The Downloads entry opens the rebuilt page, at the path the frame names for it, and the
+    // page fits the frame: its title, its search, and the look that asks for 50 while it is on
+    // top; the page asks for its list itself as it comes into sight.
+    function test_the_downloads_entry_opens_the_rebuilt_page() {
+        var frame = makeFrame(Object.assign({}, standIns, { acquisition: "downloads/DownloadsPage.qml" }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        var fetches = apiClient.acquisitionFetches
+        mouseClick(child(frame, "navigation_acquisition"))
+        settle(frame)
+        compare(frame.topName, "acquisitionView")
+        verify(frame.topItem.store !== undefined, "not the rebuilt page")
+        verify(frame.topItem.stackView === frame.navigationStack)
+        compare(child(frame, "glasshouseTitle").text, "Downloads")
+        compare(frame.acquisitionLimit, 50)
+        compare(apiClient.acquisitionFetches, fetches + 1)
+        compare(apiClient.lastLimit, 50)
+        compare(apiClient.reviewFetches, 0)          // the waiting list is the frame's to keep fresh, not the page's
+        var search = child(frame, "glasshouseSearch")
+        verify(search.visible)
+        frame.topItem.setSearchQuery("ember")
+        compare(search.text, "ember")
     }
 
     function test_a_downloads_page_opened_from_another_page_lights_downloads() {
@@ -1181,7 +1268,7 @@ TestCase {
     function test_the_big_pages_are_read_in_the_background_after_sign_in() {
         var frame = frameOnHome()
         compare(frame.warmedPages.length, 0)                 // not at once: the app starts first
-        tryVerify(function() { return frame.warmedPages.length === 2 }, 4000)
+        tryVerify(function() { return frame.warmedPages.length === 4 }, 4000)   // a title, Settings, Downloads, review
         for (var i = 0; i < frame.warmedPages.length; ++i) {
             var page = frame.warmedPages[i]
             tryVerify(function() { return page.status !== Component.Loading }, 8000)

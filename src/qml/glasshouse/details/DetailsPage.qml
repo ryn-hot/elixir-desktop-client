@@ -26,10 +26,10 @@ Item {
     readonly property real toolbarTint: 0.22
     readonly property var frame: stackView && stackView.frame !== undefined ? stackView.frame : null
 
-    // The classic pages a row's "Review" and "See progress" open, as today's page opens them.
-    // A test may put stand-ins here.
-    property var reviewPage: Qt.resolvedUrl("../../views/AcquisitionReviewView.qml")
-    property var progressPage: Qt.resolvedUrl("../../views/AcquisitionView.qml")
+    // The pages a row's "Review" and "See progress" open. Each asks for what it shows when it
+    // comes into sight. A test may put stand-ins here.
+    property var reviewPage: Qt.resolvedUrl("../downloads/ReviewPage.qml")
+    property var progressPage: Qt.resolvedUrl("../downloads/DownloadsPage.qml")
 
     // ---- what the parts use ----
     function toast(text, detail, options) {
@@ -325,7 +325,8 @@ Item {
         dialog.openForEntry(titleStore.reviewEntry(fileId))
     }
 
-    // "See progress" and "Review" open the classic pages, exactly as today's page does.
+    // "See progress" opens Downloads at that download, "Review" the review page with it
+    // chosen. Neither asks for anything here: the pages ask when they are shown.
     function field(object, snake, camel) {
         if (!object) {
             return ""
@@ -341,8 +342,6 @@ Item {
         if (stackView) {
             stackView.push(progressPage, { stackView: stackView, focusIntentId: focusId })
         }
-        apiClient.fetchMediaAcquisition(focusId === "" ? 12 : 50)
-        apiClient.fetchAcquisitionReleases("review_required", "", 50)
     }
     function progressOf(episodeId) {
         var episode = seasonStore.rawEpisode(episodeId)
@@ -364,7 +363,6 @@ Item {
                 subscriptionId: field(acquisition, "subscription_id", "subscriptionId")
             })
         }
-        apiClient.fetchAcquisitionReleases("review_required", "", 50)
     }
 
     // The title is gone: back to where the person came from, and say so there.

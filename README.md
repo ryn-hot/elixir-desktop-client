@@ -64,8 +64,9 @@ Screens are rebuilt one at a time, and only in the new look. So far: Home and th
 Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.qml`, made from
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
 `EpisodeNames` beside it.
-The classic look keeps `views/HomeView.qml`. Settings is rebuilt too (below). Every other page
-is still the classic one in both looks. A rebuilt page asks for its data inside a request
+The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads and the
+review of downloads are rebuilt too (below). Every other page is still the classic one in both
+looks. A rebuilt page asks for its data inside a request
 ticket, keeps its cards and its place when the data arrives again, and builds only the cards
 near the window.
 
@@ -149,6 +150,55 @@ and the tools (`objectName: "detailsView"`); the classic look keeps `views/Detai
 
 Tests are `tests/qml/tst_GlasshouseDetails*.qml`, with `tests/qml/support/DetailsClient.qml` as
 the stand-in client.
+
+### The rebuilt Downloads and review pages
+
+In the new look, Downloads is `src/qml/glasshouse/downloads/DownloadsPage.qml` and the review of
+downloads that wait for a person is `ReviewPage.qml` beside it. Both keep the classic pages'
+names for the frame and the tools (`objectName: "acquisitionView"` and
+`"acquisitionReviewView"`); the classic look keeps `views/AcquisitionView.qml`,
+`views/AcquisitionReviewView.qml` and `components/AcquisitionReviewPanel.qml`.
+
+- **Downloads.** `DownloadsStore` turns the client's list of downloads into rows in a
+  `KeyedListModel`, keyed by the server's id and updated in place: the frame looks at that list
+  every 4 seconds, and every answer differs by its time, so the page updates rows and does
+  nothing else when it changes. The store also holds the groups ("Needs you", "In progress",
+  "Done"), the tabs, the search, which rows are open, and the plain words of every state.
+  `DownloadRow`, `Pill` and `ProtectionCard` are shared parts in `glasshouse/`; `DownloadGroup`
+  and `DownloadParts` draw a group and an opened row's parts. A row is on one line while there
+  is room and on two in a narrow window.
+- **Which list is the truth.** The page asks for 50 downloads; the frame asks for 12 while
+  another page is on top, and the client asks for 12 by itself after every action. A list of
+  12 that the server's counts do not prove whole only updates the rows it holds; any other
+  list replaces what the page shows. A list of 50 with more counted says "Only the first 50
+  downloads are shown." A page that is just made shows nothing the client held from before:
+  it may be another person's.
+- **The server says which buttons a download has.** The store turns the ones it knows into the
+  row's button and its "…" menu; one that cannot be undone asks first. The pressed row shows
+  busy, the result is the row's new state and a toast, and a failure is said under that row.
+- **Review.** `ReviewStore` holds the downloads that wait, the chosen one's detail, and what
+  the person chooses before deciding (which files to use, which file is which episode, the way
+  to download), kept per download. The client keeps one release's detail in a shared property,
+  so the store takes a detail only when it is the chosen download's. On the server, asking for
+  the waiting list or for one download also tidies the queue, so the page asks once when it is
+  shown and once when a download is chosen, and never because a signal fired. What was decided
+  in this sitting stays under "Decided just now", read-only.
+- **The decisions** ("Use these files", "Find another copy", "Wrong download…" and the entries
+  of "…") are one request each, in the `Ask` of their own button, and each asks first. The
+  client goes on to fetch both lists under the decision's ticket, so the button's busy ends
+  when the client says the decision was answered (`Ask.release()`), not when the ticket does.
+- **Three ways of the client the stores are built around.** A list asked for while one of its
+  kind is in flight is not sent under the asker's ticket (the ticket ends "not sent"), so a
+  load then waits for the list instead of failing. The waiting list and a detail tell of
+  themselves only when they differ, so a page counts its own request's end, not a signal. One
+  loading flag serves every review request, so it proves nothing about any one of them.
+- While Downloads is on top the frame's 4-second look asks for 50 downloads, otherwise 12. The
+  frame reads both pages ahead after sign-in, as it does a title's page and Settings.
+- Find & Add is still the classic page; its "Review" opens the rebuilt review page in the new
+  look (`DestinationStack.reviewPage`).
+
+Tests are `tests/qml/tst_GlasshouseDownloads*.qml` and `tst_GlasshouseReview*.qml`, with
+`tests/qml/support/DownloadsClient.qml` as the stand-in client.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar

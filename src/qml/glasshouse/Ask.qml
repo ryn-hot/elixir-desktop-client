@@ -27,6 +27,8 @@ import "Plain.js" as Plain
 //   A change that must not simply be sent again: one that asks the person first, or that has
 //   to wait its turn behind another. Give `retryVia` a function for "Try again" to call in
 //   place of sending the same again, or set `canRetry` to false to offer no "Try again".
+//   A call whose own answer is told by a signal before its ticket ends, because the client
+//   goes on to fetch lists under the same ticket. release() ends the press at that signal.
 //
 // A request that can take long sets `patience`. When that time is up the answer is still waited
 // for and the control stays busy, since asking again would start the work twice; `waiting`
@@ -89,6 +91,26 @@ Item {
         doneTimer.stop()
         done = false
         error = String(words || failWords)
+    }
+
+    // For an owner that hears from elsewhere that the server has answered the press itself,
+    // while the ticket still waits for lists the client fetches by itself afterwards: the press
+    // is over now and it worked. Busy ends, `done` is true for a moment, and nothing more is
+    // said here when the ticket ends. Returns the ticket, for an owner that wants to know how
+    // those lists went, or 0 when nothing was out.
+    function release() {
+        if (ticket === 0) {
+            return 0
+        }
+        var released = ticket
+        slowTimer.stop()
+        patienceTimer.stop()
+        limitTimer.stop()
+        ticket = 0
+        slow = false
+        waiting = false
+        succeed()
+        return released
     }
 
     function retry() {
