@@ -6818,3 +6818,23 @@ void ApiClient::emitRequestError(
         emit requestFailed(request.path, message);
     });
 }
+
+// The texts are kept with the list they were made from. That list shares its data with
+// m_mediaAcquisitionItems until a new list replaces it, so "is this still the same list" is one
+// comparison of where the data lives, whatever order the listeners of mediaAcquisitionChanged
+// run in.
+QStringList ApiClient::mediaAcquisitionItemTexts() {
+    const bool same = m_mediaAcquisitionItemTextsOf.size() == m_mediaAcquisitionItems.size()
+        && m_mediaAcquisitionItemTextsOf.constData() == m_mediaAcquisitionItems.constData();
+    if (!same) {
+        QStringList texts;
+        texts.reserve(m_mediaAcquisitionItems.size());
+        for (const QVariant &item : std::as_const(m_mediaAcquisitionItems)) {
+            texts.append(QString::fromUtf8(
+                QJsonDocument(QJsonObject::fromVariantMap(item.toMap())).toJson(QJsonDocument::Compact)));
+        }
+        m_mediaAcquisitionItemTexts = texts;
+        m_mediaAcquisitionItemTextsOf = m_mediaAcquisitionItems;
+    }
+    return m_mediaAcquisitionItemTexts;
+}

@@ -279,6 +279,7 @@ Item {
         foldWatch.stop()
         owed = false
         raw = []
+        itemsByText = ({})
         lastListTaken = ""
         wentIds = ({})
         truthTaken = false
@@ -332,20 +333,45 @@ Item {
     // look that does not hold one does not keep it.
     property var wentIds: ({})
 
+    // The downloads as last read, by the text the client gave for each: one that comes again
+    // with the same text is the same download unchanged, and is not read again. Nothing writes
+    // into an item, so the one read before serves.
+    property var itemsByText: ({})
+
     function take() {
         var status = apiClient.mediaAcquisitionStatus || ({})
-        var items = apiClient.mediaAcquisitionItems || []
+        // The client gives each download as one line of text. Reading its list value by value
+        // costs about a millisecond a download, at every look; a text is one read, and most
+        // downloads have not changed since the look before. A client that has no texts (the
+        // tests' simpler stand-ins), or gives none, gives its list, which is copied whole as before.
+        var texts = typeof apiClient.mediaAcquisitionItemTexts === "function" ? apiClient.mediaAcquisitionItemTexts() : null
+        if (texts === undefined) {
+            texts = null
+        }
+        var items = texts !== null ? texts : (apiClient.mediaAcquisitionItems || [])
         var fresh = []
         var seen = {}
+        var read = {}
         for (var i = 0; i < items.length; ++i) {
-            var item = items[i] || ({})
+            var item
+            if (texts !== null) {
+                var text = String(texts[i])
+                item = itemsByText[text]
+                if (item === undefined) {
+                    try { item = JSON.parse(text) } catch (unreadable) { item = ({}) }
+                }
+                read[text] = item
+            } else {
+                item = JSON.parse(JSON.stringify(items[i] || ({})))
+            }
             var key = keyOf(item)
             if (key === "" || seen[key] !== undefined) {
                 continue
             }
             seen[key] = fresh.length
-            fresh.push(JSON.parse(JSON.stringify(item)))
+            fresh.push(item)
         }
+        itemsByText = read
         var went = wentIds
         for (var held in seen) {
             delete went[held]                   // there after all
@@ -372,11 +398,12 @@ Item {
             failure = ""
         }
         rebuild()
-        // Told from the look's own time and counts and from the copies just made. The client's
-        // status holds the whole answer, the list too, and each of its values is read through
-        // the C++: writing it out again cost as much as copying the list did, at every look.
+        // Told from the look's own time and counts and from the downloads' texts (or, with no
+        // texts, the copies just made). The client's status holds the whole answer, the list
+        // too, and each of its values is read through the C++: writing it out again cost as
+        // much as copying the list did, at every look.
         var said = [Plain.text(status.updatedAt || status.updated_at), status.activeCount, status.recentCompletedCount,
-                    status.needsAttentionCount].join("|") + JSON.stringify(fresh)
+                    status.needsAttentionCount].join("|") + (texts !== null ? Array.prototype.join.call(texts, "\n") : JSON.stringify(fresh))
         if (said !== lastListTaken) {
             lastListTaken = said
             listTaken()

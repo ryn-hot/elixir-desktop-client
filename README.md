@@ -254,6 +254,11 @@ parts: "Get episodes" (`details/GetEpisodesSheet.qml`) and "Fix match…"
   property is a window onto that property, not a snapshot, so it reads the next answer. A page
   copies what it keeps. `tests/ClientListsCheck.cmake` (registered as
   `glasshouse-takes-the-clients-lists`) fails if a rebuilt page asks `Array.isArray`.
+- **The downloads list is taken as texts.** Reading a list from the C++ value by value costs
+  about a millisecond a download, at every four-second look. `ApiClient::mediaAcquisitionItemTexts()`
+  gives each download as one line of compact JSON, made once per list; `DownloadsStore.take()`
+  reads again only a download whose text changed. A client that has no such call has its list
+  copied whole, as before.
 
 Tests are `tests/qml/tst_GlasshouseFind*.qml`, `tst_GlasshouseScope*.qml`,
 `tst_GlasshouseGetEpisodes*.qml`, `tst_GlasshouseFixMatch*.qml`, `tst_GlasshouseSheetParts.qml`

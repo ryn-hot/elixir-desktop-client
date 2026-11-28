@@ -66,6 +66,29 @@ TicketClient {
         downloadsOut = true
         note("fetchMediaAcquisition", [wanted])
     }
+    // The real client's call: each download of the list as one line of compact JSON, in the
+    // list's order. What comes back is a list as the client's C++ gives one (it fails
+    // Array.isArray, and array methods work), never a plain array. `itemTextsGiven`, when a
+    // test sets it, is handed out in its place (a text that cannot be read, say). With
+    // `textsOffered` false the call gives nothing, as a client with no such call would: the
+    // store then copies the list itself.
+    property var itemTextsGiven: null
+    property int itemTextsAsked: 0
+    property bool textsOffered: true
+    function mediaAcquisitionItemTexts() {
+        itemTextsAsked += 1
+        if (!textsOffered) {
+            return null
+        }
+        var texts = Object.create(Array.prototype)
+        var given = itemTextsGiven
+        var items = mediaAcquisitionItems || []
+        var count = given !== null ? given.length : items.length
+        for (var i = 0; i < count; ++i) {
+            texts.push(given !== null ? String(given[i]) : JSON.stringify(items[i]))
+        }
+        return texts
+    }
     // Sets the list and the counts the way the real client does, and tells of it once, when the
     // answer differs from the one held (the real client compares the whole answer).
     function setDownloads(status) {

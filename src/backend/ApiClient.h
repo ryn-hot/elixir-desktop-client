@@ -1019,4 +1019,16 @@ private:
     QList<TicketScope> m_ticketScopes;
     quint64 m_lastTicket = 0;
     bool m_ticketFailuresWatched = false;
+
+public:
+    // The downloads of mediaAcquisitionItems in the same order, each as one line of compact
+    // JSON. A screen that takes the list at every look tells an unchanged download by its text
+    // and reads only the ones that changed: reading the list itself from QML, value by value,
+    // costs about a millisecond for each download. Made when first asked for after the list
+    // changed, then kept.
+    Q_INVOKABLE QStringList mediaAcquisitionItemTexts();
+
+private:
+    QStringList m_mediaAcquisitionItemTexts;
+    QVariantList m_mediaAcquisitionItemTextsOf;     // the list the texts were made from
 };

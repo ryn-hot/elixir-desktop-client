@@ -270,6 +270,8 @@ TestCase {
         apiClient.folds = false
         apiClient.downloadsOut = false
         apiClient.downloadsQueued = 0
+        apiClient.itemTextsGiven = null
+        apiClient.textsOffered = true
         apiClient.baseUrl = "http://192.168.1.20:44301"
         apiClient.authToken = "token"
         apiClient.mediaAcquisitionItems = []
@@ -1882,6 +1884,82 @@ TestCase {
         store.listening = true
         apiClient.setDownloads({ items: [] })
         compare(store.rows.count, 0)
+    }
+
+    // The client gives each download as one line of text. One whose text is the same as at the
+    // look before is not read again: the very item read then serves. One that changed is read.
+    function test_a_download_that_did_not_change_is_not_read_again() {
+        var store = makeStore({ active: false })
+        var first = { intentId: "a", title: "Iron Meadow", mediaType: "movie", phase: "downloading", progressPercent: 10 }
+        var second = { intentId: "b", title: "Salt Lines", mediaType: "tv", phase: "downloading", progressPercent: 20 }
+        apiClient.setDownloads({ updatedAt: "1", items: [first, second] })
+        compare(store.rows.count, 2)
+        var heldFirst = store.raw[0], heldSecond = store.raw[1]
+        compare(heldSecond.progressPercent, 20)
+        // The next look: the first as it was, the second further on.
+        apiClient.setDownloads({ updatedAt: "2", items: [first, Object.assign({}, second, { progressPercent: 45 })] })
+        verify(store.raw[0] === heldFirst, "the unchanged download was not read again")
+        verify(store.raw[1] !== heldSecond, "the changed one was")
+        compare(store.raw[1].progressPercent, 45)
+        compare(store.rows.get(1).percentWords, "45%")
+        // A download that left the list is forgotten: when it comes back it is read afresh.
+        apiClient.setDownloads({ updatedAt: "3", items: [second] })
+        apiClient.setDownloads({ updatedAt: "4", items: [first, second] })
+        verify(store.raw[0] !== heldFirst)
+        compare(store.raw[0].title, "Iron Meadow")
+    }
+
+    // A text that cannot be read is left out, as a download with no id is; the others stand.
+    function test_a_text_that_cannot_be_read_is_left_out() {
+        var store = makeStore({ active: false })
+        apiClient.itemTextsGiven = ["{ not json", JSON.stringify({ intentId: "a", title: "Iron Meadow", mediaType: "movie", phase: "queued" })]
+        apiClient.setDownloads({ updatedAt: "1", items: [{ intentId: "x" }, { intentId: "a" }] })
+        compare(store.rows.count, 1)
+        compare(store.rows.get(0).title, "Iron Meadow")
+        apiClient.itemTextsGiven = null
+    }
+
+    // The texts come as the client's C++ gives a list: not a plain array. The store takes them so.
+    function test_the_texts_are_taken_as_the_clients_lists_are() {
+        var store = makeStore({ active: false })
+        apiClient.setDownloads({ updatedAt: "1", items: [{ intentId: "a", title: "Iron Meadow", mediaType: "movie", phase: "queued" }] })
+        var texts = apiClient.mediaAcquisitionItemTexts()
+        verify(!Array.isArray(texts), "the stand-in's texts are no plain array, as the real call's are not")
+        compare(texts.length, 1)
+        compare(store.rows.count, 1)
+        compare(store.rows.get(0).title, "Iron Meadow")
+    }
+
+    // A client that gives no texts: the store copies the client's list itself, as it did
+    // before there were texts, and reads every download at every look.
+    function test_a_client_with_no_texts_has_its_list_copied() {
+        apiClient.textsOffered = false
+        var store = makeStore({ active: false })
+        var first = { intentId: "a", title: "Iron Meadow", mediaType: "movie", phase: "downloading", progressPercent: 10 }
+        var second = { intentId: "b", title: "Salt Lines", mediaType: "tv", phase: "downloading", progressPercent: 20 }
+        var told = 0
+        store.listTaken.connect(function() { told += 1 })
+        apiClient.setDownloads({ updatedAt: "1", items: [first, second, { title: "No id" }, second] })
+        compare(store.rows.count, 2, "one with no id and one named twice are left out")
+        compare(Object.keys(store.itemsByText).length, 0)
+        var held = store.raw[0]
+        apiClient.setDownloads({ updatedAt: "2", items: [first, Object.assign({}, second, { progressPercent: 45 })] })
+        verify(store.raw[0] !== held, "with no texts every download is read again")
+        compare(store.raw[0].title, "Iron Meadow")
+        compare(store.rows.get(1).percentWords, "45%")
+        verify(told >= 2, "each new list is told of")
+        // A write into what the store holds does not reach the client's list.
+        store.raw[0].title = "Changed"
+        compare(apiClient.mediaAcquisitionItems[0].title, "Iron Meadow")
+        apiClient.textsOffered = true
+    }
+
+    function test_a_sign_out_forgets_what_was_read() {
+        var store = loadedStore()
+        verify(Object.keys(store.itemsByText).length > 0)
+        apiClient.authToken = ""
+        compare(Object.keys(store.itemsByText).length, 0)
+        apiClient.authToken = "token"
     }
 
     function test_a_sign_out_forgets_the_rows() {

@@ -139,6 +139,7 @@ private slots:
     void applyingAMatchThatTheServerRefusesFails();
     void aFinishedScanTakesTheServersPlainOk();
     void aScanThatTheServerRefusesFails();
+    void theDownloadsAreAlsoGivenAsTexts();
 
 private:
     QList<QJsonObject> routeBodies() const;
@@ -1419,4 +1420,57 @@ void RequestTicketTests::aScanThatTheServerRefusesFails() {
     QCOMPARE(finished.first().at(1).toBool(), false);
     QCOMPARE(completed.count(), 0);
     QCOMPARE(failures.count(), 1);
+}
+
+// Each download of the list is also offered as one line of compact JSON, in the list's order,
+// so that a screen can tell an unchanged download by its text. The texts follow the list.
+void RequestTicketTests::theDownloadsAreAlsoGivenAsTexts() {
+    QCOMPARE(m_client->mediaAcquisitionItemTexts(), QStringList());
+    m_answers.byPath.insert("/api/v1/find/acquisition?limit=12",
+                            {200, R"({"updatedAt":"1","activeCount":2,"items":[)"
+                                  R"({"intentId":"a","title":"Iron Meadow","progressPercent":10,"children":[{"targetKey":"MOVIE"}]},)"
+                                  R"({"intentId":"b","title":"Salt Lines","year":null}]})", 0});
+    QSignalSpy changed(m_client, &ApiClient::mediaAcquisitionChanged);
+    m_client->fetchMediaAcquisition(12);
+    QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, kWait);
+
+    const QStringList texts = m_client->mediaAcquisitionItemTexts();
+    QCOMPARE(texts.size(), 2);
+    const QJsonObject first = QJsonDocument::fromJson(texts.at(0).toUtf8()).object();
+    QCOMPARE(first.value("intentId").toString(), QStringLiteral("a"));
+    QCOMPARE(first.value("progressPercent").toInt(), 10);
+    QCOMPARE(first.value("children").toArray().first().toObject().value("targetKey").toString(), QStringLiteral("MOVIE"));
+    const QJsonObject second = QJsonDocument::fromJson(texts.at(1).toUtf8()).object();
+    QCOMPARE(second.value("title").toString(), QStringLiteral("Salt Lines"));
+    QVERIFY(second.value("year").isNull());
+    QVERIFY(!texts.at(0).contains(QLatin1Char('\n')));     // one line each
+    // The same list asked for again gives the same texts.
+    QCOMPARE(m_client->mediaAcquisitionItemTexts(), texts);
+
+    // A new list: the first download as it was, the second further on.
+    m_answers.byPath.insert("/api/v1/find/acquisition?limit=12",
+                            {200, R"({"updatedAt":"2","activeCount":2,"items":[)"
+                                  R"({"intentId":"a","title":"Iron Meadow","progressPercent":10,"children":[{"targetKey":"MOVIE"}]},)"
+                                  R"({"intentId":"b","title":"Salt Lines","year":2021}]})", 0});
+    m_client->fetchMediaAcquisition(12);
+    QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 2, kWait);
+    const QStringList next = m_client->mediaAcquisitionItemTexts();
+    QCOMPARE(next.size(), 2);
+    QCOMPARE(next.at(0), texts.at(0));                      // an unchanged download: the same text
+    QVERIFY(next.at(1) != texts.at(1));
+    QCOMPARE(QJsonDocument::fromJson(next.at(1).toUtf8()).object().value("year").toInt(), 2021);
+
+    // A number that is not whole comes back as it was sent, and a list emptied gives no texts.
+    m_answers.byPath.insert("/api/v1/find/acquisition?limit=12",
+                            {200, R"({"updatedAt":"3","activeCount":1,"items":[)"
+                                  R"({"intentId":"a","title":"Iron Meadow","progressPercent":12.5}]})", 0});
+    m_client->fetchMediaAcquisition(12);
+    QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 3, kWait);
+    const QStringList one = m_client->mediaAcquisitionItemTexts();
+    QCOMPARE(one.size(), 1);
+    QCOMPARE(QJsonDocument::fromJson(one.at(0).toUtf8()).object().value("progressPercent").toDouble(), 12.5);
+    m_answers.byPath.insert("/api/v1/find/acquisition?limit=12", {200, R"({"updatedAt":"4","activeCount":0,"items":[]})", 0});
+    m_client->fetchMediaAcquisition(12);
+    QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 4, kWait);
+    QCOMPARE(m_client->mediaAcquisitionItemTexts(), QStringList());
 }
