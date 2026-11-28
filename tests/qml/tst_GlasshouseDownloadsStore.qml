@@ -1871,6 +1871,19 @@ TestCase {
         compare(store.clean("Imported files are not touched."), "Files already in your library are not touched.")
     }
 
+    // A page that only borrows the rows turns the listening off: a look is then not taken,
+    // and take() by hand still is.
+    function test_a_store_that_is_not_listening_leaves_a_look_alone() {
+        var store = makeStore({ active: false, listening: false })
+        apiClient.setDownloads({ items: [{ intentId: "a", title: "Iron Meadow", mediaType: "movie", phase: "downloading" }] })
+        compare(store.rows.count, 0)
+        store.take()
+        compare(store.rows.count, 1)
+        store.listening = true
+        apiClient.setDownloads({ items: [] })
+        compare(store.rows.count, 0)
+    }
+
     function test_a_sign_out_forgets_the_rows() {
         var store = loadedStore()
         store.setOpen(salt, true)

@@ -1872,11 +1872,11 @@ bool ApiClient::endSessionBlocking(const QString &sessionId, int timeoutMs) {
     return ok;
 }
 
-void ApiClient::runScan(bool forceMetadata) {
+void ApiClient::runScan(bool forceMetadata) {  // the server answers a finished scan with "ok"
     const QString path = QString("/api/v1/library/scan?force_metadata=%1")
                              .arg(forceMetadata ? "true" : "false");
     sendRequest("POST", path, QJsonObject(),
-                [this](const QJsonDocument &) { emit scanCompleted(); });
+                [this](const QJsonDocument &) { emit scanCompleted(); }, ErrorHandler(), true);
 }
 
 void ApiClient::fetchReviewQueue(const QString &status, int limit, int offset) {
@@ -1941,11 +1941,16 @@ void ApiClient::applyReviewMatch(
     }
     body.insert("external_ids", externalIdsObj);
 
+    // The server answers a match that was applied with the plain word "ok", which is neither a
+    // JSON object nor a list. It is taken as it is, so that such a match is told as applied and
+    // not as a failure to read the answer.
     sendRequest(
         "POST",
         QString("/api/v1/library/review/queue/%1/apply").arg(reviewId),
         body,
-        [this, reviewId](const QJsonDocument &) { emit reviewApplied(reviewId); });
+        [this, reviewId](const QJsonDocument &) { emit reviewApplied(reviewId); },
+        ErrorHandler(),
+        true);
 }
 
 void ApiClient::fetchExtensionsCatalog() {

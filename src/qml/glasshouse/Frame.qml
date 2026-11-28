@@ -6,8 +6,8 @@ import Elixir 1.0
 // bottom edge. It is the new look's counterpart of ClassicFrame.qml, and main.qml loads one or
 // the other.
 //
-// Home, the library pages, Settings, a title's page, Downloads and the review page are rebuilt
-// for this look; the rest are still classic. What is different is how you move between them:
+// Home, the library pages, Settings, a title's page, Downloads, the review page and Find & Add
+// are rebuilt for this look; the rest are still classic. What differs is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. The classic frame has
@@ -123,7 +123,7 @@ Item {
         "setup": "../views/InitialHomeView.qml",
         "library": "HomePage.qml",
         "live": "../views/LiveView.qml",
-        "find_media": "../views/FindMediaView.qml",
+        "find_media": "find/FindPage.qml",
         "acquisition": "downloads/DownloadsPage.qml",
         "extensions": "../views/ExtensionsRouteView.qml",
         "settings": "settings/SettingsPage.qml",
@@ -646,6 +646,7 @@ Item {
                     root.signedInAgain()
                 }
             } else {
+                root.downloadsHeard = false
                 root.seenAcquisitionIds = ({})
                 root.acquisitionUnreadCount = 0
                 if (root.inSettings()) {
@@ -657,6 +658,9 @@ Item {
             }
         }
         function onMediaAcquisitionChanged() {
+            if (apiClient.authToken !== "") {
+                root.downloadsHeard = true
+            }
             root.refreshAcquisitionUnread()
         }
         function onAcquisitionReviewChanged() {
@@ -702,9 +706,14 @@ Item {
         }
     }
 
+    // True once the client has told of a downloads list in this sign-in. The client keeps its
+    // last list across a sign-out and a change of server, so a page made or shown just after a
+    // new sign-in must not take what the client holds until this is true.
+    property bool downloadsHeard: false
+
     // The regular look at the downloads. It keeps the badge fresh with the server's default 12;
     // while the Downloads page is on top it asks for as many as that page shows.
-    readonly property int acquisitionLimit: topName === "acquisitionView" ? 50 : 12
+    readonly property int acquisitionLimit: topName === "acquisitionView" || topName === "findMediaView" ? 50 : 12
     Timer {
         id: acquisitionPoll
         interval: 4000
@@ -722,11 +731,11 @@ Item {
     }
 
     // The biggest pages of the new look are read and compiled in the background a moment after
-    // the person is signed in, so that the first opening of a title, of Settings, of Downloads
-    // or of the review page does not hold the window while their files are read. Nothing is
-    // built from them here: a page is still made only when it is opened.
+    // the person is signed in, so that the first opening of a title, of Settings, of Downloads,
+    // of the review page or of Find & Add does not hold the window while their files are read.
+    // Nothing is built from them here: a page is still made only when it is opened.
     property var warmedPages: []
-    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml"), Qt.resolvedUrl("downloads/DownloadsPage.qml"), Qt.resolvedUrl("downloads/ReviewPage.qml")]
+    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml"), Qt.resolvedUrl("downloads/DownloadsPage.qml"), Qt.resolvedUrl("downloads/ReviewPage.qml"), Qt.resolvedUrl("find/FindPage.qml")]
     Timer {
         id: warmPages
         interval: 1200

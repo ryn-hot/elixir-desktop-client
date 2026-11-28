@@ -690,6 +690,27 @@ TestCase {
         compare(frame.acquisitionUnreadCount, 0)
     }
 
+    // The client keeps its last downloads list across a sign-out, so the frame says when a list
+    // has been heard in THIS sign-in: a page takes what the client holds only then.
+    function test_the_frame_says_when_downloads_were_heard_in_this_sign_in() {
+        var frame = frameOnHome()
+        compare(frame.downloadsHeard, false, "nothing heard yet")
+        apiClient.mediaAcquisitionItems = [{ intentId: "a" }]
+        apiClient.mediaAcquisitionChanged()
+        compare(frame.downloadsHeard, true)
+        apiClient.authToken = "renewed"                      // a renewed sign-in is the same sign-in
+        compare(frame.downloadsHeard, true)
+        apiClient.authToken = ""
+        compare(frame.downloadsHeard, false, "signed out: what the client holds is the last sign-in's")
+        apiClient.mediaAcquisitionChanged()                  // a late word while signed out counts for nothing
+        compare(frame.downloadsHeard, false)
+        apiClient.authToken = "token-again"
+        compare(frame.downloadsHeard, false, "signed in again: still the old list until a new one is heard")
+        apiClient.mediaAcquisitionItems = [{ intentId: "b" }]
+        apiClient.mediaAcquisitionChanged()
+        compare(frame.downloadsHeard, true)
+    }
+
     // The regular look at the downloads asks for 12, enough for the badge, and for 50 while the
     // Downloads page is on top, which shows that many.
     function test_the_regular_look_asks_for_as_many_as_the_page_on_top_shows() {
@@ -716,10 +737,18 @@ TestCase {
         frame.navigationStack.push(downloadsPage, { stackView: frame.navigationStack })
         settle(frame)
         compare(frame.acquisitionLimit, 50)
+        // Find & Add says where each result stands from the same list, so it gets 50 too.
+        frame.open("home")
+        settle(frame)
+        compare(frame.acquisitionLimit, 12)
+        frame.open("find_media")
+        settle(frame)
+        compare(frame.topName, "findMediaView")
+        compare(frame.acquisitionLimit, 50)
     }
 
-    // Find & Add is still the classic page. Its "Review" opens the page the stack names, so in
-    // this look it opens the rebuilt review page (and a title's rebuilt page likewise).
+    // A classic page a stack still holds opens the pages the stack names: its "Review" opens
+    // the rebuilt review page in this look, and a title opens the rebuilt title page.
     function test_a_stack_names_the_rebuilt_pages_for_the_classic_ones_it_holds() {
         var frame = frameOnHome()
         frame.open("find_media")
@@ -1268,7 +1297,7 @@ TestCase {
     function test_the_big_pages_are_read_in_the_background_after_sign_in() {
         var frame = frameOnHome()
         compare(frame.warmedPages.length, 0)                 // not at once: the app starts first
-        tryVerify(function() { return frame.warmedPages.length === 4 }, 4000)   // a title, Settings, Downloads, review
+        tryVerify(function() { return frame.warmedPages.length === 5 }, 4000)   // a title, Settings, Downloads, review, Find & Add
         for (var i = 0; i < frame.warmedPages.length; ++i) {
             var page = frame.warmedPages[i]
             tryVerify(function() { return page.status !== Component.Loading }, 8000)

@@ -254,7 +254,7 @@ Item {
     }
     readonly property alias files: fileList
     property int fileCount: 0
-    property var reviews: []                    // this page's own copy of the pending reviews
+    property var reviews: []                    // the pending reviews as the client's list gave them: not a copy, never written into
     property bool reviewsLoaded: false
     property var reviewsHeard: null             // a list that came while ours was out; ours if our ticket ends well
     function playFile(fileId) {

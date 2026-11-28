@@ -135,6 +135,10 @@ private slots:
     void readingAWatchStateSendsAGetAndPassesTheStateOn();
     void readingAWatchStateWithoutAnIdOrForASeriesSendsNothing();
     void aWatchStateAnswerThatIsNotAnObjectFails();
+    void applyingAMatchTakesTheServersPlainOk();
+    void applyingAMatchThatTheServerRefusesFails();
+    void aFinishedScanTakesTheServersPlainOk();
+    void aScanThatTheServerRefusesFails();
 
 private:
     QList<QJsonObject> routeBodies() const;
@@ -1340,3 +1344,79 @@ void RequestTicketTests::aWatchStateAnswerThatIsNotAnObjectFails() {
 }
 
 #include "RequestTicketTests.moc"
+
+// The server answers a match that was applied with the JSON string "ok", not with an object.
+void RequestTicketTests::applyingAMatchTakesTheServersPlainOk() {
+    m_answers.byPath.insert("/api/v1/library/review/queue/review-1/apply", {200, "\"ok\"", 0});
+    QSignalSpy applied(m_client, &ApiClient::reviewApplied);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->applyReviewMatch(QStringLiteral("review-1"), QStringLiteral("movie"),
+                               QVariantMap{{"imdb", "tt0000001"}, {"tmdb", ""}}, QString());
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(ticketOf(finished), ticket);
+    QCOMPARE(finished.first().at(1).toBool(), true);
+    QCOMPARE(resultOf(finished).value("requests").toInt(), 1);  // no follow-up request
+    QCOMPARE(applied.count(), 1);
+    QCOMPARE(applied.first().at(0).toString(), QStringLiteral("review-1"));
+    QCOMPARE(failures.count(), 0);
+
+    const QList<QJsonObject> bodies = bodiesSentTo("/api/v1/library/review/queue/review-1/apply");
+    QCOMPARE(bodies.size(), 1);
+    QCOMPARE(bodies.first().value("library_type").toString(), QStringLiteral("movie"));
+    const QJsonObject ids = bodies.first().value("external_ids").toObject();
+    QCOMPARE(ids.value("imdb").toString(), QStringLiteral("tt0000001"));
+    QVERIFY(!ids.contains("tmdb"));            // an empty id is left out, as before
+    QVERIFY(!bodies.first().contains("normalized_key"));
+}
+
+void RequestTicketTests::applyingAMatchThatTheServerRefusesFails() {
+    m_answers.byPath.insert("/api/v1/library/review/queue/review-2/apply",
+                            {400, "{\"error\":\"invalid library_type\"}", 0});
+    QSignalSpy applied(m_client, &ApiClient::reviewApplied);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->applyReviewMatch(QStringLiteral("review-2"), QStringLiteral("film"), QVariantMap{{"imdb", "tt0000002"}}, QString());
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(finished.first().at(1).toBool(), false);
+    QCOMPARE(applied.count(), 0);
+}
+
+// The server answers a scan that ran to its end with the JSON string "ok", as it answers an
+// applied match. Read as a failure, "Look for new files" ended as failed after every scan.
+void RequestTicketTests::aFinishedScanTakesTheServersPlainOk() {
+    m_answers.byPath.insert("/api/v1/library/scan?force_metadata=false", {200, "\"ok\"", 0});
+    QSignalSpy completed(m_client, &ApiClient::scanCompleted);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->runScan(false);
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(ticketOf(finished), ticket);
+    QCOMPARE(finished.first().at(1).toBool(), true);
+    QCOMPARE(completed.count(), 1);
+    QCOMPARE(failures.count(), 0);
+}
+
+void RequestTicketTests::aScanThatTheServerRefusesFails() {
+    m_answers.byPath.insert("/api/v1/library/scan?force_metadata=true",
+                            {500, "{\"message\":\"database is locked\"}", 0});
+    QSignalSpy completed(m_client, &ApiClient::scanCompleted);
+    QSignalSpy finished(m_client, &ApiClient::requestFinished);
+    QSignalSpy failures(m_client, &ApiClient::requestFailed);
+
+    const quint64 ticket = m_client->beginRequestTicket();
+    m_client->runScan(true);
+    m_client->endRequestTicket(ticket);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, kWait);
+    QCOMPARE(finished.first().at(1).toBool(), false);
+    QCOMPARE(completed.count(), 0);
+    QCOMPARE(failures.count(), 1);
+}

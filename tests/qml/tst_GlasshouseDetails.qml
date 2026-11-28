@@ -11,11 +11,12 @@ import "support" as Support
 // The whole Details page of the Glasshouse look, on the real stores and parts, a stand-in client,
 // the real library model and a stand-in frame: what it asks for when a film or a series opens and
 // in which order, how it fits the frame, the season chosen and kept, nothing asked while hidden
-// and everything asked again when shown, the big button's episode, a row's mark, the kept
-// dialogs and what their answers do, the pages a row opens, deleting the title, another
-// title on the same page, a page with no frame; the seasons' notice and an empty season list, a
-// season that leaves the list, the title asked for again after an episode's file changed, the
-// page's own toast taken down when the page goes; and where the app opens it.
+// and everything asked again when shown, the big button's episode, a row's mark, the pages a row
+// opens, deleting the title, another title on the same page, a page with no frame; the seasons'
+// notice and an empty season list, a season that leaves the list, the title asked for again
+// after an episode's file changed, the page's own toast taken down when the page goes; and where
+// the app opens it. The sheets "Get episodes" and "Fix match…" inside the page are tested in
+// tst_GlasshouseDetailsSheets.qml, on a client as unkind as the real one.
 TestCase {
     id: testCase
     name: "GlasshouseDetails"
@@ -86,7 +87,7 @@ TestCase {
     }
     Component {
         id: progressStandIn
-        Item { objectName: "progressStandIn"; property StackView stackView: null; property string focusIntentId: "" }
+        Item { objectName: "progressStandIn"; property StackView stackView: null; property string focusIntentId: ""; property bool justAsked: true }
     }
 
     readonly property string filmId: "040a5795-39c6-5bc3-8455-aa598cb0421a"
@@ -163,13 +164,6 @@ TestCase {
         out.push(episode("s3-e6", 6, "Third 6", Object.assign({ season_number: 3 }, missing("missing", "get_episode"))))
         return out
     }
-    function sources() {
-        return {
-            series_source_providers: [{ providerId: "p1", label: "Torrentio" }],
-            anime_source_providers: [{ providerId: "p9", label: "Nyaa" }],
-            preferences: { series_source_provider_id: "p1", anime_source_provider_id: "p9" }
-        }
-    }
     // The series' library row names the episode it stopped in, and its season, by id.
     function seriesRow() {
         return { id: seriesId, type: "series", title: "Paper Lanterns", year: 2021, updated_at: "2026-11-20 20:00:00",
@@ -183,7 +177,6 @@ TestCase {
     function init() {
         apiClient.forget()
         apiClient.authToken = "token"
-        apiClient.mediaManagerPreferences = ({})
         libraryModel.setItems([])
         standInFrame.toasts = []
         standInFrame.episodeNames.forget()
@@ -457,78 +450,6 @@ TestCase {
         compare(find(page, "seasonCount").text, "4 of 9 watched")
     }
 
-    // ---- the kept dialogs ----
-
-    function test_08_get_opens_the_find_dialog_for_that_episode() {
-        var page = openSeries()
-        verify(page.findDialog === null)               // made only when first needed
-        press(page, find(row(page, e7), "episodeAction"))
-        var dialog = page.findDialog
-        verify(dialog !== null)
-        tryCompare(dialog, "visible", true)
-        compare(dialog.acquisitionSheetScope, "episode")
-        compare(String(dialog.acquisitionSheetEpisode.id), e7)
-        compare(dialog.mediaId, seriesId)
-        compare(dialog.kind, "series")
-        compare(String(dialog.details.id), seriesId)
-        compare(dialog.seasons.length, 3)
-        compare(dialog.seasonId, "season-2")
-        compare(dialog.seasonNumber, 2)
-        compare(dialog.episodes.length, 9)
-        verify(dialog.parent === page.sheetParent)
-        dialog.close()
-        tryCompare(dialog, "visible", false)
-        // What it says when its request is answered.
-        apiClient.forget()
-        dialog.finished(true, "Looking for 1 episode.")
-        compare(standInFrame.lastToast().text, "Looking for 1 episode.")
-        compare(apiClient.sent("fetchEpisodes"), 1)
-        compare(apiClient.last("fetchEpisodes").args, ["season-2"])
-        apiClient.episodesArrive("season-2", seasonTwo())
-        dialog.finished(false, "Could not ask for them. The server did not answer.")
-        compare(standInFrame.lastToast().text, "Could not ask for them. The server did not answer.")
-        compare(standInFrame.lastToast().options.tone, "bad")
-        // Asked for again after a failure too: the next list takes "Searching…" off the rows.
-        compare(apiClient.sent("fetchEpisodes"), 2)
-        compare(apiClient.last("fetchEpisodes").args, ["season-2"])
-    }
-
-    function test_09_get_missing_episodes_opens_the_find_dialog_for_the_season() {
-        var page = openSeries()
-        verify(page.findDialog === null)
-        var button = find(page, "headerGetMissing")
-        verify(button.visible)
-        mouseClick(button)
-        var dialog = page.findDialog
-        verify(dialog !== null)
-        tryCompare(dialog, "visible", true)
-        compare(dialog.acquisitionSheetScope, "season")
-        compare(dialog.seasonId, "season-2")
-        dialog.close()
-        tryCompare(dialog, "visible", false)
-    }
-
-    function test_10_fix_match_opens_the_kept_dialog_and_applied_reloads() {
-        var page = openFilm([{ id: "rev-1", media_file_id: "file-1", status: "pending" }])
-        verify(page.fixDialog === null)
-        apiClient.forget()
-        press(page, find(page, "fileFixMatch"))
-        var dialog = page.fixDialog
-        verify(dialog !== null)
-        tryCompare(dialog, "visible", true)
-        compare(apiClient.last("fetchReviewQueueDetail").args, ["rev-1"])
-        compare(dialog.mediaId, filmId)
-        compare(dialog.kind, "movie")
-        compare(dialog.title, "Quiet Orbit")
-        apiClient.forget()
-        dialog.applied()
-        compare(apiClient.sent("fetchReviewQueue"), 1)
-        compare(apiClient.sent("fetchMediaDetails"), 1)
-        compare(apiClient.sent("fetchMediaItemWatchState"), 1)
-        dialog.close()
-        tryCompare(dialog, "visible", false)
-    }
-
     // ---- the pages a row opens ----
 
     function test_11_review_and_see_progress_open_the_new_pages() {
@@ -556,6 +477,7 @@ TestCase {
         tryCompare(stack, "busy", false)
         compare(stack.currentItem.objectName, "progressStandIn")
         compare(stack.currentItem.focusIntentId, "sub-4")
+        compare(stack.currentItem.justAsked, false, "nothing was asked for here")
         verify(stack.currentItem.stackView === stack)
         compare(names(apiClient.calls), [])
     }
@@ -795,59 +717,6 @@ TestCase {
         wait(50)
         verify(host.showing)
         compare(host.text, "Signed out on this computer")
-    }
-
-    // ---- the Find Episodes dialog, opened through the page ----
-
-    function test_24_find_is_given_the_season_its_rows_belong_to_and_marks_them_searching() {
-        apiClient.mediaManagerPreferences = sources()
-        var page = openSeries()
-        // Another season on its way: the rows shown are still Season 2's, so nothing opens.
-        find(page, "seasonBar").picked("season-3")
-        verify(!page.season.showsChosen)
-        mouseClick(find(page, "headerGetMissing"))
-        press(page, find(row(page, e7), "episodeAction"))
-        verify(page.findDialog === null)
-        // It failed to load: still nothing.
-        apiClient.answer("Connection refused", apiClient.ticketOf("fetchEpisodes"))
-        verify(page.season.failed)
-        press(page, find(row(page, e7), "episodeAction"))
-        verify(page.findDialog === null)
-        // Season 3 comes: its own Get opens the dialog for Season 3, with its rows.
-        page.season.refresh()
-        apiClient.episodesArrive("season-3", seasonThree())
-        verify(page.season.showsChosen)
-        waitForRendering(page)
-        press(page, find(row(page, "s3-e6"), "episodeAction"))
-        var dialog = page.findDialog
-        verify(dialog !== null)
-        tryVerify(function() { return dialog.opened })
-        compare(dialog.seasonId, "season-3")
-        compare(dialog.seasonNumber, 3)
-        compare(dialog.episodes.length, 6)
-        compare(String(dialog.episodes[5].id), "s3-e6")
-        compare(String(dialog.acquisitionSheetEpisode.id), "s3-e6")
-        waitForRendering(dialog.contentItem)
-        apiClient.forget()
-        mouseClick(findChild(dialog.contentItem, "startSearch"))
-        var call = apiClient.last("addMediaToAcquisition")
-        verify(call !== null, "nothing was sent")
-        var options = call.args[2]
-        compare(options.requestScope, "episode")
-        compare(options.target.targetKey, "S03E06")
-        compare(options.target.seasonNumber, 3)
-        compare(options.target.metadata.libraryEpisodeId, "s3-e6")
-        verify(options.idempotencyKey.indexOf(":episode:season-3:") > 0, options.idempotencyKey)
-        // The row asked for says so at once, with no button.
-        var asked = row(page, "s3-e6")
-        compare(asked.trailingWords, "Searching…")
-        compare(asked.action, "")
-        // The answer: said, and the season asked for again.
-        apiClient.answer(undefined, call.ticket)
-        tryVerify(function() { return standInFrame.lastToast() !== null })
-        compare(standInFrame.lastToast().text, "Looking for 1 episode.")
-        compare(apiClient.last("fetchEpisodes").args, ["season-3"])
-        tryVerify(function() { return !dialog.visible })
     }
 
     // ---- what the page builds only when it is needed ----

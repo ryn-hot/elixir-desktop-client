@@ -28,7 +28,17 @@ Item {
     visible: false
 
     property bool active: false
+    // A page that only borrows the rows (Find & Add, to say where a result stands) turns this
+    // off while it shows nothing that needs them: taking a list costs a part of a frame, and
+    // the frame's look brings one every four seconds. Such a page calls take() itself when it
+    // needs the rows again.
+    property bool listening: true
     property string focusId: ""
+    // Said once for each list taken that is not the one taken just before it. A look carries
+    // the time it was made, so each look the server answers is said; the same answer taken
+    // twice (the client's news of it, then the end of the store's own request) is said once.
+    signal listTaken()
+    property string lastListTaken: ""
 
     // How long a request of this store is waited for. A test shortens it.
     property int loadLimit: 60000
@@ -269,6 +279,7 @@ Item {
         foldWatch.stop()
         owed = false
         raw = []
+        lastListTaken = ""
         wentIds = ({})
         truthTaken = false
         moreThanShown = false
@@ -361,6 +372,15 @@ Item {
             failure = ""
         }
         rebuild()
+        // Told from the look's own time and counts and from the copies just made. The client's
+        // status holds the whole answer, the list too, and each of its values is read through
+        // the C++: writing it out again cost as much as copying the list did, at every look.
+        var said = [Plain.text(status.updatedAt || status.updated_at), status.activeCount, status.recentCompletedCount,
+                    status.needsAttentionCount].join("|") + JSON.stringify(fresh)
+        if (said !== lastListTaken) {
+            lastListTaken = said
+            listTaken()
+        }
     }
     // A partial look over the rows held: each row keeps its place, updated when the look holds
     // it; a row the look holds and the page lacks goes after the row before it in the look.
@@ -1778,7 +1798,7 @@ Item {
         target: apiClient
         // News that arrives while nobody is signed in is not this session's.
         function onMediaAcquisitionChanged() {
-            if (apiClient.authToken !== "") {
+            if (apiClient.authToken !== "" && root.listening) {
                 root.take()
             }
         }

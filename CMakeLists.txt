@@ -284,6 +284,11 @@ if(BUILD_TESTING)
     add_test(NAME c10-qml COMMAND elixir-client-qml-tests)
     add_test(NAME keyed-models COMMAND elixir-client-model-tests)
     set_tests_properties(keyed-models PROPERTIES TIMEOUT 60 LABELS "client;foundation")
+    # No rebuilt page asks Array.isArray of anything: it is false for the lists the client hands out.
+    add_test(NAME glasshouse-takes-the-clients-lists
+        COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/src/qml/glasshouse
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/ClientListsCheck.cmake)
+    set_tests_properties(glasshouse-takes-the-clients-lists PROPERTIES TIMEOUT 30 LABELS "client;foundation")
     add_test(NAME request-tickets COMMAND elixir-client-ticket-tests)
     set_tests_properties(request-tickets PROPERTIES TIMEOUT 60 LABELS "client;auth")
     add_test(NAME a13-auth-transport COMMAND elixir-auth-tests)

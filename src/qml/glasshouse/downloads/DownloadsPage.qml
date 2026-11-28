@@ -22,6 +22,7 @@ Item {
     // ---- what the opener hands in ----
     property StackView stackView: null
     property string focusIntentId: ""       // the download a title's page opened this for
+    property bool justAsked: false          // the opener has just asked for it: the list may lag
 
     // ---- what the frame reads ----
     readonly property bool seeThrough: true // drawn on the window's own wash
@@ -68,10 +69,44 @@ Item {
     onFocusIntentIdChanged: {
         markedId = focusIntentId
         focusRevealed = false
+        forgetFocusLists()
     }
     function clearMark(except) {
         if (markedId !== "" && markedId !== except) {
             markedId = ""
+        }
+    }
+    // A download just asked for may not be in the list for a look or two: until the list holds
+    // it, the page says it is being set up. After two lists without it, or once it has been in
+    // the list and gone, it is no longer there.
+    property int listsWithout: 0
+    property bool focusSeen: false
+    readonly property bool settingUp: justAsked && !focusSeen && listsWithout < 2
+    readonly property string missingWords: settingUp ? "Elixir is setting it up. It will show here in a moment."
+                                                     : "This download is no longer in the list."
+    function forgetFocusLists() {
+        listsWithout = 0
+        focusSeen = false
+    }
+    Connections {
+        target: store
+        function onListTaken() {
+            if (root.focusIntentId === "") {
+                return
+            }
+            if (store.rows.indexOfKey(root.focusIntentId) >= 0) {
+                root.focusSeen = true
+            } else if (store.focusMissing) {
+                root.listsWithout += 1
+            }
+        }
+    }
+    Connections {
+        target: apiClient
+        function onAuthTokenChanged() {
+            if (String(apiClient.authToken || "") === "") {
+                root.forgetFocusLists()         // nothing of a session that ended
+            }
         }
     }
     // Scrolled to once, when its row is first there.
@@ -498,7 +533,7 @@ Item {
                 }
             }
 
-            // The download a title's page asked for has left the list.
+            // The download a title's page asked for has left the list, or is still being set up.
             Item {
                 visible: store.focusMissing
                 width: parent.width; height: visible ? 18 + missing.implicitHeight : 0
@@ -506,7 +541,7 @@ Item {
                     id: missing
                     objectName: "downloadsFocusMissing"
                     y: 18; width: parent.width
-                    text: "This download is no longer in the list."
+                    text: root.missingWords
                     font.pixelSize: Tokens.fsControl; color: Tokens.text2
                 }
             }

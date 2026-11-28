@@ -64,9 +64,9 @@ Screens are rebuilt one at a time, and only in the new look. So far: Home and th
 Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.qml`, made from
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
 `EpisodeNames` beside it.
-The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads and the
-review of downloads are rebuilt too (below). Every other page is still the classic one in both
-looks. A rebuilt page asks for its data inside a request
+The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads, the
+review of downloads and Find & Add are rebuilt too (below). Every other page is still the classic
+one in both looks. A rebuilt page asks for its data inside a request
 ticket, keeps its cards and its place when the data arrives again, and builds only the cards
 near the window.
 
@@ -138,8 +138,8 @@ and the tools (`objectName: "detailsView"`); the classic look keeps `views/Detai
 - **Parts** (`DetailsHeader`, `SeasonBar`, `EpisodeList`, `FilesGroup`, the two delete sheets)
   bind to the stores and own the `Ask` of each of their buttons. `EpisodeRow`, `MoreMenu`,
   `WatchedStrip`, `ProgressRing` and `Tag` are shared parts in `glasshouse/`.
-- **Kept as they are for now:** the Find Episodes dialog and the Fix Match dialog, as copies of
-  today's code in `details/kept/`, opened from the new page. Their own milestones rebuild them.
+- **"Get episodes" and "Fix match…"** are sheets of the new look, rebuilt with Find & Add
+  (below): `GetEpisodesSheet` and `FixMatchSheet`, each with its store.
 - Nothing is asked of the server while the page is hidden; when it is shown again it asks again
   for what it shows, and the rows and the chosen season stay.
 - **Built as needed.** A row builds a part only while its state shows it (a part that holds the
@@ -194,11 +194,74 @@ names for the frame and the tools (`objectName: "acquisitionView"` and
   loading flag serves every review request, so it proves nothing about any one of them.
 - While Downloads is on top the frame's 4-second look asks for 50 downloads, otherwise 12. The
   frame reads both pages ahead after sign-in, as it does a title's page and Settings.
-- Find & Add is still the classic page; its "Review" opens the rebuilt review page in the new
-  look (`DestinationStack.reviewPage`).
+- A page that opens Downloads at a download it has just asked for says so (`justAsked`), and
+  Downloads then reads "Elixir is setting it up. It will show here in a moment." until the list
+  holds it.
 
 Tests are `tests/qml/tst_GlasshouseDownloads*.qml` and `tst_GlasshouseReview*.qml`, with
 `tests/qml/support/DownloadsClient.qml` as the stand-in client.
+
+### The rebuilt Find & Add page
+
+In the new look, Find & Add is `src/qml/glasshouse/find/FindPage.qml` (it keeps the classic
+page's name, `objectName: "findMediaView"`), with the sheet "Add <title>" beside it
+(`AddSheet.qml`). Two sheets of a title's page were rebuilt with it, because they share its
+parts: "Get episodes" (`details/GetEpisodesSheet.qml`) and "Fix match…"
+(`details/FixMatchSheet.qml`). The classic look keeps `views/FindMediaView.qml` and
+`components/ScopedAddDialog.qml`.
+
+- **The search.** `find/SearchStore.qml` holds the words, the kind, the rows and each row's
+  buttons. A search is two requests of the client under one ticket; the store reads the shared
+  result only when its own ticket ends, and only when the answer is for the words and kind it
+  asked. Rows live in a `KeyedListModel` and stay, dimmed, while a new search is out. It
+  searches after two letters and a short pause, at once on Return, and gives up after 30
+  seconds with "Try again".
+- **Where a result stands.** The search answer does not say whether a title is already asked
+  for. The page keeps a `DownloadsStore` that asks for nothing and takes the list the frame
+  fetches (50 while Find & Add is on top), so a row shows the same pill and sentence as
+  Downloads. It takes that list only while results are on screen (`listening`): taking it costs
+  a part of a frame, and with it the page took twice as long to open. A result is matched to a
+  download by the id its own add returned, else by a shared id, else by title and year, and
+  only within its own kind (a film never matches a show). The client keeps its last downloads
+  list across a sign-out, so the page takes what the client holds only once the frame has heard
+  a list in this sign-in (`Frame.downloadsHeard`).
+- **Adding.** Each row has its own `Ask`. The three kinds of add share one answer in the client,
+  so a row takes an id from it only when no other add of the same title was out at the same
+  time, and never from the sheet's answer.
+- **Where new titles come from** is the Settings store (`settings/FindStore.qml`), not a second
+  copy: `WhereLine` shows its choice as one quiet line, and "Change…" (for someone who may
+  change it in Settings) saves through that store.
+- **The sheet "Add <title>".** `find/ScopeStore.qml` asks for the title's episodes once and holds
+  the choice: the whole show, one season, ticked episodes, or a run. A season of more than 12
+  episodes gets a filter. The summary line and the failure line sit in the part of `Sheet` that
+  never scrolls. `ChoiceList` and `EpisodeTicks` (in `glasshouse/`) are the lists all three
+  sheets use; both build only the rows in sight.
+- **"Get episodes".** `details/GetStore.qml`. It asks once what can download, not every four
+  seconds. A press for one episode sends that episode's key once: the classic dialog sent it
+  three times, which the server refuses. The server takes no request for an episode of season 0,
+  so the sheet does not offer one and says so. The words after a press come only from the keys
+  that press sent, because the server folds a press into an older request for the same title.
+- **"Fix match…".** `details/FixStore.qml`. Rows found by two lookups for one title are shown
+  once; two titles of one name and year stay two rows, each with the id it is known by. A row
+  can be used only when it carries an id the server writes for that kind of title. The sentence
+  before the press says what the server will do for a film, a show or an anime, and that it
+  cannot be undone from here. `ApiClient::applyReviewMatch` takes the server's plain "ok", and so
+  does `ApiClient::runScan`: the server answers an applied match and a finished scan with that
+  word, and the client used to tell both as failures.
+- **What the client hands a page is not plain JavaScript.** Measured on Qt 6.9: a list from the
+  C++ fails `Array.isArray()` (use `instanceof Array`); each read of a list's item, or of a
+  client property, is a fresh object; a write into it is lost; and a value kept from a client
+  property is a window onto that property, not a snapshot, so it reads the next answer. A page
+  copies what it keeps. `tests/ClientListsCheck.cmake` (registered as
+  `glasshouse-takes-the-clients-lists`) fails if a rebuilt page asks `Array.isArray`.
+
+Tests are `tests/qml/tst_GlasshouseFind*.qml`, `tst_GlasshouseScope*.qml`,
+`tst_GlasshouseGetEpisodes*.qml`, `tst_GlasshouseFixMatch*.qml`, `tst_GlasshouseSheetParts.qml`
+and `tst_GlasshouseDetailsSheets.qml`. Their stand-in client is
+`tests/qml/support/FindClient.qml`, which hands out data the way the real client does (the four
+facts above), ends tickets a turn later as the real client does, and refuses an add the server
+would refuse; `tst_FindClientStandIn.qml` pins those ways. `DetailsFindClient.qml` adds the few
+calls a title's page makes.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar

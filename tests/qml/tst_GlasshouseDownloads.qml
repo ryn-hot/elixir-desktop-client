@@ -814,6 +814,36 @@ TestCase {
         compare(rows(page).length, 7)
     }
 
+    // live-3: opened at a download just asked for that the list does not hold yet: it is being
+    // set up, until the list holds it; after two lists without it, it is no longer there.
+    function test_13b_a_download_just_asked_for_is_being_set_up() {
+        var page = openSample(undefined, undefined, { focusIntentId: "just-added", justAsked: true })
+        var line = find(page, "downloadsFocusMissing")
+        verify(shown(line, page))
+        compare(line.text, "Elixir is setting it up. It will show here in a moment.")
+        // The next list still without it: Downloads' own words.
+        apiClient.says({ mediaAcquisitionStatus: sample(), mediaAcquisitionItems: sampleItems() })
+        waitForRendering(page)
+        verify(shown(line, page))
+        compare(line.text, "This download is no longer in the list.")
+    }
+
+    function test_13c_a_download_just_asked_for_that_comes_shows_no_line() {
+        var page = openSample(undefined, undefined, { focusIntentId: "just-added", justAsked: true })
+        var line = find(page, "downloadsFocusMissing")
+        compare(line.text, "Elixir is setting it up. It will show here in a moment.")
+        var items = sampleItems().concat([Object.assign(common("just-added", "Lighthouse Road", "movies", 2023), {
+            phase: "queued", headline: "Waiting to start.", children: [] })])
+        apiClient.says({ mediaAcquisitionStatus: sample(items, { activeCount: 7 }), mediaAcquisitionItems: items })
+        tryVerify(function() { return row(page, "just-added") !== null })
+        verify(!shown(line, page))
+        // Seen once and gone later: no longer in the list, at once.
+        apiClient.says({ mediaAcquisitionStatus: sample(), mediaAcquisitionItems: sampleItems() })
+        waitForRendering(page)
+        verify(shown(line, page))
+        compare(line.text, "This download is no longer in the list.")
+    }
+
     // ---- loading, failing, empty ----
 
     function test_14_the_first_load_and_a_first_load_that_fails() {

@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import ".."
 import "../settings" as Settings
-import "kept" as Kept
 
 // The page of one movie, show or anime in the Glasshouse look: the header at the top, then for
 // a series the season bar and its episodes, then the files. The page owns the two stores and
@@ -53,7 +52,7 @@ Item {
     }
     Component.onDestruction: dropOwnToast()
     readonly property alias sheetParent: sheets
-    // The kept dialogs once made, null before; for a test to look into.
+    // The sheets "Get episodes" and "Fix match…" once made, null before; for a test to look into.
     readonly property alias findDialog: findLoader.item
     readonly property alias fixDialog: fixLoader.item
 
@@ -132,7 +131,7 @@ Item {
         function onDataChanged() { root.readSeason() }
         function onModelReset() { root.readSeason() }
     }
-    // The server's season objects, for the kept dialog.
+    // The server's season objects, for the sheet "Get episodes".
     function rawSeasons() {
         var out = []
         var list = titleStore.seasons
@@ -231,6 +230,43 @@ Item {
         function onChangedFiles() { titleStore.refreshDetails() }
     }
 
+    // Grows by one each time the season store took a list of episodes from the server (it takes
+    // the season it wants, and drops a late one for a season left). The sheet "Get episodes"
+    // counts only these towards offering again what was just asked for: the list handed in again
+    // at an opening is the same list and says nothing new.
+    property int listsTaken: 0
+    // The episodes of a press that worked in this page's life, by id, and the press out now.
+    // Downloads may not hold such an episode's download yet; nothing of it outlives a sign-out.
+    property var askedIds: ({})
+    property var pressIds: []
+    function forgetAsked() {
+        askedIds = ({})
+        pressIds = []
+    }
+    Connections {
+        target: apiClient
+        function onEpisodesReceived(seasonId, episodes) {
+            if (seasonStore.seasonId !== "" && String(seasonId) === seasonStore.seasonId) {
+                root.listsTaken += 1
+            }
+        }
+        function onAuthTokenChanged() {
+            if (String(apiClient.authToken || "") === "") root.forgetAsked()
+        }
+        function onBaseUrlChanged() { root.forgetAsked() }
+    }
+    // The press's episodes are taken as asked for when it worked; a failure asked for nothing.
+    function pressAnswered(ok) {
+        if (ok) {
+            var asked = askedIds
+            for (var i = 0; i < pressIds.length; ++i) {
+                asked[pressIds[i]] = true
+            }
+            askedIds = asked
+        }
+        pressIds = []
+    }
+
     // ---- coming and going ----
 
     property bool wasHidden: false
@@ -307,10 +343,13 @@ Item {
         dialog.details = titleStore.details
         dialog.kind = titleStore.kind
         dialog.seasons = rawSeasons()
+        findTitle = titleStore.title
         handRows(dialog)
         return dialog
     }
-    // The dialog is given the season the rows belong to, with those rows.
+    // The title the sheet was last opened for: a press that fails after the page moved on names it.
+    property string findTitle: ""
+    // The sheet is given the season the rows belong to, with those rows.
     function handRows(dialog) {
         dialog.seasonId = seasonStore.rowsSeasonId
         dialog.seasonNumber = seasonStore.rowsSeasonNumber
@@ -321,7 +360,10 @@ Item {
         var dialog = fixLoader.item
         dialog.mediaId = mediaId
         dialog.kind = titleStore.kind
-        dialog.title = titleStore.title
+        dialog.mediaTitle = titleStore.title
+        dialog.year = Number(titleStore.field(titleStore.details, "year", 0) || (titleStore.row ? titleStore.row.year : 0)) || 0
+        // Bound, so the count follows the page when its details come again while the sheet is open.
+        dialog.fileCount = Qt.binding(function() { return titleStore.fileCount })
         dialog.openForEntry(titleStore.reviewEntry(fileId))
     }
 
@@ -337,16 +379,21 @@ Item {
         }
         return value === undefined || value === null ? "" : String(value)
     }
-    function openProgress(subscriptionId) {
+    function openProgress(subscriptionId, justAsked) {
         var focusId = String(subscriptionId || "")
         if (stackView) {
-            stackView.push(progressPage, { stackView: stackView, focusIntentId: focusId })
+            stackView.push(progressPage, { stackView: stackView, focusIntentId: focusId, justAsked: justAsked === true })
         }
     }
+    // An episode the server is looking for, or has found, is in the downloads list by now.
+    readonly property var lookedForStates: ["searching", "downloading", "post_processing", "review_needed"]
     function progressOf(episodeId) {
         var episode = seasonStore.rawEpisode(episodeId)
         var acquisition = episode && episode.acquisition ? episode.acquisition : ({})
-        openProgress(field(acquisition, "subscription_id", "subscriptionId"))
+        var focusId = field(acquisition, "subscription_id", "subscriptionId")
+        var state = String(acquisition.state || "").toLowerCase()
+        // Asked for here and not looked for yet: Downloads may not list it for a look or two.
+        openProgress(focusId, askedIds[String(episodeId)] === true && lookedForStates.indexOf(state) < 0)
     }
     function reviewOf(episodeId) {
         var episode = seasonStore.rawEpisode(episodeId)
@@ -508,38 +555,62 @@ Item {
         }
     }
 
-    // Sheets, questions and the kept dialogs are centred on this, above the page.
+    // Sheets and questions are centred on this, above the page.
     Item {
         id: sheets
         objectName: "detailsSheets"
         anchors.fill: parent
         z: 10
 
-        // The two dialogs kept from the classic page, made when first needed and kept after.
+        // The two sheets, made when first needed and kept after, so a press still out outlives
+        // the sheet being closed.
         Loader {
             id: findLoader
             active: false
-            sourceComponent: Kept.FindEpisodesDialog {
+            sourceComponent: GetEpisodesSheet {
                 parent: sheets
+                active: root.active
+                Component.onCompleted: store.listSerial = Qt.binding(function() { return root.listsTaken })
                 // The rows asked for say "Searching…" until the next list of episodes comes.
-                onRequested: function(episodeIds) { seasonStore.searching(episodeIds) }
+                onRequested: function(episodeIds) {
+                    var ids = []
+                    for (var i = 0; episodeIds && i < episodeIds.length; ++i) ids.push(String(episodeIds[i]))
+                    root.pressIds = ids
+                    seasonStore.searching(ids)
+                }
+                // Said when it worked. A failure is said by the sheet while it is open; one that
+                // came after the page closed it (another title shown) is said by the page.
                 // Asked for again either way: after a failure the next list clears "Searching…".
                 onFinished: function(ok, words) {
-                    root.toast(words, "", ok ? ({}) : ({ tone: "bad" }))
+                    root.pressAnswered(ok)
+                    if (ok) {
+                        root.toast(words, "", ({}))
+                    } else if (!visible) {
+                        root.toast(words, root.findTitle, ({ tone: "bad" }))
+                    }
                     seasonStore.refresh()
                 }
+                onAddOnsWanted: if (root.frame !== null && typeof root.frame.open === "function") root.frame.open("extensions")
             }
         }
         Loader {
             id: fixLoader
             active: false
-            sourceComponent: Kept.FixMatchDialog {
+            sourceComponent: FixMatchSheet {
                 parent: sheets
-                onApplied: {
+                active: root.active
+                onApplied: function(words) {
+                    root.toast(words, "", ({}))
                     titleStore.reloadReviews()
                     titleStore.refresh()
                 }
             }
+        }
+        // The server no longer waits for a choice on the file shown in "Fix match…": the files
+        // are looked at again, so the button leaves that file.
+        Connections {
+            target: fixLoader.item !== null ? fixLoader.item.store : null
+            function onGone(entryId) { titleStore.reloadReviews() }
         }
     }
 }
