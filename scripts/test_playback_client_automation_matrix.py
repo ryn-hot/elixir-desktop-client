@@ -316,6 +316,34 @@ class PlaybackClientAutomationMatrixTests(unittest.TestCase):
         self.assertEqual(command[command.index("--max-position-regression-seconds") + 1], "0.75")
         self.assertNotIn("--no-require-server-session-state", command)
 
+    def test_case_capabilities_carry_a_known_subtitle_choice(self) -> None:
+        # The client merges these last, so a run never inherits the choice an earlier run stored.
+        for profile in ("native_mpv", "browser_like"):
+            caps = matrix.client_capabilities_for_case({"name": "plain", "profile": profile})
+            self.assertEqual(caps["subtitle_mode"], "track")
+            self.assertEqual(caps["preferred_subtitle_language"], "eng")
+        own = matrix.client_capabilities_for_case({
+            "name": "own choice",
+            "profile": "native_mpv",
+            "client_capabilities": {"subtitle_mode": "off", "preferred_subtitle_language": "spa"},
+        })
+        self.assertEqual(own["subtitle_mode"], "off")
+        self.assertEqual(own["preferred_subtitle_language"], "spa")
+
+    def test_every_case_capabilities_carry_the_three_subtitle_defaults(self) -> None:
+        # A title stored by an earlier run would otherwise go out with the matrix's mode and language.
+        defaults = {"subtitle_mode": "track", "preferred_subtitle_language": "eng", "preferred_subtitle_title": ""}
+        known = matrix.client_capabilities_for_case({"name": "plain", "profile": "native_mpv"})
+        self.assertEqual({key: known.get(key) for key in defaults}, defaults)
+        # A profile the matrix does not know still gets the defaults beside the case's own values.
+        odd = matrix.client_capabilities_for_case({"name": "odd", "profile": "odd", "client_capabilities": {"profile_id": "z"}})
+        self.assertEqual(odd, dict(defaults, profile_id="z"))
+        # A case that sets any of the three keeps its own.
+        for key, value in (("subtitle_mode", "off"), ("preferred_subtitle_language", "spa"), ("preferred_subtitle_title", "Signs")):
+            for profile in ("browser_like", "odd"):
+                caps = matrix.client_capabilities_for_case({"name": "own", "profile": profile, "client_capabilities": {key: value}})
+                self.assertEqual(caps[key], value)
+
     def test_validate_manifest_rejects_malformed_server_expectations(self) -> None:
         manifest = complete_manifest()
         manifest["cases"][0]["expect_server"] = ["not", "an", "object"]

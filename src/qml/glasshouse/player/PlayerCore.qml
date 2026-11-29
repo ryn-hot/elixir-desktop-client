@@ -1153,8 +1153,9 @@ Item {
     //          That carry outlives a second limit reached before the retry's playback is held
     //          (limitTimer): the late answer's playback is "starting" with the place kept
     //          (watchLoad), and the place goes once its picture is there.
-    //     K-B. When the core begins "seeking" for the logic's own seek (a part skipped by itself
-    //          in a fed time), a place already kept stays kept and goes at that seek's answer.
+    //     K-B. While a place is kept, the logic is fed nothing on a stream the server restarts,
+    //          whatever the page is busy with, so its own skip never goes out ahead of the place
+    //          (feedPosition).
     //     K-C. After the limit it lives only while "No answer came from the server." shows, and
     //          for the carried place, on into its late answer's "starting". If the hung start's
     //          picture comes by itself, it goes by the ordinary road (watchPicture,
@@ -1346,6 +1347,11 @@ Item {
         if (waitingForStart()) {
             return
         }
+        // A place the person kept goes first, whatever the page is busy with: fed now, the logic's
+        // own skip would go out ahead of it, with a restart and a report nobody wanted.
+        if (!direct && wantedTarget >= 0) {
+            return
+        }
         var offset = playerController.seekOffset
         if (direct && offset > 0 && pos < offset - 1.0) {
             return
@@ -1359,13 +1365,7 @@ Item {
             followLogicsPlace(offset + fed)
         } else if (!sameSeconds(playerController.seekOffset, offset)) {
             // The C++ ignores a fed time while a seek is out, so only a new seek moves seekOffset.
-            // K-B: a place the person kept stays kept, and goes at this seek's answer (S1).
-            var place = wantedTarget
-            var asSkip = wantedSkip
             beginSeeking(playerController.position)
-            if (place >= 0) {
-                keepWanted(place, asSkip)
-            }
         }
     }
     // mp-2: after a call into the logic on a film the player seeks itself, the picture goes to

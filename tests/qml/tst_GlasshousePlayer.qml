@@ -723,8 +723,13 @@ TestCase {
         settle()
         compare(apiClient.sent("seekPlayback"), 2)
         compare(apiClient.last("seekPlayback").args[1], 8)
-        compare(apiClient.last("reportPlaybackProgress").args[4], "segment_skip", "sent as the skip it was")
+        compare(playerController.eventsNamed("segment_skip_requested").length, 1, "sent as the skip it was")
         compare(page.busy, "seeking")
+        // Fix 6 (R2 c): the skip is told to the server once its own seek has worked.
+        verify(apiClient.named("reportPlaybackProgress").every(function(call) { return call.args[4] !== "segment_skip" }))
+        apiClient.answerSeek()
+        compare(apiClient.last("reportPlaybackProgress").args[4], "segment_skip")
+        compare(apiClient.last("reportPlaybackProgress").args[1], 8)
     }
 
     function test_left_and_right_move_ten_seconds_within_the_film() {

@@ -225,6 +225,11 @@ def client_capabilities_for_case(case: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"case {case.get('name', '<unnamed>')} uses unknown profile {profile!r}")
     if not isinstance(overrides, dict):
         raise ValueError(f"case {case.get('name', '<unnamed>')} client_capabilities must be an object")
+    # The client merges this JSON last, so every run asks the server for the same subtitle choice
+    # whatever an earlier run left stored, whatever the profile. A case may still set its own.
+    base.setdefault("subtitle_mode", "track")
+    base.setdefault("preferred_subtitle_language", "eng")
+    base.setdefault("preferred_subtitle_title", "")
     base.update(overrides)
     return base
 

@@ -305,6 +305,9 @@ pointer hidden with the controls, and a sign when the picture stalls.
     the bar, and sent at the answer, whether that worked or was refused.
   - While a film opens, a seek or a Skip asks nothing of anyone. The place is kept and goes once
     the picture is there; if the start fails or Back is pressed, it is dropped.
+  - On a stream the server restarts, nothing is fed to the logic while a place the person asked
+    for is kept, so that place goes first: the logic's own skip of a part never goes out ahead
+    of it.
   - After a seek's answer nothing is fed until the new picture moves; that ends the busy state.
   - The end is told once, and not while the next episode's countdown can run.
   - Anything busy for 60 seconds ends as "No answer came from the server.". "Try again" is
@@ -340,7 +343,7 @@ or `--program elixir-client-qml-tests` to see each QML test function's own resul
 
 ### The player's logic, corrected in both looks
 
-Three corrections in the player's C++, so the classic player has them too, and the volume kept.
+Four corrections in the player's C++, so the classic player has them too, and the volume kept.
 Their tests are `tests/PlayerControllerTests.cpp` (registered as `player-controller`) and, for
 the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
 `tests/AuthTransportTests.cpp`.
@@ -366,6 +369,20 @@ the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
   report goes once the server has said the playback ended or failed, and a failed playback keeps
   its own reason on screen. A seek the client refuses before sending it (no server address, or
   during a sign-out) leaves the clock where it was.
+- **A skip on a stream the server restarts happens only if the server moves there.** A part set
+  to skip by itself is skipped only when a time is fed or where a seek lands: never inside
+  `beginPlayback`, where its seek was asked and then forgotten, so the clock ran ahead of the
+  picture, and never inside a refusal. Parts that skip by themselves one after another go with
+  one seek. The "segment_skip" report goes only once the skip's own seek has worked and no seek
+  of the person's overtook it, and never to a playback the server has ended or failed. A skip the
+  server refuses did not happen: its parts are no longer marked, so "Skip intro" is offered again,
+  also for a part set to skip by itself, which had no button, and that part is not skipped by
+  itself again in that playback. A new playback or a retry tries again.
+- **The scripted playback matrix gives each case a known subtitle choice.**
+  `scripts/playback_client_automation_matrix.py` adds `subtitle_mode` "track",
+  `preferred_subtitle_language` "eng" and an empty `preferred_subtitle_title` to every case's
+  capabilities unless the case sets its own, so what an earlier run left stored no longer reaches
+  the server. The page's own choice on a film sent as it is still follows the stored one.
 - **The volume is kept on this computer.** `sessionManager.playbackVolume` (0 to 100, 100 at
   first) and `playbackMuted` are stored as `playback/volume` and `playback/muted`, beside the
   subtitle choice. A stored volume that is not a number reads as 100.

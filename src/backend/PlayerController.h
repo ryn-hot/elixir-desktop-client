@@ -220,6 +220,34 @@ private:
         QString streamUrl;
     };
     QList<SeekOut> m_seeksOut;
+    // On a stream the server restarts, a part that skips by itself waits for the next fed time (or a
+    // seek): after the start, so that the skip's seek is asked once the first picture is there, and
+    // after a refusal, so that no seek is asked from inside it.
+    bool m_autoSkipWaitsForFedTime = false;
+    // Parts whose skip the server refused: offered with their button, never skipped by themselves,
+    // for the rest of this playback.
+    QSet<QString> m_refusedSkipSegmentIds;
+    // The skips whose seek is out on a stream the server restarts. Their reports wait for the end
+    // of the run of seeks, which decides whether they happened.
+    struct SkipPart {
+        QString segmentId;
+        QString type;
+        QString behavior;
+    };
+    struct SkipRun {
+        QList<SkipPart> parts;      // parts that follow each other, skipped with one seek
+        double target = 0.0;
+        bool overtaken = false;     // another place was asked while it was out
+        bool reached = false;       // its own seek succeeded as an older one
+    };
+    QList<SkipRun> m_skipsOut;
 
+    void seekFor(double seconds, bool forSkip);
+    QVariantMap skipSegmentAt(double place) const;
+    void refuseSkips(const QList<SkipPart> &parts);
+    void clearRefusedSkips();
     void keepOlderSeekSuccess(double seconds);
+    void reportSegmentSkip(const QString &type, const QString &behavior);
+    void forgetSkipsOut();
+    bool serverIsDoneWithPlayback() const;
 };

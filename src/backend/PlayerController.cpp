@@ -574,7 +574,13 @@ QString PlayerController::activeSkipLabel() const {
         return {};
     }
     const QString behavior = skipBehaviorForSegment(m_activeSkipSegment, m_playbackPreferences);
-    if (behavior == QStringLiteral("disabled") || behavior == QStringLiteral("auto")) {
+    if (behavior == QStringLiteral("disabled")) {
+        return {};
+    }
+    // A part that skips by itself has no button, unless the server refused its skip: then the
+    // button is the only way past it.
+    if (behavior == QStringLiteral("auto")
+        && !m_refusedSkipSegmentIds.contains(segmentIdentity(m_activeSkipSegment))) {
         return {};
     }
     return skipLabelForSegment(m_activeSkipSegment);
@@ -593,6 +599,11 @@ int PlayerController::upNextCountdownRemaining() const {
 }
 
 void PlayerController::beginPlayback(const QVariantMap &info) {
+    m_autoSkipWaitsForFedTime = true;
+    // A new playback gives the server a fresh try at every skip it refused, and at every skip of
+    // the playback before whose seek was never answered.
+    clearRefusedSkips();
+    forgetSkipsOut();
     const bool automaticUpNextStart = m_pendingAutomaticUpNextPlayback;
     m_pendingAutomaticUpNextPlayback = false;
     if (automaticUpNextStart) {
@@ -625,10 +636,12 @@ void PlayerController::beginPlayback(const QVariantMap &info) {
     setLocalPositionInternal(0.0);
     setPaused(false);
     setActive(true);
-    updateActiveSkipSegment();
+    // A new playback never inherits a seek, so these are cleared before the parts are looked at.
     m_seekInFlight = false;
     m_pendingSeekSeconds = 0.0;
     m_pendingStreamUrl.clear();
+    m_seeksOut.clear();
+    updateActiveSkipSegment();
     m_lastAutomationPositionEvent = -1.0;
     m_lastProgressReportPosition = -1.0;
     m_lastProgressReportMs = -1;
@@ -753,6 +766,7 @@ void PlayerController::updateLocalPosition(double seconds) {
     if (!std::isfinite(seconds)) {
         return;
     }
+    m_autoSkipWaitsForFedTime = false;
     setLocalPositionInternal(seconds);
     updateActiveSkipSegment();
     updateUpNextState();
@@ -786,8 +800,22 @@ void PlayerController::setPaused(bool paused) {
 }
 
 void PlayerController::seek(double seconds) {
+    seekFor(seconds, false);
+}
+
+// forSkip: the seek is a skip's own. Any other seek overtakes the skips out, even to the same place.
+void PlayerController::seekFor(double seconds, bool forSkip) {
     if (!m_active || m_sessionId.isEmpty()) {
         return;
+    }
+    // A seek ends the wait for a fed time; one that lands in a part that skips by itself skips on.
+    m_autoSkipWaitsForFedTime = false;
+    // An overtaken skip is no longer reported at the run's success, but it is kept until the run
+    // ends, since a refusal may still put the clock back inside its parts.
+    if (!forSkip) {
+        for (SkipRun &run : m_skipsOut) {
+            run.overtaken = true;
+        }
     }
     if (m_serverSeekRequired) {
         if (m_apiClient) {
@@ -872,36 +900,68 @@ void PlayerController::skipActiveSegment() {
         setActiveSkipSegment(QVariantMap());
         return;
     }
-    const QString segmentId = segmentIdentity(m_activeSkipSegment);
-    if (!segmentId.isEmpty()) {
-        m_skippedSegmentIds.insert(segmentId);
+    // Marks a part as skipped and writes its request, from the place the skip starts at.
+    const auto takePart = [this](const QVariantMap &segment, double from, double to) {
+        const QString segmentId = segmentIdentity(segment);
+        if (!segmentId.isEmpty()) {
+            m_skippedSegmentIds.insert(segmentId);
+        }
+        const SkipPart part{segmentId, segmentType(segment), skipBehaviorForSegment(segment, m_playbackPreferences)};
+        appendAutomationEvent(QStringLiteral("segment_skip_requested"), {
+            {QStringLiteral("session_id"), m_sessionId},
+            {QStringLiteral("segment_id"), part.segmentId},
+            {QStringLiteral("segment_type"), part.type},
+            {QStringLiteral("segment_behavior"), part.behavior},
+            {QStringLiteral("position_seconds"), from},
+            {QStringLiteral("target_seconds"), to}
+        });
+        return part;
+    };
+    const SkipPart first = takePart(m_activeSkipSegment, position(), target);
+    if (!m_serverSeekRequired || !m_apiClient) {
+        // The player moves itself: the skip happens at once, and a part after it skips in turn.
+        seekFor(target, true);
+        if (m_apiClient) {
+            reportSegmentSkip(first.type, first.behavior);
+        }
+        updateActiveSkipSegment();
+        return;
     }
-    const QString type = segmentType(m_activeSkipSegment);
-    const QString behavior = skipBehaviorForSegment(m_activeSkipSegment, m_playbackPreferences);
-    appendAutomationEvent(QStringLiteral("segment_skip_requested"), {
-        {QStringLiteral("session_id"), m_sessionId},
-        {QStringLiteral("segment_id"), segmentId},
-        {QStringLiteral("segment_type"), type},
-        {QStringLiteral("segment_behavior"), behavior},
-        {QStringLiteral("position_seconds"), position()},
-        {QStringLiteral("target_seconds"), target}
-    });
-    seek(target);
-    if (m_apiClient) {
-        m_apiClient->reportPlaybackProgress(
-            m_sessionId,
-            position(),
-            m_duration,
-            m_paused,
-            QStringLiteral("segment_skip"),
-            {
-                {QStringLiteral("segmentType"), type},
-                {QStringLiteral("segmentBehavior"), behavior},
-            });
-        m_lastProgressReportPosition = position();
-        m_lastProgressReportMs = QDateTime::currentMSecsSinceEpoch();
+
+    // Each seek restarts the stream, so parts that skip by themselves right after this one are
+    // taken into the same seek.
+    SkipRun run{{first}, target, false};
+    for (;;) {
+        const QVariantMap next = skipSegmentAt(run.target);
+        if (next.isEmpty()
+            || skipBehaviorForSegment(next, m_playbackPreferences) != QStringLiteral("auto")
+            || m_refusedSkipSegmentIds.contains(segmentIdentity(next))) {
+            break;
+        }
+        const double end = numberFromKeys(next, {"end_seconds", "endSeconds"}, -1.0);
+        run.parts.append(takePart(next, run.target, end));
+        run.target = end;
     }
+    // The run happens only if the server moves there: its reports wait for the end of the run of
+    // seeks. A refusal inside the call has already decided it when seekFor() returns.
+    m_skipsOut.append(run);
+    seekFor(run.target, true);
     updateActiveSkipSegment();
+}
+
+void PlayerController::reportSegmentSkip(const QString &type, const QString &behavior) {
+    m_apiClient->reportPlaybackProgress(
+        m_sessionId,
+        position(),
+        m_duration,
+        m_paused,
+        QStringLiteral("segment_skip"),
+        {
+            {QStringLiteral("segmentType"), type},
+            {QStringLiteral("segmentBehavior"), behavior},
+        });
+    m_lastProgressReportPosition = position();
+    m_lastProgressReportMs = QDateTime::currentMSecsSinceEpoch();
 }
 
 void PlayerController::cancelUpNextAutoplay() {
@@ -1008,6 +1068,9 @@ void PlayerController::reset() {
     m_seekInFlight = false;
     m_pendingSeekSeconds = 0.0;
     m_pendingStreamUrl.clear();
+    m_autoSkipWaitsForFedTime = false;
+    m_skipsOut.clear();
+    clearRefusedSkips();
     m_lastAutomationPositionEvent = -1.0;
     m_lastProgressReportPosition = -1.0;
     m_lastProgressReportMs = -1;
@@ -1218,6 +1281,7 @@ void PlayerController::setMediaSegments(const QVariantList &value) {
     }
     m_mediaSegments = value;
     m_skippedSegmentIds.clear();
+    clearRefusedSkips();
     emit mediaInteractionsChanged();
     updateActiveSkipSegment();
     updateUpNextState();
@@ -1269,7 +1333,22 @@ void PlayerController::updateActiveSkipSegment() {
         setActiveSkipSegment(QVariantMap());
         return;
     }
+    const QVariantMap segment = skipSegmentAt(current);
+    setActiveSkipSegment(segment);
+    if (segment.isEmpty()) {
+        return;
+    }
+    // A restarted stream skips only at a fed time or where a seek lands; a refused skip is only offered.
+    const bool waitForFedTime = m_serverSeekRequired && m_autoSkipWaitsForFedTime;
+    if (skipBehaviorForSegment(segment, m_playbackPreferences) == QStringLiteral("auto")
+        && !waitForFedTime && !m_refusedSkipSegmentIds.contains(segmentIdentity(segment))) {
+        skipActiveSegment();
+    }
+}
 
+// The part that is active at a place: the first that allows a skip, has a sound start and end,
+// is not marked as skipped, is not disabled, and holds the place.
+QVariantMap PlayerController::skipSegmentAt(double place) const {
     for (const QVariant &entry : m_mediaSegments) {
         const QVariantMap segment = variantMapValue(entry);
         if (segment.isEmpty() || !segmentStatusAllowsSkip(segment)) {
@@ -1284,20 +1363,36 @@ void PlayerController::updateActiveSkipSegment() {
         if (!id.isEmpty() && m_skippedSegmentIds.contains(id)) {
             continue;
         }
-        if (current >= start && current < end) {
-            const QString behavior = skipBehaviorForSegment(segment, m_playbackPreferences);
-            if (behavior == QStringLiteral("disabled")) {
+        if (place >= start && place < end) {
+            if (skipBehaviorForSegment(segment, m_playbackPreferences) == QStringLiteral("disabled")) {
                 continue;
             }
-            setActiveSkipSegment(segment);
-            if (behavior == QStringLiteral("auto")) {
-                skipActiveSegment();
-            }
-            return;
+            return segment;
         }
     }
+    return {};
+}
 
-    setActiveSkipSegment(QVariantMap());
+// Skips the server refused did not happen: their parts are no longer marked, and are offered
+// with their button rather than skipped by themselves again, so a server that keeps refusing is
+// not asked at every answer.
+void PlayerController::refuseSkips(const QList<SkipPart> &parts) {
+    for (const SkipPart &part : parts) {
+        if (!part.segmentId.isEmpty()) {
+            m_skippedSegmentIds.remove(part.segmentId);
+            m_refusedSkipSegmentIds.insert(part.segmentId);
+        }
+    }
+}
+
+// The label of the active part depends on this set, though the part may stay the same.
+void PlayerController::clearRefusedSkips() {
+    const bool activeWasRefused = !m_activeSkipSegment.isEmpty()
+        && m_refusedSkipSegmentIds.contains(segmentIdentity(m_activeSkipSegment));
+    m_refusedSkipSegmentIds.clear();
+    if (activeWasRefused) {
+        emit activeSkipSegmentChanged();
+    }
 }
 
 void PlayerController::updateUpNextState() {
@@ -1538,6 +1633,8 @@ void PlayerController::releaseSessionBeforeRetry() {
     m_seekInFlight = false;
     m_pendingSeekSeconds = 0.0;
     m_pendingStreamUrl.clear();
+    m_autoSkipWaitsForFedTime = false;
+    forgetSkipsOut();
 }
 
 int PlayerController::lowerQualityRetryBitrate() const {
@@ -1649,6 +1746,18 @@ void PlayerController::handleSeekCompleted(const QString &sessionId, double seco
         {QStringLiteral("position_seconds"), seconds},
         {QStringLiteral("stream_url"), m_streamUrl}
     });
+    // The run of seeks has ended where it was asked to: the skips not overtaken happened, and
+    // each part is reported, in order, at the place reached.
+    const QList<SkipRun> runs = m_skipsOut;
+    m_skipsOut.clear();
+    for (const SkipRun &run : runs) {
+        if (run.overtaken || !m_apiClient || serverIsDoneWithPlayback()) {
+            continue;
+        }
+        for (const SkipPart &part : run.parts) {
+            reportSegmentSkip(part.type, part.behavior);
+        }
+    }
 }
 
 void PlayerController::handleSeekFailed(const QString &sessionId, const QString &error, double seconds) {
@@ -1664,7 +1773,37 @@ void PlayerController::handleSeekFailed(const QString &sessionId, const QString 
     setSeekOffsetInternal(m_seekRestoreOffset);
     setLocalPositionInternal(m_seekRestoreLocalPosition);
     setStreamUrl(m_seekRestoreStreamUrl.isEmpty() ? m_streamUrl : m_seekRestoreStreamUrl);
+    // A run whose own seek succeeded as an older one happened, and its parts stay marked; any other
+    // did not, wherever the clock now is. This is decided before the parts are looked at. A run the
+    // person's seek overtook is not reported, as at a success, so how a later seek ends never
+    // decides whether a skip is reported.
+    const QList<SkipRun> runs = m_skipsOut;
+    m_skipsOut.clear();
+    QSet<QString> refusedNow;
+    for (const SkipRun &run : runs) {
+        if (run.reached) {
+            for (const SkipPart &part : run.parts) {
+                if (!run.overtaken && m_apiClient && !serverIsDoneWithPlayback()) {
+                    reportSegmentSkip(part.type, part.behavior);
+                }
+            }
+            continue;
+        }
+        refuseSkips(run.parts);
+        for (const SkipPart &part : run.parts) {
+            refusedNow.insert(part.segmentId);
+        }
+    }
+    // A part the clock went back into skips at the next fed time, not from inside the refusal, so
+    // that what follows here is about the refused seek alone.
+    m_autoSkipWaitsForFedTime = true;
+    const QVariantMap activeBefore = m_activeSkipSegment;
     updateActiveSkipSegment();
+    // The label changes though the part may be the same, so the page is told.
+    if (m_activeSkipSegment == activeBefore && !m_activeSkipSegment.isEmpty()
+        && refusedNow.contains(segmentIdentity(m_activeSkipSegment))) {
+        emit activeSkipSegmentChanged();
+    }
     updateUpNextState();
     if (!error.isEmpty() && m_sessionState != QStringLiteral("error")) {      // a failure keeps its own reason
         setSessionError(error);
@@ -1673,9 +1812,8 @@ void PlayerController::handleSeekFailed(const QString &sessionId, const QString 
         {QStringLiteral("session_id"), sessionId},
         {QStringLiteral("message"), error}
     });
-    // The "seek" report gave the target; the saved place follows the true clock. A server that has
-    // said the playback ended or failed refuses any report, so none is sent then.
-    if (m_sessionState != QStringLiteral("ended") && m_sessionState != QStringLiteral("error")) {
+    // The "seek" report gave the target; the saved place follows the true clock.
+    if (!serverIsDoneWithPlayback()) {
         maybeReportProgress(QString(), true);
     }
 }
@@ -1742,6 +1880,7 @@ void PlayerController::handlePlaybackSessionGone(const QString &sessionId) {
     m_pendingStreamUrl.clear();
     m_seeksOut.clear();
     m_seekRestoreStreamUrl.clear();
+    forgetSkipsOut();
     appendAutomationEvent(QStringLiteral("session_gone"), {
         {QStringLiteral("session_id"), sessionId}
     });
@@ -1757,7 +1896,32 @@ void PlayerController::keepOlderSeekSuccess(double seconds) {
             m_seekRestoreOffset = seconds;
             m_seekRestoreLocalPosition = 0.0;
             m_seekRestoreStreamUrl = out.streamUrl;
+            // A skip's seek to this place has succeeded: the skip happened, whatever comes later.
+            for (SkipRun &run : m_skipsOut) {
+                if (qFuzzyCompare(run.target + 1.0, seconds + 1.0)) {
+                    run.reached = true;
+                }
+            }
             return;
         }
     }
+}
+
+// Runs forgotten without an answer: the parts of those not reached are no longer marked, so the
+// next playback can skip or offer them again. They are not refused: the server never said no.
+void PlayerController::forgetSkipsOut() {
+    for (const SkipRun &run : std::as_const(m_skipsOut)) {
+        if (run.reached) {
+            continue;
+        }
+        for (const SkipPart &part : run.parts) {
+            m_skippedSegmentIds.remove(part.segmentId);
+        }
+    }
+    m_skipsOut.clear();
+}
+
+// A server that has said the playback ended or failed refuses any report.
+bool PlayerController::serverIsDoneWithPlayback() const {
+    return m_sessionState == QStringLiteral("ended") || m_sessionState == QStringLiteral("error");
 }

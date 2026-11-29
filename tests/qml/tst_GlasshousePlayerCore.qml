@@ -2798,9 +2798,12 @@ TestCase {
         compare(reports("segment_skip").length, 0)
         apiClient.answerSeek()
         compare(apiClient.last("seekPlayback").args, ["s1", 3650])
-        compare(reports("segment_skip").length, 1, "the logic's own skip, told to the server")
+        // Fix 6 (R2 c): the skip is told only once its own seek has worked.
+        compare(reports("segment_skip").length, 0, "not before the skip's own answer")
         compare(playerController.eventsNamed("segment_skip_requested").length, 1)
         compare(core.busyTarget, 3650)
+        apiClient.answerSeek()
+        compare(reports("segment_skip").length, 1, "the logic's own skip, told to the server")
     }
 
     function test_after_the_answer_a_seek_is_sent_at_once() {
@@ -3808,29 +3811,70 @@ TestCase {
         verify(!core.seekNoticeTimer.running)
     }
 
-    // ---- K-B: the logic's own seek keeps the person's place (mt3-3) ----
+    // ---- K-B: while a place is kept on a stream the server restarts, the logic is fed nothing ----
 
-    function test_a_place_kept_while_the_logic_skips_by_itself_goes_at_that_seeks_answer() {
-        var core = opened(convertedFilm({ segments: [{ id: "i1", segment_type: "intro", start_seconds: 1, end_seconds: 60 }],
-                                          playback_preferences: { skip_intro_behavior: "auto" } }))
+    // Fix 6, third pass ((m) again): after the limit of a hung start with a place kept, reads of a
+    // still picture inside a part that skips by itself ask nothing, and the place goes first.
+    function test_a_place_kept_at_a_hung_starts_limit_goes_before_the_logics_own_skip() {
+        var info = { segments: [{ id: "i1", segment_type: "intro", start_seconds: 1, end_seconds: 60 }],
+                     playback_preferences: { skip_intro_behavior: "auto" } }
+        var core = opened(convertedFilm(info))
         core.seekTo(100)
         compare(core.wantedTarget, 100)
-        playTo(core, 0.4)
-        playTo(core, 1.2)                            // the logic skips its intro by itself
+        core.limitTimer.triggered()
+        verify(core.noAnswer)
+        compare(core.busy, "")
+        compare(core.wantedTarget, 100)
+        playTo(core, 1.2)                            // a time inside the intro, the picture still
+        tick(core)
+        tick(core)
+        compare(seekPlaces(), [], "nothing is asked while the place is kept")
+        verify(core.noAnswer, "\"No answer\" stays")
+        compare(core.busy, "")
+        compare(core.wantedTarget, 100)
+        compare(playerController.position, 0, "the logic is fed nothing")
+        playTo(core, 1.7)                            // the picture comes by itself
+        compare(seekPlaces(), [100], "one seek, to the place")
+        verify(!core.noAnswer)
         compare(core.busy, "seeking")
-        compare(apiClient.named("seekPlayback").map(function(call) { return call.args[1] }), [60])
-        compare(core.wantedTarget, 100, "the person's place stays kept")
-        compare(core.shownTarget, 100)
-        apiClient.answerSeek()
-        compare(apiClient.sent("seekPlayback"), 2)
-        compare(apiClient.last("seekPlayback").args, ["s1", 100], "sent at that seek's answer")
-        settle()
+        compare(core.busyTarget, 100)
         apiClient.answerSeek()
         settle()
         firstRead(core)
         playing(core, 0)
         compare(core.busy, "")
         compare(playerController.position, 100.5)
+        compare(seekPlaces(), [100])
+        compare(reports("segment_skip").length, 0, "no report of a skip")
+        compare(playerController.eventsNamed("segment_skip_requested").length, 0)
+        core.destroy()
+        settle()
+
+        // "Try again" there carries the place, as before.
+        init()
+        core = opened(convertedFilm(info))
+        core.seekTo(100)
+        core.limitTimer.triggered()
+        playTo(core, 1.2)
+        tick(core)
+        compare(seekPlaces(), [])
+        verify(core.noAnswer)
+        core.tryAgainAfterNoAnswer()
+        compare(core.busy, "again")
+        compare(core.wantedTarget, 100)
+        verify(core.wantedCarried)
+        compare(apiClient.sent("retryLastPlayback"), 1)
+        apiClient.answerPlay(convertedFilm(Object.assign({ session_id: "s2", stream_url: "/sessions/s2/master.m3u8?session=tok2" }, info)))
+        settle()
+        compare(playerController.sessionId, "s2")
+        compare(core.wantedTarget, 100)
+        firstRead(core)
+        playTo(core, 1.2)
+        compare(seekPlaces(), [], "nothing is fed while the carried place is kept")
+        playTo(core, 1.7)
+        compare(seekPlaces(), [100])
+        compare(apiClient.last("seekPlayback").args, ["s2", 100])
+        compare(playerController.eventsNamed("segment_skip_requested").length, 0)
     }
 
     // ---- K-C: after the limit a place is kept only while "No answer" shows ----
@@ -3925,7 +3969,10 @@ TestCase {
         compare(apiClient.sent("seekPlayback"), 0, "no restart of the stream for nothing")
         compare(core.wantedTarget, -1)
         compare(core.shownTarget, -1)
-        compare(playerController.position, 3540.5)
+        // Fix 6 (m): the read that found the picture there fed nothing, as a place was kept.
+        compare(playerController.position, 3540)
+        playTo(core, 1)
+        compare(playerController.position, 3541)
         core.destroy()
         settle()
 
@@ -4267,7 +4314,7 @@ TestCase {
         compare(core.wantedTarget, -1)
     }
 
-    function test_a_kept_skip_goes_as_a_skip_after_a_hung_seeks_answer_and_after_the_logics_own_seek() {
+    function test_a_kept_skip_goes_as_a_skip_after_a_hung_seeks_answer_and_after_a_hung_starts_limit() {
         // After a hung seek's late answer.
         var core = opened(convertedFilm({ segments: [{ id: "c1", segment_type: "credits", start_seconds: 3000, end_seconds: 3600 }] }))
         playing(core, 100)
@@ -4280,12 +4327,16 @@ TestCase {
         apiClient.answerSeek()
         compare(apiClient.last("seekPlayback").args, ["s1", 3600])
         compare(playerController.eventsNamed("segment_skip_requested").length, 1, "sent as a skip")
+        // Fix 6 (R2 c): told once the skip's own seek has worked.
+        compare(reports("segment_skip").length, 0)
+        apiClient.answerSeek()
         compare(reports("segment_skip").length, 1)
         core.destroy()
         settle()
 
-        // After the logic's own seek (K-B): the recap is skipped by the person while the film
-        // opens, and the intro inside it by the logic.
+        // Fix 6, third pass ((m) again): the recap is skipped by the person while the film opens
+        // and the start hangs; after the limit, reads of a still picture inside the intro (which
+        // skips by itself) ask nothing, and the Skip goes first, as a skip, when the picture comes.
         init()
         core = opened(convertedFilm({ segments: [{ id: "i1", segment_type: "intro", start_seconds: 1, end_seconds: 60 },
                                                  { id: "r1", segment_type: "recap", start_seconds: 0, end_seconds: 100 }],
@@ -4295,14 +4346,718 @@ TestCase {
         core.skipActiveSegment()
         compare(core.wantedTarget, 100)
         verify(core.wantedSkip)
-        playTo(core, 0.4)
-        playTo(core, 1.2)                            // the logic skips its intro by itself
+        core.limitTimer.triggered()
+        verify(core.noAnswer)
+        verify(core.wantedSkip)
+        playTo(core, 1.2)                            // a time inside the intro, the picture still
+        tick(core)
+        compare(seekPlaces(), [], "nothing is asked while the Skip is kept")
+        verify(core.noAnswer, "\"No answer\" stays")
+        verify(core.wantedSkip)
+        playTo(core, 1.7)                            // the picture comes by itself
+        compare(seekPlaces(), [100], "one seek, the Skip's")
         compare(core.busy, "seeking")
-        compare(apiClient.named("seekPlayback").map(function(call) { return call.args[1] }), [60])
-        verify(core.wantedSkip, "still a Skip")
+        var asked = playerController.eventsNamed("segment_skip_requested")
+        compare(asked.length, 1, "sent as a skip")
+        compare(asked[0].fields.segment_id, "r1")
+        compare(reports("segment_skip").length, 0)
         apiClient.answerSeek()
-        compare(apiClient.last("seekPlayback").args, ["s1", 100])
-        compare(playerController.eventsNamed("segment_skip_requested").length, 2, "the intro's, then the person's")
-        compare(reports("segment_skip").length, 2)
+        compare(reports("segment_skip").length, 1, "the person's skip, told at its answer")
+        compare(reports("segment_skip")[0].args[5].segmentType, "recap")
+        compare(seekPlaces(), [100])
+    }
+
+    // =====================================================================================
+    // Fix 6 (R1 and R2): a part skipped by itself on a stream the server restarts, and a skip
+    // the server refuses.
+    // =====================================================================================
+
+    function seekPlaces() { return apiClient.named("seekPlayback").map(function(call) { return call.args[1] }) }
+    function activePartId() { return String(playerController.activeSkipSegment.id || "") }
+
+    // R1: a converted film resumed at 4, inside an intro from 3 to 8 skipped by itself.
+    function test_r1_a_converted_start_inside_a_part_skipped_by_itself_skips_at_the_first_fed_time() {
+        begin(convertedFilm({ logical_start_seconds: 4,
+                              segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                              playback_preferences: { skip_intro_behavior: "auto" } }))
+        compare(seekPlaces(), [], "nothing is asked inside the start")
+        compare(playerController.position, 4, "the clock is the place the server started at")
+        compare(activePartId(), "intro1", "the part is the active part")
+        var core = make()
+        settle()
+        compare(core.busy, "starting")
+        compare(core.mpv.commands("loadfile").length, 1)
+        firstRead(core)
+        compare(seekPlaces(), [], "nor at the thrown-away first read")
+        playTo(core, 0.2)                            // the first time fed
+        compare(seekPlaces(), [8], "one seek to the part's end")
+        compare(core.busy, "seeking", "the page says it is moving there")
+        compare(core.busyTarget, 8)
+        compare(reports("segment_skip").length, 0, "no report before the answer")
+        apiClient.answerSeek()
+        settle()
+        compare(core.mpv.commands("loadfile").length, 2, "the stream is loaded once more at the answer")
+        compare(reports("segment_skip").length, 1, "the report, after the answer")
+        compare(reports("segment_skip")[0].args[1], 8)
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "", "the picture moves")
+        compare(playerController.position, 8.5, "the part's end plus the picture's time")
+        compare(seekPlaces(), [8])
+        compare(reports("segment_skip").length, 1)
+    }
+
+    // R1: an episode the server converts, started at 0, whose intro begins at 0 and skips by itself.
+    function test_r1_a_converted_episode_whose_part_begins_at_zero_skips_at_the_first_fed_time() {
+        begin(convertedEpisode({ up_next: {},
+                                 segments: [{ id: "intro0", segment_type: "intro", start_seconds: 0, end_seconds: 8 }],
+                                 playback_preferences: { skip_intro_behavior: "auto" } }))
+        compare(seekPlaces(), [], "nothing is asked inside the start")
+        compare(playerController.position, 0)
+        compare(activePartId(), "intro0")
+        var core = make()
+        settle()
+        firstRead(core)
+        playTo(core, 0.2)
+        compare(seekPlaces(), [8])
+        compare(core.busy, "seeking")
+        compare(reports("segment_skip").length, 0)
+        apiClient.answerSeek()
+        settle()
+        compare(core.mpv.commands("loadfile").length, 2)
+        compare(reports("segment_skip").length, 1)
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 8.5)
+    }
+
+    // R2 (a, c): "Skip intro" refused on a converted film, then pressed again.
+    function test_r2_a_refused_skip_is_offered_again_and_told_only_when_it_happens() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
+        playing(core, 3.5)
+        compare(playerController.activeSkipLabel, "Skip Intro")
+        core.skipActiveSegment()
+        compare(seekPlaces(), [8])
+        compare(reports("segment_skip").length, 0, "no report before the answer")
+        apiClient.failSeek("No.")
+        compare(core.busy, "")
+        compare(core.refusedSeekTarget, 8, "the notice names the place")
+        compare(playerController.position, 4, "the clock is back")
+        compare(activePartId(), "intro1", "the part is the active part again")
+        compare(playerController.activeSkipLabel, "Skip Intro", "and Skip is offered")
+        compare(reports("segment_skip").length, 0, "a refused skip is not told")
+        core.skipActiveSegment()
+        compare(seekPlaces(), [8, 8], "a second press sends a second seek")
+        compare(core.busy, "seeking")
+        compare(core.refusedSeekTarget, -1, "the notice goes with the new request")
+        compare(reports("segment_skip").length, 0)
+        apiClient.answerSeek()
+        compare(reports("segment_skip").length, 1, "its success sends the one report")
+        compare(reports("segment_skip")[0].args[1], 8)
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 8.5)
+    }
+
+    // R2 (a, b): a part skipped by itself at a fed time and refused is offered, never asked again.
+    function test_r2_a_part_skipped_by_itself_and_refused_is_not_asked_again() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                                          playback_preferences: { skip_intro_behavior: "auto" } }))
+        playing(core, 2)
+        playTo(core, 3.2)
+        compare(seekPlaces(), [8])
+        compare(core.busy, "seeking")
+        apiClient.failSeek("No.")
+        compare(core.busy, "")
+        compare(core.refusedSeekTarget, 8, "the notice")
+        compare(playerController.position, 3.2, "the clock is back")
+        compare(activePartId(), "intro1", "the part is offered")
+        playTo(core, 3.7)
+        playTo(core, 4.2)
+        playTo(core, 5)
+        compare(seekPlaces(), [8], "further fed times send no further seek")
+        compare(activePartId(), "intro1")
+        compare(playerController.position, 5)
+        compare(reports("segment_skip").length, 0)
+        compare(core.busy, "")
+    }
+
+    // R2 (b, c): refused inside the call itself, the logic's own skip does not loop and is not told.
+    function test_r2_a_part_skipped_by_itself_refused_inside_the_call() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                                          playback_preferences: { skip_intro_behavior: "auto" } }))
+        playing(core, 2)
+        apiClient.refuseSeeksAtOnce = "Sign-out is in progress."
+        playTo(core, 3.2)
+        compare(seekPlaces(), [8], "asked once")
+        compare(playerController.eventsNamed("seek_failed").length, 1)
+        compare(core.busy, "", "the page never waited")
+        compare(playerController.position, 3.2)
+        compare(activePartId(), "intro1", "the part is offered")
+        compare(reports("segment_skip").length, 0)
+        playTo(core, 3.7)
+        compare(seekPlaces(), [8], "not asked again at the next fed time")
+    }
+
+    // R1 and R2 (c): a film the player seeks itself is unchanged; this passed before the change too.
+    function test_r1_a_film_the_player_seeks_itself_still_skips_inside_the_start() {
+        begin(autoIntroFilm())
+        compare(playerController.position, 340, "the skip inside the start moves the start")
+        compare(seekPlaces(), [])
+        compare(reports("segment_skip").length, 1, "the report goes at once")
+        compare(reports("segment_skip")[0].args[1], 340)
+        var core = make()
+        settle()
+        compare(core.mpv.sets("start"), ["340"])
+    }
+
+    // R2 (d): a skip overtaken by another seek is no longer waited for.
+    function test_r2_a_skip_overtaken_by_another_seek_is_not_told() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
+        playing(core, 3.5)
+        core.skipActiveSegment()
+        var skipSeek = apiClient.last("seekPlayback")
+        core.limitTimer.triggered()                  // the skip's seek hangs
+        verify(core.noAnswer)
+        core.seekTo(20)                              // another place, asked while the skip's seek is out
+        compare(seekPlaces(), [8, 20])
+        apiClient.answerSeek(skipSeek.id)            // the skip's late answer, now an older seek's
+        compare(reports("segment_skip").length, 0)
+        apiClient.answerSeek()
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 20.5)
+        compare(reports("segment_skip").length, 0, "no report for an overtaken skip")
+        core.seekTo(4)
+        compare(playerController.position, 4)
+        compare(activePartId(), "", "the part stays marked")
+        compare(playerController.activeSkipLabel, "")
+    }
+
+    // =====================================================================================
+    // Fix 6, second pass: (g) to (n).
+    // =====================================================================================
+
+    // A converted film started at 4, inside an intro from 3 to 8 that skips by itself.
+    function autoIntroStart() {
+        return convertedFilm({ logical_start_seconds: 4,
+                               segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                               playback_preferences: { skip_intro_behavior: "auto" } })
+    }
+    function autoIntroFilm38() {
+        return convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                               playback_preferences: { skip_intro_behavior: "auto" } })
+    }
+
+    // (m): a place scrubbed during "Starting…" goes first, and the logic's own skip never goes.
+    function test_m_a_place_kept_while_a_converted_start_waits_goes_before_the_logics_own_skip() {
+        begin(autoIntroStart())
+        var core = make()
+        settle()
+        compare(core.busy, "starting")
+        core.seekTo(20)
+        compare(core.wantedTarget, 20)
+        firstRead(core)
+        playTo(core, 0.2)                            // a read with a time, the picture not yet moving
+        compare(seekPlaces(), [], "nothing is fed while the place is kept")
+        compare(core.busy, "starting")
+        compare(playerController.position, 4)
+        playTo(core, 0.7)                            // the picture moves
+        compare(seekPlaces(), [20], "one seek, to 20")
+        compare(core.busy, "seeking")
+        compare(core.busyTarget, 20)
+        apiClient.answerSeek()
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 20.5)
+        compare(seekPlaces(), [20])
+        compare(reports("segment_skip").length, 0, "no report of a skip the person overrode")
+        compare(playerController.eventsNamed("segment_skip_requested").length, 0)
+    }
+
+    // (m) and R1: a place kept inside the part goes, and the logic skips on from it at once.
+    function test_m_a_place_kept_inside_the_part_seeks_there_and_on_to_its_end() {
+        begin(autoIntroStart())
+        var core = make()
+        settle()
+        core.seekTo(5)
+        firstRead(core)
+        playTo(core, 0.2)
+        compare(seekPlaces(), [])
+        playTo(core, 0.7)
+        compare(seekPlaces(), [5, 8], "to 5 and, at once, on to 8")
+        compare(core.busy, "seeking")
+        compare(core.busyTarget, 8, "the page waits for the newest target")
+        var asked = playerController.eventsNamed("segment_skip_requested")
+        compare(asked.length, 1)
+        compare(asked[0].fields.position_seconds, 5)
+        compare(asked[0].fields.target_seconds, 8)
+        apiClient.answerSeek()                       // 5's success, an older seek's
+        compare(reports("segment_skip").length, 0)
+        apiClient.answerSeek()                       // 8's
+        compare(reports("segment_skip").length, 1)
+        compare(reports("segment_skip")[0].args[1], 8)
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 8.5)
+    }
+
+    // (m): Skip pressed during "Starting…" goes when the picture is there, with one seek.
+    function test_m_skip_pressed_while_a_converted_start_waits_sends_one_seek() {
+        begin(autoIntroStart())
+        var core = make()
+        settle()
+        compare(core.skipTarget(), 8)
+        core.skipActiveSegment()
+        compare(core.wantedTarget, 8)
+        verify(core.wantedSkip)
+        firstRead(core)
+        playTo(core, 0.2)
+        compare(seekPlaces(), [], "kept until the picture is there")
+        compare(core.busy, "starting")
+        playTo(core, 0.7)
+        compare(seekPlaces(), [8], "one seek")
+        compare(core.busy, "seeking")
+        compare(core.busyTarget, 8)
+        compare(playerController.eventsNamed("segment_skip_requested").length, 1)
+        apiClient.answerSeek()
+        compare(reports("segment_skip").length, 1)
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(seekPlaces(), [8])
+    }
+
+    // (m): with nothing kept, the logic skips at the first fed read, as before.
+    function test_m_with_nothing_kept_the_logic_skips_at_the_first_fed_read() {
+        begin(autoIntroStart())
+        var core = make()
+        settle()
+        firstRead(core)
+        compare(core.busy, "starting")
+        playTo(core, 0.2)
+        compare(seekPlaces(), [8], "at the first fed read")
+        compare(core.busy, "seeking", "from \"Starting…\" straight to the move, the part never shown")
+        compare(core.busyTarget, 8)
+    }
+
+    // (n), group 3 as strict as the page: the logic's own skip refused at a fed time.
+    function test_n_a_part_skipped_by_itself_and_refused_stays_paused_and_offers_its_button() {
+        var core = opened(autoIntroFilm38())
+        playing(core, 2)
+        playTo(core, 3.2)
+        compare(seekPlaces(), [8])
+        compare(playerController.activeSkipLabel, "", "no button while it skips by itself")
+        apiClient.failSeek("No.")
+        compare(core.busy, "")
+        compare(core.mpv.getProperty("pause"), true, "the picture is left paused")
+        verify(playerController.paused, "and the logic")
+        var words = createTemporaryObject(textComponent, host)
+        compare(words.seekNoticeWords(core.refusedSeekTarget), "Couldn't move to 0:08.")
+        compare(playerController.position, 3.2)
+        compare(activePartId(), "intro1")
+        compare(playerController.activeSkipLabel, "Skip Intro", "the button is the only way past it")
+        tick(core)                                   // a read of the paused picture
+        compare(playerController.position, 3.2, "a read feeds nothing new")
+        compare(playerController.localPosition, 3.2)
+        compare(seekPlaces(), [8])
+        verify(playerController.paused)
+        core.togglePause()                           // the person plays
+        verify(!playerController.paused)
+        compare(core.mpv.getProperty("pause"), false)
+        playTo(core, 3.7)
+        playTo(core, 4.2)
+        playTo(core, 5)
+        compare(seekPlaces(), [8], "further fed times send no further seek")
+        compare(playerController.position, 5)
+        compare(playerController.activeSkipLabel, "Skip Intro")
+        compare(reports("segment_skip").length, 0)
+        core.skipActiveSegment()                     // the person presses Skip
+        compare(seekPlaces(), [8, 8], "the second seek")
+        compare(core.busy, "seeking")
+        compare(reports("segment_skip").length, 0)
+        apiClient.answerSeek()
+        compare(reports("segment_skip").length, 1, "its success sends the one report")
+        compare(reports("segment_skip")[0].args[5].segmentType, "intro")
+    }
+
+    // (k): refused inside the call, the button shows at once, though the active part is the same.
+    function test_k_a_skip_refused_inside_the_call_shows_its_button() {
+        var core = opened(autoIntroFilm38())
+        playing(core, 2)
+        apiClient.refuseSeeksAtOnce = "Sign-out is in progress."
+        playTo(core, 3.2)
+        compare(seekPlaces(), [8])
+        compare(core.busy, "", "the page never waited")
+        compare(activePartId(), "intro1")
+        compare(playerController.activeSkipLabel, "Skip Intro")
+    }
+
+    // (g), (i): two parts in a row that skip by themselves go with one seek, reported after it.
+    function test_g_two_parts_in_a_row_skipped_by_themselves_go_with_one_seek() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 },
+                                                     { id: "recap1", segment_type: "recap", start_seconds: 8, end_seconds: 15 }],
+                                          playback_preferences: { skip_intro_behavior: "auto", skip_recap_behavior: "auto" } }))
+        playing(core, 2)
+        playTo(core, 3.2)
+        compare(seekPlaces(), [15], "one seek, to the last end")
+        compare(core.busy, "seeking")
+        compare(core.busyTarget, 15)
+        var words = createTemporaryObject(textComponent, host)
+        compare(words.busyWords(core.busy, core.busyTarget), "Moving to 0:15…")
+        var asked = playerController.eventsNamed("segment_skip_requested")
+        compare(asked.length, 2)
+        compare(asked[0].fields.segment_id, "intro1")
+        compare(asked[0].fields.position_seconds, 3.2)
+        compare(asked[0].fields.target_seconds, 8)
+        compare(asked[1].fields.segment_id, "recap1")
+        compare(asked[1].fields.position_seconds, 8)
+        compare(asked[1].fields.target_seconds, 15)
+        compare(reports("segment_skip").length, 0)
+        apiClient.answerSeek()
+        var told = reports("segment_skip")
+        compare(told.length, 2, "one report per part, after the answer")
+        compare(told[0].args[5].segmentType, "intro")
+        compare(told[1].args[5].segmentType, "recap")
+        compare(told[0].args[1], 15)
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 15.5)
+        compare(seekPlaces(), [15])
+    }
+
+    // (l): "Try again" gives the server a fresh try at a skip it refused.
+    function test_l_try_again_tries_a_refused_skip_again() {
+        var core = opened(autoIntroFilm38())
+        playing(core, 2)
+        playTo(core, 3.2)
+        apiClient.failSeek("No.")
+        compare(playerController.activeSkipLabel, "Skip Intro")
+        apiClient.pollSession("s1")
+        apiClient.answerPoll({ state: "error", error: "The conversion stopped." })
+        core.tryAgainFrom()
+        compare(core.busy, "again")
+        compare(apiClient.last("retryLastPlaybackFrom").args, [3.2])
+        apiClient.answerPlay(convertedFilm({ session_id: "s2", stream_url: "/sessions/s2/master.m3u8?session=tok2",
+                                             logical_start_seconds: 3.2,
+                                             segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                                             playback_preferences: { skip_intro_behavior: "auto" } }))
+        settle()
+        compare(playerController.sessionId, "s2")
+        compare(activePartId(), "intro1")
+        compare(playerController.activeSkipLabel, "", "it skips by itself again, so no button")
+        compare(seekPlaces(), [8], "nothing is asked while the start waits")
+        firstRead(core)
+        playTo(core, 0.2)
+        compare(seekPlaces(), [8, 8], "tried again at the first fed time")
+        compare(apiClient.last("seekPlayback").args, ["s2", 8])
+        compare(core.busy, "seeking")
+    }
+
+    // (h), group 5 remade: skip to 8, a seek to 20, a seek to 8 again, success at 8: no report.
+    // Two seeks of the person's are out at once on the page only after the limit.
+    function test_h_a_skip_overtaken_by_a_seek_to_its_own_place_is_not_told() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
+        playing(core, 3.5)
+        core.skipActiveSegment()
+        core.limitTimer.triggered()                  // the skip's seek hangs
+        core.seekTo(20)
+        core.limitTimer.triggered()                  // and so does this one
+        core.seekTo(8)
+        compare(seekPlaces(), [8, 20, 8])
+        apiClient.answerSeek(apiClient.named("seekPlayback")[2].id)
+        compare(reports("segment_skip").length, 0, "the newest seek was the person's, not the skip's")
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 8.5)
+        compare(reports("segment_skip").length, 0)
+        core.seekTo(4)
+        compare(activePartId(), "", "the part stays marked")
+    }
+
+    // =====================================================================================
+    // Fix 6, third pass: (j) again, (o), (q), and how a run stops.
+    // =====================================================================================
+
+    // (j) again: back into a part that skips by itself from further on; the seek there and the
+    // logic's skip on from it are both refused.
+    function test_j_a_skip_whose_own_seek_never_succeeded_is_not_told_wherever_the_clock_is() {
+        var core = opened(autoIntroFilm38())
+        playing(core, 30)
+        compare(playerController.position, 30.5)
+        compare(activePartId(), "")
+        core.seekTo(4)
+        compare(seekPlaces(), [4, 8], "the logic skips on at once")
+        compare(core.busyTarget, 8)
+        apiClient.failSeek("No.", apiClient.named("seekPlayback")[0].id)     // 4, an older seek's
+        apiClient.failSeek("No.")                                           // 8, the newest
+        compare(core.busy, "")
+        compare(playerController.position, 30.5, "the clock is back where it was")
+        compare(reports("segment_skip").length, 0, "a skip that did not happen is not told")
+        compare(playerController.privateState().refusedSkipSegmentIds, ["intro1"])
+        core.seekTo(4)                               // asked again, and accepted this time
+        compare(seekPlaces(), [4, 8, 4], "the refused part is not skipped by itself")
+        compare(activePartId(), "intro1", "the part is no longer marked")
+        compare(playerController.activeSkipLabel, "Skip Intro")
+        apiClient.answerSeek()
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 4.5)
+        compare(playerController.activeSkipLabel, "Skip Intro")
+        compare(reports("segment_skip").length, 0)
+    }
+
+    // (j) again: Skip, then the person's seeks to 20 and 30 (three seeks out at once, which the
+    // page allows only after limits); 20 succeeds as an older seek, 30 is refused.
+    function test_j_a_skip_is_not_told_when_another_older_seek_succeeded() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
+        playing(core, 3.5)
+        core.skipActiveSegment()
+        core.limitTimer.triggered()                  // the skip's seek hangs
+        core.seekTo(20)
+        core.limitTimer.triggered()                  // and so does this one
+        core.seekTo(30)
+        compare(seekPlaces(), [8, 20, 30])
+        apiClient.answerSeek(apiClient.named("seekPlayback")[1].id)         // 20, an older seek's success
+        compare(reports("segment_skip").length, 0)
+        apiClient.failSeek("No.", apiClient.named("seekPlayback")[2].id)    // 30, the newest
+        compare(core.busy, "")
+        compare(playerController.position, 20, "the clock is at the older success")
+        compare(reports("segment_skip").length, 0, "the skip's own seek never succeeded")
+        compare(playerController.privateState().refusedSkipSegmentIds, ["intro1"])
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        core.seekTo(4)
+        compare(activePartId(), "intro1", "the intro is no longer marked")
+        compare(playerController.activeSkipLabel, "Skip Intro")
+    }
+
+    // (j) again: an overtaken skip whose own seek succeeded as an older one happened, though the
+    // newer seek is refused. Its part stays marked; the person's seek overtook it, so it is not
+    // told, as it would not be had the newer seek succeeded.
+    function test_j_an_overtaken_skip_whose_own_seek_succeeded_stays_marked_and_is_not_told() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
+        playing(core, 3.5)
+        core.skipActiveSegment()
+        var skipSeek = apiClient.last("seekPlayback")
+        core.limitTimer.triggered()                  // the skip's seek hangs
+        core.seekTo(20)
+        compare(seekPlaces(), [8, 20])
+        apiClient.answerSeek(skipSeek.id)            // the skip's own seek succeeds, as an older one
+        compare(reports("segment_skip").length, 0, "not before the run of seeks ends")
+        apiClient.failSeek("No.")                    // 20, the newest
+        compare(core.busy, "")
+        compare(playerController.position, 8, "the clock is at the skip's target")
+        compare(reports("segment_skip").length, 0, "overtaken: not told")
+        compare(playerController.privateState().refusedSkipSegmentIds, [])
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(playerController.position, 8.5)
+        core.seekTo(4)
+        compare(activePartId(), "", "the part stays marked")
+        compare(playerController.activeSkipLabel, "")
+        compare(reports("segment_skip").length, 0)
+    }
+
+    // (g): a run stops before the next part when that part is offered as a button.
+    function test_g_a_run_stops_before_a_part_offered_as_a_button() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 },
+                                                     { id: "recap1", segment_type: "recap", start_seconds: 8, end_seconds: 15 }],
+                                          playback_preferences: { skip_intro_behavior: "auto", skip_recap_behavior: "prompt" } }))
+        playing(core, 2)
+        playTo(core, 3.2)
+        compare(seekPlaces(), [8], "one seek, to the first end")
+        compare(core.busyTarget, 8)
+        var asked = playerController.eventsNamed("segment_skip_requested")
+        compare(asked.length, 1)
+        compare(asked[0].fields.segment_id, "intro1")
+        apiClient.answerSeek()
+        compare(reports("segment_skip").length, 1)
+        compare(reports("segment_skip")[0].args[5].segmentType, "intro")
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 8.5)
+        compare(activePartId(), "recap1")
+        compare(playerController.activeSkipLabel, "Skip Recap")
+        compare(seekPlaces(), [8])
+    }
+
+    // (g): a run stops before a part whose skip was refused.
+    function test_g_a_run_stops_before_a_refused_part() {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 },
+                                                     { id: "recap1", segment_type: "recap", start_seconds: 8, end_seconds: 15 }],
+                                          playback_preferences: { skip_intro_behavior: "auto", skip_recap_behavior: "auto" } }))
+        apiClient.refuseSeeksAtOnce = "Sign-out is in progress."
+        playing(core, 9)                             // inside the recap: its skip is refused at once
+        compare(seekPlaces(), [15])
+        compare(playerController.privateState().refusedSkipSegmentIds, ["recap1"])
+        apiClient.refuseSeeksAtOnce = ""
+        core.seekTo(2)
+        apiClient.answerSeek()
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(core.busy, "")
+        compare(playerController.position, 2.5)
+        playTo(core, 1.2)                            // 3.2, inside the intro
+        compare(seekPlaces(), [15, 2, 8], "one seek, to the intro's end")
+        var asked = playerController.eventsNamed("segment_skip_requested")
+        compare(asked[asked.length - 1].fields.segment_id, "intro1")
+        compare(asked[asked.length - 1].fields.target_seconds, 8)
+        apiClient.answerSeek()
+        compare(reports("segment_skip").length, 1)
+        compare(reports("segment_skip")[0].args[5].segmentType, "intro")
+        settle()
+        firstRead(core)
+        playing(core, 0)
+        compare(playerController.position, 8.5)
+        compare(activePartId(), "recap1")
+        compare(playerController.activeSkipLabel, "Skip Recap")
+    }
+
+    // (o): a place kept on a converted start inside a part that skips by itself goes, and is
+    // refused: nothing is asked inside the refusal, and the part skips at the next fed time.
+    function test_o_a_refusal_on_a_start_inside_a_part_skipped_by_itself_asks_nothing_inside_it() {
+        begin(autoIntroStart())
+        var core = make()
+        settle()
+        core.seekTo(20)                              // kept during "Starting…"
+        firstRead(core)
+        playTo(core, 0.2)
+        playTo(core, 0.7)                            // the picture moves: the place goes
+        compare(seekPlaces(), [20])
+        compare(core.busy, "seeking")
+        apiClient.failSeek("No.")
+        compare(seekPlaces(), [20], "nothing is asked inside the refusal")
+        compare(playerController.events[playerController.events.length - 1].event, "seek_failed")
+        compare(playerController.position, 4, "the clock is back at the start")
+        compare(core.busy, "")
+        compare(core.refusedSeekTarget, 20, "the notice names the place")
+        compare(activePartId(), "intro1")
+        compare(reports("segment_skip").length, 0)
+        tick(core)                                   // the next read feeds a time
+        compare(seekPlaces(), [20, 8], "the part skips at the next fed time")
+        compare(core.busy, "seeking")
+        compare(core.busyTarget, 8)
+        apiClient.answerSeek()
+        compare(reports("segment_skip").length, 1)
+        compare(reports("segment_skip")[0].args[1], 8)
+    }
+
+    // (q): "Try again" during a skip's seek; the new playback, started inside the part, skips it.
+    function test_q_try_again_during_a_skips_seek_lets_the_new_playback_skip_the_part() {
+        var core = opened(autoIntroFilm38())
+        playing(core, 2)
+        playTo(core, 3.2)
+        compare(seekPlaces(), [8])
+        compare(core.busy, "seeking")
+        core.limitTimer.triggered()                  // the skip's seek hangs
+        verify(core.noAnswer)
+        core.tryAgainAfterNoAnswer()
+        compare(core.busy, "again")
+        compare(apiClient.last("retryLastPlaybackFrom").args, [8])
+        // The server starts the new playback at a place of its own, inside the part.
+        apiClient.answerPlay(convertedFilm({ session_id: "s2", stream_url: "/sessions/s2/master.m3u8?session=tok2",
+                                             logical_start_seconds: 4,
+                                             segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                                             playback_preferences: { skip_intro_behavior: "auto" } }))
+        settle()
+        compare(playerController.sessionId, "s2")
+        compare(activePartId(), "intro1", "the part is no longer marked")
+        compare(seekPlaces(), [8], "nothing is asked while the start waits")
+        firstRead(core)
+        playTo(core, 0.2)
+        compare(seekPlaces(), [8, 8], "skipped at the first fed time")
+        compare(apiClient.last("seekPlayback").args, ["s2", 8])
+        compare(core.busy, "seeking")
+    }
+
+    // (q), F3: the same "Try again", and then the new playback's skip succeeds. The old run went
+    // with the old playback, so only the new one is told: exactly one report.
+    function test_q_try_again_during_a_skips_seek_then_the_new_skip_is_told_once() {
+        var core = opened(autoIntroFilm38())
+        playing(core, 2)
+        playTo(core, 3.2)
+        compare(seekPlaces(), [8])
+        core.limitTimer.triggered()                  // the skip's seek hangs
+        core.tryAgainAfterNoAnswer()
+        apiClient.answerPlay(convertedFilm({ session_id: "s2", stream_url: "/sessions/s2/master.m3u8?session=tok2",
+                                             logical_start_seconds: 4,
+                                             segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
+                                             playback_preferences: { skip_intro_behavior: "auto" } }))
+        settle()
+        firstRead(core)
+        playTo(core, 0.2)
+        compare(seekPlaces(), [8, 8])
+        apiClient.answerSeek(apiClient.last("seekPlayback").id)
+        compare(playerController.position, 8)
+        compare(reports("segment_skip").length, 1, "one skip, one report")
+        compare(reports("segment_skip")[0].args[0], "s2")
+    }
+
+    // (p), F4: the poll says the playback ended, or failed, while a skip's seek is out; then the
+    // answer comes. The server is done with the playback, so no "segment_skip" report goes.
+    function skipAnsweredAfterThePollSays(state) {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
+        playing(core, 3.5)
+        core.skipActiveSegment()
+        compare(seekPlaces(), [8])
+        apiClient.answerPoll({ id: "s1", state: state, error: state === "error" ? "The conversion stopped." : null })
+        compare(playerController.sessionState, state)
+        apiClient.answerSeek()
+        compare(playerController.position, 8)
+        compare(reports("segment_skip").length, 0, state + ": no report")
+    }
+    // The same, decided by a refusal: the intro's seek hangs, "Skip recap" goes as a second run (not
+    // the person's seek, so the intro's run is not overtaken), the intro's seek succeeds as an older
+    // one, the poll says the server is done, and the recap's seek is refused.
+    function skipDecidedByARefusalAfterThePollSays(state) {
+        var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 },
+                                                     { id: "recap1", segment_type: "recap", start_seconds: 8, end_seconds: 15 }] }))
+        playing(core, 3.5)
+        core.skipActiveSegment()
+        var introSeek = apiClient.last("seekPlayback")
+        core.limitTimer.triggered()                  // the intro's seek hangs
+        compare(activePartId(), "recap1")
+        core.skipActiveSegment()
+        compare(seekPlaces(), [8, 15])
+        compare(playerController.eventsNamed("segment_skip_requested").length, 2, "sent as a skip")
+        apiClient.answerSeek(introSeek.id)           // the intro's own seek succeeds, as an older one
+        apiClient.answerPoll({ id: "s1", state: state, error: state === "error" ? "The conversion stopped." : null })
+        apiClient.failSeek("No.")                    // 15, the newest
+        compare(playerController.position, 8, "the intro's skip happened")
+        compare(reports("segment_skip").length, 0, state + ": no report at the refusal")
+    }
+    function test_p_a_skip_decided_by_a_refusal_after_the_poll_says_ended_is_not_told() {
+        skipDecidedByARefusalAfterThePollSays("ended")
+    }
+    function test_p_a_skip_decided_by_a_refusal_after_the_poll_says_error_is_not_told() {
+        skipDecidedByARefusalAfterThePollSays("error")
+    }
+    function test_p_a_skip_answered_after_the_poll_says_ended_is_not_told() {
+        skipAnsweredAfterThePollSays("ended")
+    }
+    function test_p_a_skip_answered_after_the_poll_says_error_is_not_told() {
+        skipAnsweredAfterThePollSays("error")
     }
 }

@@ -4,100 +4,137 @@ import QtQuick
 // src/backend/PlayerController.h/.cpp line by line, AS CORRECTED for the rebuilt player (the
 // C++ corrections: playbackSessionGone, seekFailed with its target, the clock
 // put back after a refused newest seek, an older seek's success kept with its address, a
-// playback found gone ending its seeks). Give it the client: `client: apiClient`.
+// playback found gone ending its seeks; fix 6's three passes). Give it the client: `client: apiClient`.
 //
-// What it imitates (PlayerController.cpp lines):
+// What it imitates, by the C++ function each part follows:
 //   - The 33 properties, read-only to a page (a write from outside fails, as on the C++ face).
-//     position is seekOffset + localPosition (487-489).
-//   - A property tells of a change only when its value differs (1015-1256); doubles are
-//     compared as qFuzzyCompare does, so 0 against anything else always differs. The shared
-//     signals: delivery, mediaFileId, selectedAudioTrack, selectedSubtitleTrack, planSummary,
-//     jobState and ffmpegLogTail send diagnosticsChanged; qualityLabel and activeRung
-//     qualityChanged; playbackState, playbackPreferences and mediaSegments
-//     mediaInteractionsChanged; sessionState and lastStructuredError recoveryChanged; the
-//     preferences also activeSkipSegmentChanged (1200-1209); upNext, upNextPromptVisible and
-//     upNextCountdownRemaining all send upNextChanged.
+//     position is seekOffset + localPosition (position).
+//   - A property tells of a change only when its value differs (the setters, setStreamUrl to
+//     setUpNextCountdownRemaining); doubles are compared as qFuzzyCompare does, so 0 against
+//     anything else always differs. The shared signals: delivery, mediaFileId,
+//     selectedAudioTrack, selectedSubtitleTrack, planSummary, jobState and ffmpegLogTail send
+//     diagnosticsChanged; qualityLabel and activeRung qualityChanged; playbackState,
+//     playbackPreferences and mediaSegments mediaInteractionsChanged; sessionState and
+//     lastStructuredError recoveryChanged; the preferences also activeSkipSegmentChanged
+//     (setPlaybackPreferences); upNext, upNextPromptVisible and upNextCountdownRemaining all
+//     send upNextChanged.
 //   - Lists and maps are handed out as the C++ hands them out (measured in the real app on Qt 6.9):
 //     mediaSegments and every list inside a map fail Array.isArray, an item read twice is two
 //     objects, a write into one is lost, and a map kept from a property reads the newest value
-//     (a window, not a copy). The maps are stored redacted (1156-1190), texts as texts.
-//   - beginPlayback (594-650) sets things in the C++'s order, each telling only when it
-//     differs: streamUrl FIRST (so streamUrlChanged comes before sessionId, seekOffset,
-//     serverSeekRequired and delivery are set), then sessionId, mode, sessionState "active",
-//     sessionError "", lastStructuredError {}, duration, seekOffset, serverSeekRequired,
-//     playbackState, playbackPreferences, upNext, mediaSegments, the diagnostics, localPosition
-//     0, paused false, active true, the skip segment. The autoplay count goes up only for a
-//     start the countdown made.
-//   - updateLocalPosition (745-771) does nothing while not active, while a server seek is out,
-//     or for a value that is not finite; else it sets the place, the skip segment (with the
-//     logic's own automatic skip for "auto", 1289-1291), the next episode, and may report.
-//   - setPaused (774-786) takes its argument's truth, as QML's call into a bool parameter does,
-//     and reports at once ("pause", "resume"); a plain report goes at most every
-//     10 s and after 15 s of movement (1346-1371). `nowMs`, when a test sets it, is the clock.
-//   - seek (788-826): on a stream the server restarts it stores the target and a cache-busted
-//     address, keeps it in the run (beginServerSeek), asks the client (seekPlayback), and moves
-//     the clock at once (seekOffset = target,
-//     localPosition 0); else seekOffset 0 and localPosition the target, no request. Corrected: when
-//     the client refused the seek inside seekPlayback (its seekFailed came before the call
-//     returned), seek returns there and the clock is not moved.
-//   - beginServerSeek (1706-1715): the first seek of a run keeps the clock as it was and
-//     forgets the kept address and the seeks of an earlier run; every seek of the run is kept
-//     with the address its success loads.
-//   - handleSeekCompleted (1637-1652): only while a seek is out, for this playback; the newest
-//     target's success ends the run and streamUrl becomes its address; an older target's
-//     success is kept (keepOlderSeekSuccess 1737-1747) as the place to go back to, with its
-//     address.
-//   - handleSeekFailed, corrected (1654-1677): only while a seek is out and for this playback;
-//     a failure of an older target changes nothing; a failure of the newest ends the seek, puts
-//     the clock back (before the run, or an older seek's kept success), sets streamUrl to the
-//     kept address when there is one (a reload), sets sessionError (when the text is not empty
-//     and the playback is not already in "error"), and sends one forced progress report (not
-//     when the server has already said "ended" or "error").
-//   - handlePlaybackSessionGone, new (1719-1732): for this playback only; while a seek is out it
-//     first puts the clock back where the picture is (the place kept for a refused seek: before
-//     the run, or an older seek's kept success), with no address loaded and no report; then sets
-//     sessionState "ended" (a playback in "error" stays in "error") and active false, ends the
-//     run of seeks (nothing in flight, nothing kept, so a later answer changes nothing and loads
-//     nothing), writes session_gone, and keeps sessionId so Back still tells the server.
-//   - applySessionPoll (702-743): ignored with no playback or another id; sets sessionState
-//     from state, and sessionError from error ALWAYS (a null error empties it), mode,
-//     serverSeekRequired, duration only while it is 0, and the diagnostics (whose shape the
-//     first poll changes). It never changes active: "ended" and "error" leave active true.
-//   - applyPlaybackFailure (652-700): heard from the client before any QML handler (the client
-//     stand-in calls it first). The main reason falls back to "Playback failed." only when the
-//     error has no message and no rawText (the letters correction).
-//   - The three retries (823-860, 1526-1537): /end "stopped" for the playback, active false,
-//     sessionId "", streamUrl "" (a page's handler of sessionIdChanged runs here, BEFORE the
-//     new request is built), lastStructuredError {}, sessionError "", sessionState
-//     "retrying", then the client's retry call. The lower one does nothing when no lower
-//     quality is offered.
-//   - Skip segments: activeSkipSegment, activeSkipLabel ("Skip Intro"…; "" for "disabled" and
-//     "auto"), skipActiveSegment (862-901: seek to the end, then a second report
-//     "segment_skip").
-//   - The next episode (1299-1344, 1373-1410, 1543-1631): the prompt at the trigger, the
-//     countdown from the preferences or the server, tickUpNextCountdown, playUpNextNow and
-//     cancelUpNextAutoplay. Play now (or the countdown's end) sends /end ("play_next" or
-//     "autoplay_next"), then reset() BEFORE the next play is answered, then
-//     startEpisodePlayback. Cancel sends a report "autoplay_cancelled".
-//   - endSession (946-960): /end "ended" while a playback is held, then reset(); with no
-//     playback it only resets. reset (976-1013) empties everything in the C++'s order:
-//     active false first, then sessionId, mode, sessionState, sessionError, streamUrl …
-//   - recordAutomationEvent (962-974) and the C++'s own events: kept in `events`
-//     ({ event, fields }), in order, always (the real one writes them only when the log's
-//     environment variable is set).
+//     (a window, not a copy). The maps are stored redacted, texts as texts.
+//   - beginPlayback sets things in the C++'s order, each telling only when it differs:
+//     autoSkipWaitsForFedTime, the refused set (clearRefusedSkips) and the skips out
+//     (forgetSkipsOut) first, then streamUrl (so
+//     streamUrlChanged comes before sessionId, seekOffset, serverSeekRequired and delivery are
+//     set), sessionId, mode, sessionState "active", sessionError "", lastStructuredError {},
+//     duration, seekOffset, serverSeekRequired, playbackState, playbackPreferences, upNext,
+//     mediaSegments, the diagnostics, localPosition 0, paused false, active true, then the seek
+//     state and the seeks out cleared, and only then the skip segment. The autoplay count goes
+//     up only for a start the countdown made.
+//   - updateLocalPosition does nothing while not active, while a server seek is out, or for a
+//     value that is not finite; else it ends the wait for a fed time, sets the place, the
+//     skip segment (with the logic's own automatic skip for "auto", updateActiveSkipSegment),
+//     the next episode, and may report.
+//   - setPaused takes its argument's truth, as QML's call into a bool parameter does, and
+//     reports at once ("pause", "resume"); a plain report goes at most every 10 s and after
+//     15 s of movement (maybeReportProgress). `nowMs`, when a test sets it, is the clock.
+//   - seek calls seekFor(seconds, false); skipActiveSegment calls seekFor(target, true).
+//     seekFor ends the wait for a fed time, and when it is not a skip's own seek marks every
+//     run of skips out as overtaken (also for the very same place). On a stream the server
+//     restarts it stores the target and a cache-busted address, keeps it in the run
+//     (beginServerSeek), asks the client (seekPlayback), and moves the clock at once
+//     (seekOffset = target, localPosition 0); else seekOffset 0 and localPosition the target,
+//     no request. When the client refused the seek inside seekPlayback (its seekFailed came
+//     before the call returned), seekFor returns there and the clock is not moved.
+//   - beginServerSeek: the first seek of a run keeps the clock as it was and forgets the kept
+//     address and the seeks of an earlier run; every seek of the run is kept with the address
+//     its success loads.
+//   - handleSeekCompleted: only while a seek is out, for this playback; an older target's
+//     success is kept (keepOlderSeekSuccess) as the place to go back to, with its address, and
+//     every run of skips whose target is that place is marked reached; the newest target's
+//     success ends the run, streamUrl becomes its address, and then every run of skips not
+//     overtaken sends one "segment_skip" report per part, in order, at the place reached
+//     (reportSegmentSkip), unless the server has said "ended" or "error"
+//     (serverIsDoneWithPlayback); all runs are forgotten.
+//   - handleSeekFailed: only while a seek is out and for this playback; a failure of an older
+//     target changes nothing; a failure of the newest ends the seek, puts the clock back
+//     (before the run, or an older seek's kept success) and sets streamUrl to the kept address
+//     when there is one (a reload). Then each run of skips is decided: a reached run keeps its
+//     parts marked and sends its reports only when it is not overtaken (and not to a playback
+//     the server is done with); any other run's parts are unmarked and put in the refused set
+//     (refuseSkips), wherever the clock is. Then the wait for a fed time is set, so that no part skips by
+//     itself from inside the refusal, and only then are the parts looked at; when the active
+//     part is the same and was just refused, activeSkipSegmentChanged is told. Then
+//     sessionError (when the text is not empty and the playback is not already in "error"),
+//     and one forced progress report (not when the server has already said "ended" or "error").
+//   - handlePlaybackSessionGone: for this playback only; while a seek is out it first puts the
+//     clock back where the picture is (the place kept for a refused seek: before the run, or an
+//     older seek's kept success), with no address loaded and no report; then sets sessionState
+//     "ended" (a playback in "error" stays in "error") and active false, ends the run of seeks
+//     and forgets the skips out (nothing in flight, nothing kept, so a later answer changes
+//     nothing and loads nothing), writes session_gone, and keeps sessionId so Back still tells
+//     the server.
+//   - forgetSkipsOut, where runs are forgotten without an answer (beginPlayback,
+//     releaseSessionBeforeRetry, handlePlaybackSessionGone): the parts of each run not reached
+//     are unmarked, and not put in the refused set; then the runs are emptied.
+//   - applySessionPoll: ignored with no playback or another id; sets sessionState from state,
+//     and sessionError from error ALWAYS (a null error empties it), mode, serverSeekRequired,
+//     duration only while it is 0, and the diagnostics (whose shape the first poll changes). It
+//     never changes active: "ended" and "error" leave active true.
+//   - applyPlaybackFailure: heard from the client before any QML handler (the client stand-in
+//     calls it first). The main reason falls back to "Playback failed." only when the error has
+//     no message and no rawText (the letters correction).
+//   - The three retries (retrySamePlan, retryFromCurrentPosition, retryWithLowerQuality, with
+//     releaseSessionBeforeRetry): /end "stopped" for the playback, active false, sessionId "",
+//     streamUrl "" (a page's handler of sessionIdChanged runs here, BEFORE the new request is
+//     built), the seek state, the wait and the skips out forgotten (forgetSkipsOut),
+//     lastStructuredError {}, sessionError
+//     "", sessionState "retrying", then the client's retry call. The lower one does nothing when
+//     no lower quality is offered.
+//   - Skip segments. updateActiveSkipSegment takes the part skipSegmentAt gives for the clock
+//     (status allows a skip, a sound start and end, not marked, not "disabled", holding the
+//     place) and skips it by itself when it is "auto", unless it waits for a fed time on a
+//     stream the server restarts (autoSkipWaitsForFedTime: after a start or a refusal) or its
+//     skip was refused.
+//     activeSkipLabel ("Skip Intro"…) is "" for "disabled", and for "auto" unless the part is in
+//     the refused set. skipActiveSegment marks the active part and writes its
+//     segment_skip_requested; on a film the player seeks itself (or with no client) it seeks and
+//     reports at once, as before; on a stream the server restarts it first works out the run:
+//     from the part's end, each part skipSegmentAt gives there that is "auto" and not refused is
+//     marked, gets its own segment_skip_requested (from the part before's end to its own end),
+//     and moves the place to its end. The run (its parts, its target, its overtaken mark) is
+//     kept in the skips out, and ONE seek goes to the last end; its reports wait for the end of
+//     the run of seeks. The refused set lives for one playback: clearRefusedSkips empties it in
+//     beginPlayback, reset and setMediaSegments (another list), and tells
+//     activeSkipSegmentChanged when the active part was in it.
+//   - The next episode (updateUpNextState, configuredUpNextCountdownSeconds,
+//     playUpNextInternal): the prompt at the trigger, the countdown from the preferences or the
+//     server, tickUpNextCountdown, playUpNextNow and cancelUpNextAutoplay. Play now (or the
+//     countdown's end) sends /end ("play_next" or "autoplay_next"), then reset() BEFORE the next
+//     play is answered, then startEpisodePlayback. Cancel sends a report "autoplay_cancelled".
+//   - endSession: /end "ended" while a playback is held, then reset(); with no playback it only
+//     resets. reset empties everything in the C++'s order: active false first, then sessionId,
+//     mode, sessionState, sessionError, streamUrl …, the seek state, the wait, the skips out and
+//     the refused set.
+//   - recordAutomationEvent and the C++'s own events: kept in `events` ({ event, fields }), in
+//     order, always (the real one writes them only when the log's environment variable is set).
 // What it does NOT imitate:
 //   - A property read twice gives the same object here (a QML property cannot hand out a new
 //     one at each read); the real one gives a fresh one each time. Never find a value again by
 //     identity.
 //   - Each property here also has its own change signal (deliveryChanged, planSummaryChanged…)
 //     that the real one does not have: a page that listens to one of those works here and is
-//     never told in the app. Listen to the C++'s signals named above.
+//     never told in the app. Listen to the C++'s signals named above. activeSkipLabel is read
+//     again here only when the active part or the preferences change or activeSkipSegmentChanged
+//     is told by the C++'s own calls (the refused set is changed in place, telling nothing).
 //   - upNextChanged: the C++ sets upNext first and then tells three times; here the prompt and
 //     the countdown are reset first and upNext is told last.
 //   - qInfo and qWarning lines, the automation log file, the time stamps of the events.
 //   - What the private members are can be read with privateState(), and endSessionCalls
 //     counts the calls of endSession(), for tests only: a page must never read them (they are
-//     not on the C++ face).
+//     not on the C++ face). seekFor, skipSegmentAt, refuseSkips, clearRefusedSkips,
+//     forgetSkipsOut and serverIsDoneWithPlayback are private in the C++: a page must never call
+//     them.
 Item {
     id: root
     property var client: null
@@ -133,7 +170,7 @@ Item {
     readonly property var playbackState: d.playbackState
     readonly property var playbackPreferences: d.playbackPreferences
     readonly property var activeSkipSegment: d.activeSkipSegment
-    readonly property string activeSkipLabel: { d.activeSkipSegment; d.playbackPreferences; return root.skipLabelNow() }
+    readonly property string activeSkipLabel: { d.activeSkipSegment; d.playbackPreferences; d.skipTold; return root.skipLabelNow() }
     readonly property var upNext: d.upNext
     readonly property bool upNextPromptVisible: d.upNextPromptVisible
     readonly property int upNextCountdownRemaining: d.upNextCountdownRemaining
@@ -195,6 +232,13 @@ Item {
         property string restoreStreamUrl: ""     // the address loaded with that clock; "" for the one open
         property var seeksOut: []                // { seconds, streamUrl } of the run
         property var skippedSegmentIds: ({})
+        // Fix 6: a part that skips by itself waits for the next fed time (after a start or a
+        // refusal); the parts whose skip was refused (changed in place, so that only the C++'s
+        // own tellings read the label again); the runs of skips out.
+        property bool autoSkipWaitsForFedTime: false
+        property var refusedSkipSegmentIds: ({})
+        property var skipsOut: []                // { parts: [{ segmentId, type, behavior }], target, overtaken, reached }
+        property int skipTold: 0                 // counts activeSkipSegmentChanged told by the C++'s own calls
         property double lastAutomationPositionEvent: -1
         property double lastProgressReportPosition: -1
         property double lastProgressReportMs: -1
@@ -208,12 +252,18 @@ Item {
     function privateState() {
         return { seekInFlight: d.seekInFlight, pendingSeekSeconds: d.pendingSeekSeconds, pendingStreamUrl: d.pendingStreamUrl,
                  seeksOut: d.seeksOut.length, restoreStreamUrl: d.restoreStreamUrl,
+                 skipsOut: d.skipsOut.length, refusedSkipSegmentIds: Object.keys(d.refusedSkipSegmentIds),
                  autoplayConsecutiveCount: d.autoplayConsecutiveCount, upNextAutoplayCancelled: d.upNextAutoplayCancelled,
                  pendingAutomaticUpNextPlayback: d.pendingAutomaticUpNextPlayback }
     }
 
     // ---- the invokables ----
     function beginPlayback(info) {
+        d.autoSkipWaitsForFedTime = true
+        // A new playback gives the server a fresh try at every skip it refused, and at every skip of
+        // the playback before whose seek was never answered.
+        clearRefusedSkips()
+        forgetSkipsOut()
         var automaticUpNextStart = d.pendingAutomaticUpNextPlayback
         d.pendingAutomaticUpNextPlayback = false
         if (automaticUpNextStart) {
@@ -240,10 +290,12 @@ Item {
         setLocalPositionInternal(0)
         setPaused(false)
         setActive(true)
-        updateActiveSkipSegment()
+        // A new playback never inherits a seek, so these are cleared before the parts are looked at.
         d.seekInFlight = false
         d.pendingSeekSeconds = 0
         d.pendingStreamUrl = ""
+        d.seeksOut = []
+        updateActiveSkipSegment()
         d.lastAutomationPositionEvent = -1
         d.lastProgressReportPosition = -1
         d.lastProgressReportMs = -1
@@ -303,6 +355,7 @@ Item {
         if (!d.active) return
         if (d.seekInFlight) return
         if (typeof seconds !== "number" || !isFinite(seconds)) return
+        d.autoSkipWaitsForFedTime = false
         setLocalPositionInternal(seconds)
         updateActiveSkipSegment()
         updateUpNextState()
@@ -328,7 +381,18 @@ Item {
     }
 
     function seek(seconds) {
+        seekFor(seconds, false)
+    }
+    // forSkip: the seek is a skip's own. Any other seek overtakes the skips out, even to the same place.
+    function seekFor(seconds, forSkip) {
         if (!d.active || d.sessionId === "") return
+        // A seek ends the wait for a fed time; one that lands in a part that skips by itself skips on.
+        d.autoSkipWaitsForFedTime = false
+        // An overtaken skip is no longer reported at the run's success, but it is kept until the run
+        // ends, since a refusal may still put the clock back inside its parts.
+        if (!forSkip) {
+            for (var i = 0; i < d.skipsOut.length; ++i) d.skipsOut[i].overtaken = true
+        }
         if (d.serverSeekRequired) {
             if (client) {
                 d.pendingSeekSeconds = seconds
@@ -392,24 +456,53 @@ Item {
             setActiveSkipSegment({})
             return
         }
+        var first = takePart(segment, position, target)
+        if (!d.serverSeekRequired || !client) {
+            // The player moves itself: the skip happens at once, and a part after it skips in turn.
+            seekFor(target, true)
+            if (client) reportSegmentSkip(first.type, first.behavior)
+            updateActiveSkipSegment()
+            return
+        }
+        // Each seek restarts the stream, so parts that skip by themselves right after this one are
+        // taken into the same seek.
+        var run = { parts: [first], target: target, overtaken: false, reached: false }
+        for (;;) {
+            var next = skipSegmentAt(run.target)
+            if (isEmptyMap(next) || skipBehaviorForSegment(next, d.raw.playbackPreferences) !== "auto"
+                    || d.refusedSkipSegmentIds[segmentIdentity(next)] === true) {
+                break
+            }
+            var end = numberFromKeys(next, ["end_seconds", "endSeconds"], -1)
+            run.parts.push(takePart(next, run.target, end))
+            run.target = end
+        }
+        // The run happens only if the server moves there: its reports wait for the end of the run of
+        // seeks. A refusal inside the call has already decided it when seekFor() returns.
+        d.skipsOut = d.skipsOut.concat([run])
+        seekFor(run.target, true)
+        updateActiveSkipSegment()
+    }
+    // Marks a part as skipped and writes its request, from the place the skip starts at.
+    function takePart(segment, from, to) {
         var segmentId = segmentIdentity(segment)
         if (segmentId !== "") {
             var skipped = Object.assign({}, d.skippedSegmentIds)
             skipped[segmentId] = true
             d.skippedSegmentIds = skipped
         }
-        var type = segmentType(segment)
-        var behavior = skipBehaviorForSegment(segment, d.raw.playbackPreferences)
-        appendAutomationEvent("segment_skip_requested", { session_id: d.sessionId, segment_id: segmentId, segment_type: type,
-                                                          segment_behavior: behavior, position_seconds: position, target_seconds: target })
-        seek(target)
-        if (client) {
-            client.reportPlaybackProgress(d.sessionId, position, d.duration, d.paused, "segment_skip",
-                                          { segmentType: type, segmentBehavior: behavior })
-            d.lastProgressReportPosition = position
-            d.lastProgressReportMs = now()
-        }
-        updateActiveSkipSegment()
+        var part = { segmentId: segmentId, type: segmentType(segment),
+                     behavior: skipBehaviorForSegment(segment, d.raw.playbackPreferences) }
+        appendAutomationEvent("segment_skip_requested", { session_id: d.sessionId, segment_id: part.segmentId,
+                                                          segment_type: part.type, segment_behavior: part.behavior,
+                                                          position_seconds: from, target_seconds: to })
+        return part
+    }
+    function reportSegmentSkip(type, behavior) {
+        client.reportPlaybackProgress(d.sessionId, position, d.duration, d.paused, "segment_skip",
+                                      { segmentType: type, segmentBehavior: behavior })
+        d.lastProgressReportPosition = position
+        d.lastProgressReportMs = now()
     }
 
     function cancelUpNextAutoplay() {
@@ -488,6 +581,9 @@ Item {
         d.seekInFlight = false
         d.pendingSeekSeconds = 0
         d.pendingStreamUrl = ""
+        d.autoSkipWaitsForFedTime = false
+        d.skipsOut = []
+        clearRefusedSkips()
         d.lastAutomationPositionEvent = -1
         d.lastProgressReportPosition = -1
         d.lastProgressReportMs = -1
@@ -506,6 +602,14 @@ Item {
         d.seekInFlight = false
         setStreamUrl(d.pendingStreamUrl)
         appendAutomationEvent("seek_completed", { session_id: sessionId, position_seconds: seconds, stream_url: d.streamUrl })
+        // The run of seeks has ended where it was asked to: the skips not overtaken happened, and
+        // each part is reported, in order, at the place reached.
+        var runs = d.skipsOut
+        d.skipsOut = []
+        for (var i = 0; i < runs.length; ++i) {
+            if (runs[i].overtaken || !client || serverIsDoneWithPlayback()) continue
+            for (var j = 0; j < runs[i].parts.length; ++j) reportSegmentSkip(runs[i].parts[j].type, runs[i].parts[j].behavior)
+        }
     }
     function handleSeekFailed(sessionId, error, seconds) {
         if (!d.seekInFlight || sessionId !== d.sessionId) return
@@ -516,13 +620,39 @@ Item {
         setSeekOffsetInternal(d.restoreSeekOffset)
         setLocalPositionInternal(d.restoreLocalPosition)
         setStreamUrl(d.restoreStreamUrl === "" ? d.streamUrl : d.restoreStreamUrl)
+        // A run whose own seek succeeded as an older one happened, and its parts stay marked; any other
+        // did not, wherever the clock now is. This is decided before the parts are looked at. A run the
+        // person's seek overtook is not reported, as at a success.
+        var runs = d.skipsOut
+        d.skipsOut = []
+        var refusedNow = ({})
+        for (var i = 0; i < runs.length; ++i) {
+            var j
+            if (runs[i].reached) {
+                for (j = 0; j < runs[i].parts.length; ++j) {
+                    if (!runs[i].overtaken && client && !serverIsDoneWithPlayback()) reportSegmentSkip(runs[i].parts[j].type, runs[i].parts[j].behavior)
+                }
+                continue
+            }
+            refuseSkips(runs[i].parts)
+            for (j = 0; j < runs[i].parts.length; ++j) refusedNow[runs[i].parts[j].segmentId] = true
+        }
+        // A part the clock went back into skips at the next fed time, not from inside the refusal, so
+        // that what follows here is about the refused seek alone.
+        d.autoSkipWaitsForFedTime = true
+        var activeBefore = copy(d.raw.activeSkipSegment)
         updateActiveSkipSegment()
+        // The label changes though the part may be the same, so the page is told.
+        if (same(d.raw.activeSkipSegment, activeBefore) && !isEmptyMap(d.raw.activeSkipSegment)
+                && refusedNow[segmentIdentity(d.raw.activeSkipSegment)] === true) {
+            tellActiveSkipSegment()
+        }
         updateUpNextState()
         // cpp-n6: the reason of a playback already told as failed stays.
         if (String(error || "") !== "" && d.sessionState !== "error") setSessionError(String(error))
         appendAutomationEvent("seek_failed", { session_id: sessionId, message: String(error || "") })
         // cpp-n7: no report once the server has said the playback ended or failed.
-        if (d.sessionState !== "ended" && d.sessionState !== "error") maybeReportProgress("", true)
+        if (!serverIsDoneWithPlayback()) maybeReportProgress("", true)
     }
     function handlePlaybackSessionGone(sessionId) {
         if (sessionId === "" || sessionId !== d.sessionId) return
@@ -532,15 +662,16 @@ Item {
             setSeekOffsetInternal(d.restoreSeekOffset)
             setLocalPositionInternal(d.restoreLocalPosition)
         }
+        // cpp-2: a failed playback stays failed, so that it can still be tried again.
+        if (d.sessionState !== "error") setSessionState("ended")
+        setActive(false)
         // cpp-n3: the run of seeks ends; a later answer for this playback changes nothing.
         d.seekInFlight = false
         d.pendingSeekSeconds = 0
         d.pendingStreamUrl = ""
         d.seeksOut = []
         d.restoreStreamUrl = ""
-        // cpp-2: a failed playback stays failed, so that it can still be tried again.
-        if (d.sessionState !== "error") setSessionState("ended")
-        setActive(false)
+        forgetSkipsOut()
         appendAutomationEvent("session_gone", { session_id: sessionId })
     }
     // The clock is kept only at a run's first seek; each seek of the run is kept with its address.
@@ -561,9 +692,28 @@ Item {
                 d.restoreSeekOffset = seconds
                 d.restoreLocalPosition = 0
                 d.restoreStreamUrl = d.seeksOut[i].streamUrl
+                // A skip's seek to this place has succeeded: the skip happened, whatever comes later.
+                for (var k = 0; k < d.skipsOut.length; ++k) {
+                    if (fuzzyEqual(d.skipsOut[k].target + 1, seconds + 1)) d.skipsOut[k].reached = true
+                }
                 return
             }
         }
+    }
+    // Runs forgotten without an answer: the parts of those not reached are no longer marked, so the
+    // next playback can skip or offer them again. They are not refused: the server never said no.
+    function forgetSkipsOut() {
+        var skipped = Object.assign({}, d.skippedSegmentIds)
+        for (var i = 0; i < d.skipsOut.length; ++i) {
+            if (d.skipsOut[i].reached) continue
+            for (var j = 0; j < d.skipsOut[i].parts.length; ++j) delete skipped[d.skipsOut[i].parts[j].segmentId]
+        }
+        d.skippedSegmentIds = skipped
+        d.skipsOut = []
+    }
+    // A server that has said the playback ended or failed refuses any report.
+    function serverIsDoneWithPlayback() {
+        return d.sessionState === "ended" || d.sessionState === "error"
     }
 
     // ---- setters: each tells only when the value differs ----
@@ -606,6 +756,7 @@ Item {
     function setMediaSegments(value) {
         if (!keep("mediaSegments", value)) return
         d.skippedSegmentIds = ({})
+        clearRefusedSkips()
         mediaInteractionsChanged()
         updateActiveSkipSegment()
         updateUpNextState()
@@ -642,6 +793,20 @@ Item {
             setActiveSkipSegment({})
             return
         }
+        var segment = skipSegmentAt(current)
+        setActiveSkipSegment(segment)
+        if (isEmptyMap(segment)) return
+        // A restarted stream skips only at a fed time or where a seek lands; a refused skip is only offered.
+        var waitForFedTime = d.serverSeekRequired && d.autoSkipWaitsForFedTime
+        if (skipBehaviorForSegment(segment, d.raw.playbackPreferences) === "auto"
+                && !waitForFedTime && d.refusedSkipSegmentIds[segmentIdentity(segment)] !== true) {
+            skipActiveSegment()
+        }
+    }
+    // The part that is active at a place: the first that allows a skip, has a sound start and end,
+    // is not marked as skipped, is not disabled, and holds the place.
+    function skipSegmentAt(place) {
+        var segments = d.raw.mediaSegments
         for (var i = 0; i < segments.length; ++i) {
             var segment = mapValue(segments[i])
             if (isEmptyMap(segment) || !segmentStatusAllowsSkip(segment)) continue
@@ -650,17 +815,36 @@ Item {
             if (!isFinite(start) || !isFinite(end) || end <= start) continue
             var id = segmentIdentity(segment)
             if (id !== "" && d.skippedSegmentIds[id] === true) continue
-            if (current >= start && current < end) {
-                var behavior = skipBehaviorForSegment(segment, d.raw.playbackPreferences)
-                if (behavior === "disabled") continue
-                setActiveSkipSegment(segment)
-                if (behavior === "auto") {
-                    skipActiveSegment()
-                }
-                return
+            if (place >= start && place < end) {
+                if (skipBehaviorForSegment(segment, d.raw.playbackPreferences) === "disabled") continue
+                return segment
             }
         }
-        setActiveSkipSegment({})
+        return {}
+    }
+    // Skips the server refused did not happen: their parts are no longer marked, and are offered
+    // with their button rather than skipped by themselves again, so a server that keeps refusing is
+    // not asked at every answer.
+    function refuseSkips(parts) {
+        var skipped = Object.assign({}, d.skippedSegmentIds)
+        for (var i = 0; i < parts.length; ++i) {
+            if (parts[i].segmentId === "") continue
+            delete skipped[parts[i].segmentId]
+            d.refusedSkipSegmentIds[parts[i].segmentId] = true
+        }
+        d.skippedSegmentIds = skipped
+    }
+    // The label of the active part depends on this set, though the part may stay the same.
+    function clearRefusedSkips() {
+        var active = d.raw.activeSkipSegment
+        var activeWasRefused = !isEmptyMap(active) && d.refusedSkipSegmentIds[segmentIdentity(active)] === true
+        for (var id in d.refusedSkipSegmentIds) delete d.refusedSkipSegmentIds[id]
+        if (activeWasRefused) tellActiveSkipSegment()
+    }
+    // activeSkipSegmentChanged as the C++ emits it by itself: the label is read again.
+    function tellActiveSkipSegment() {
+        d.skipTold += 1
+        activeSkipSegmentChanged()
     }
 
     function updateUpNextState() {
@@ -805,6 +989,8 @@ Item {
         d.seekInFlight = false
         d.pendingSeekSeconds = 0
         d.pendingStreamUrl = ""
+        d.autoSkipWaitsForFedTime = false
+        forgetSkipsOut()
     }
 
     function lowerQualityRetryBitrate() { return retryBitrateFromMap(d.raw.lastStructuredError) }
@@ -867,7 +1053,10 @@ Item {
         var segment = d.raw.activeSkipSegment
         if (isEmptyMap(segment)) return ""
         var behavior = skipBehaviorForSegment(segment, d.raw.playbackPreferences)
-        if (behavior === "disabled" || behavior === "auto") return ""
+        if (behavior === "disabled") return ""
+        // A part that skips by itself has no button, unless the server refused its skip: then the
+        // button is the only way past it.
+        if (behavior === "auto" && d.refusedSkipSegmentIds[segmentIdentity(segment)] !== true) return ""
         return skipLabelForSegment(segment)
     }
 
@@ -883,7 +1072,7 @@ Item {
         return cleaned + (cleaned.indexOf("?") >= 0 ? "&" : "?") + "ts=" + (now() + d.cacheBust)
     }
 
-    // ---- the namespace helpers of PlayerController.cpp (21-423) ----
+    // ---- the namespace helpers of PlayerController.cpp ----
     function segmentType(segment) { return stringFromKeys(segment, ["segment_type", "segmentType", "type"]).toLowerCase() }
     function segmentIdentity(segment) {
         var id = stringFromKeys(segment, ["id", "segment_id", "segmentId"])

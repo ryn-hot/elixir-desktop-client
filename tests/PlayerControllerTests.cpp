@@ -24,6 +24,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <functional>
 #include <memory>
 
 namespace {
@@ -108,6 +109,111 @@ QList<QJsonObject> bodiesOf(const LocalHttpServer &server, const QByteArray &pat
     return bodies;
 }
 
+// A play answer with one intro, the person's setting for intros, and the place the stream starts at.
+QVariantMap withIntro(QVariantMap info, double start, double end, const QString &behavior, double startAt,
+                      const QString &id = QStringLiteral("intro-1")) {
+    info.insert("logical_start_seconds", startAt);
+    info.insert("segments", QVariantList{QVariantMap{
+        {"id", id},
+        {"segment_type", "intro"},
+        {"start_seconds", start},
+        {"end_seconds", end},
+    }});
+    info.insert("playback_preferences", QVariantMap{{"skip_intro_behavior", behavior}});
+    return info;
+}
+
+// The play answer for a film the player seeks itself.
+QVariantMap directPlayback() {
+    return {
+        {"session_id", kPlayback},
+        {"mode", "direct_play"},
+        {"delivery", "direct"},
+        {"stream_url", "/stream/direct/file-1?sid=stream-token"},
+        {"duration_seconds", 600.0},
+        {"logical_start_seconds", 0.0},
+        {"server_seek_required", false},
+    };
+}
+
+// The "segment_skip" reports the server received.
+QList<QJsonObject> skipReports(const LocalHttpServer &server) {
+    QList<QJsonObject> reports;
+    for (const QJsonObject &body : bodiesOf(server, sessionPath("progress"))) {
+        if (body.value("eventType").toString() == QStringLiteral("segment_skip")) {
+            reports.append(body);
+        }
+    }
+    return reports;
+}
+
+// The targets of the seeks asked, in order, from the automation events.
+QList<double> seekTargets(const QList<QJsonObject> &events) {
+    QList<double> targets;
+    for (const QJsonObject &event : events) {
+        if (event.value("event").toString() == QStringLiteral("seek_requested")) {
+            targets.append(event.value("position_seconds").toDouble());
+        }
+    }
+    return targets;
+}
+
+// A play answer with an intro from 3 to 8 and a recap from 8 to 15, both set to skip by themselves.
+QVariantMap withIntroAndRecap(QVariantMap info, double startAt) {
+    info.insert("logical_start_seconds", startAt);
+    info.insert("segments", QVariantList{
+        QVariantMap{{"id", "intro-1"}, {"segment_type", "intro"}, {"start_seconds", 3.0}, {"end_seconds", 8.0}},
+        QVariantMap{{"id", "recap-1"}, {"segment_type", "recap"}, {"start_seconds", 8.0}, {"end_seconds", 15.0}},
+    });
+    info.insert("playback_preferences", QVariantMap{{"skip_intro_behavior", "auto"},
+                                                    {"skip_recap_behavior", "auto"}});
+    return info;
+}
+
+// The "segment_skip_requested" events written, in order.
+QList<QJsonObject> skipRequests(const QList<QJsonObject> &events) {
+    QList<QJsonObject> requests;
+    for (const QJsonObject &event : events) {
+        if (event.value("event").toString() == QStringLiteral("segment_skip_requested")) {
+            requests.append(event);
+        }
+    }
+    return requests;
+}
+
+// A server that keeps every seek's answer, so that a test gives the answers itself, in its order.
+void holdSeeks(LocalHttpServer &server) {
+    server.setHandler([](const LocalHttpRequest &request) -> LocalHttpResponse {
+        if (request.path == sessionPath("seek")) {
+            return {200, R"({"ok":true})", 0, true};
+        }
+        return {200, "{}", 0};
+    });
+}
+
+// A play answer with the given parts and settings, and the place the stream starts at.
+QVariantMap withParts(QVariantMap info, double startAt, const QVariantList &segments, const QVariantMap &preferences) {
+    info.insert("logical_start_seconds", startAt);
+    info.insert("segments", segments);
+    info.insert("playback_preferences", preferences);
+    return info;
+}
+
+QVariantMap part(const QString &id, const QString &type, double start, double end) {
+    return {{"id", id}, {"segment_type", type}, {"start_seconds", start}, {"end_seconds", end}};
+}
+
+// The last progress report the server received that was not a "segment_skip" or "seek" one.
+QJsonObject lastPlainReport(const LocalHttpServer &server) {
+    QJsonObject last;
+    for (const QJsonObject &body : bodiesOf(server, sessionPath("progress"))) {
+        if (body.value("eventType").toString() == QStringLiteral("progress")) {
+            last = body;
+        }
+    }
+    return last;
+}
+
 class MemoryCredentialStore final : public CredentialStore {
 public:
     CredentialReadResult read(const QString &service, const QString &account) override {
@@ -162,6 +268,34 @@ private slots:
     void aPlaybackFoundGoneEndsItsSeeks();
     void aRefusedSeekKeepsTheReasonOfAFailedPlayback();
     void aRefusedSeekSendsNoReportOnceTheServerIsDone();
+    void aConvertedStartInsideAnAutoPartSkipsAtTheFirstFedTime();
+    void aDirectStartInsideAnAutoPartStillSkipsAtOnce();
+    void aSeekBeforeAnyFedTimeEndsTheWait();
+    void aRefusedSkipIsOfferedAgainAndReportedOnlyWhenItHappens();
+    void aRefusedAutomaticSkipIsNotAskedAgain();
+    void aSkipRefusedInsideTheCallSendsNoReport();
+    void aSkipOvertakenByAnotherSeekSendsNoReport();
+    void aSkipOutIsForgottenWithThePlayback();
+    void aRunOfAutomaticPartsIsSkippedWithOneSeek();
+    void aRefusedRunOfAutomaticPartsIsOfferedFromItsFirstPart();
+    void aRunRefusedInsideTheCallEndsThere();
+    void aRefusedAutomaticSkipShowsItsButton();
+    void anOvertakenSkipWhoseNewerSeekIsRefusedIsOfferedAgain();
+    void anOvertakenSkipThatSucceededAsAnOlderSeekStaysMarkedUnreported();
+    void aSkipOvertakenByASeekToTheSamePlaceSendsNoReport();
+    void aSingleSkipWritesItsRequestWithItsFields();
+    void aNewPlaybackTriesARefusedSkipAgain();
+    void aRunWhoseOwnSeekWasNeverAnsweredIsNotReported();
+    void aSkipIsNotReportedWhenAnotherOlderSeekSucceeded();
+    void aRefusalBeforeAnyFedTimeAsksNothingInsideIt();
+    void aSkipAnsweredAfterTheServerIsDoneSendsNoReport();
+    void aRetryDuringASkipLetsTheNewPlaybackSkipAgain();
+    void aRetryDuringASkipThenTheNewSkipSendsOneReport();
+    void aRunStopsBeforeAPartOfferedAsAButton();
+    void aRunStopsBeforeARefusedPart();
+    void aRunPassesOverADisabledPart();
+    void twoPartsInARowOnADirectFilmSkipAndReportAtOnce();
+    void twoRunsOutAtOnceAreEachDecidedByTheirOwnRule();
 
 private:
     // A client pointed at the server and signed in, with a controller listening to it.
@@ -919,6 +1053,882 @@ void PlayerControllerTests::aRefusedSeekSendsNoReportOnceTheServerIsDone() {
         QCOMPARE(m_player->position(), 100.0);
         QTest::qWait(200);
         QVERIFY2(server.count(sessionPath("progress")) == reports, qPrintable(state));
+    }
+}
+
+// A converted film resumed at 4, inside an intro from 3 to 8 set to skip by itself. Nothing is asked
+// before the first picture: the clock is the server's start and the intro is offered. The first time
+// fed sends one seek to 8; its answer loads a new address and the one "segment_skip" report.
+// Then the same for an episode whose intro begins at 0 and that starts at 0.
+void PlayerControllerTests::aConvertedStartInsideAnAutoPartSkipsAtTheFirstFedTime() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &request) -> LocalHttpResponse {
+        if (request.path == sessionPath("seek")) {
+            return {200, R"({"ok":true})", 0, true};
+        }
+        return {200, "{}", 0};
+    });
+    connectTo(server);
+    QSignalSpy completed(m_client.get(), &ApiClient::seekCompleted);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 4.0));
+    QCOMPARE(seekTargets(automationEvents()), QList<double>());
+    QCOMPARE(m_player->seekOffset(), 4.0);
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    const QString streamBefore = m_player->streamUrl();
+
+    m_player->updateLocalPosition(0.2);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    m_player->updateLocalPosition(0.4);     // the seek is out: the old stream's time is not taken
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    QTRY_COMPARE_WITH_TIMEOUT(server.held(), 1, kWait);
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);
+    QCOMPARE(m_player->streamUrl(), streamBefore);
+
+    server.release();
+    QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, kWait);
+    QVERIFY(m_player->streamUrl() != streamBefore);
+    QCOMPARE(m_player->position(), 8.0);
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 1, kWait);
+    QCOMPARE(skipReports(server).first().value("positionSeconds").toDouble(), 8.0);
+    QCOMPARE(server.count(sessionPath("seek")), 1);
+    m_player->updateLocalPosition(1.0);
+    QCOMPARE(m_player->position(), 9.0);
+
+    // An episode whose intro begins at 0, started at 0.
+    QFile::remove(m_dir.filePath(QStringLiteral("automation.jsonl")));
+    m_player->beginPlayback(withIntro(convertedPlayback(), 0.0, 8.0, QStringLiteral("auto"), 0.0,
+                                      QStringLiteral("intro-2")));
+    QCOMPARE(seekTargets(automationEvents()), QList<double>());
+    QCOMPARE(m_player->position(), 0.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-2"));
+    const QString episodeStream = m_player->streamUrl();
+    m_player->updateLocalPosition(0.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    QTRY_COMPARE_WITH_TIMEOUT(server.held(), 1, kWait);
+    server.release();
+    QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 2, kWait);
+    QVERIFY(m_player->streamUrl() != episodeStream);
+    QCOMPARE(m_player->position(), 8.0);
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 2, kWait);
+}
+
+// A film the player seeks itself still skips inside the start, and the report goes at once.
+void PlayerControllerTests::aDirectStartInsideAnAutoPartStillSkipsAtOnce() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &) -> LocalHttpResponse { return {200, "{}", 0}; });
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(directPlayback(), 3.0, 8.0, QStringLiteral("auto"), 4.0));
+    QCOMPARE(m_player->position(), 8.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>());
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 1, kWait);
+    QCOMPARE(skipReports(server).first().value("positionSeconds").toDouble(), 8.0);
+    QCOMPARE(server.count(sessionPath("seek")), 0);
+}
+
+// A seek asked before any time is fed ends the wait; one that lands inside the intro skips on at once.
+void PlayerControllerTests::aSeekBeforeAnyFedTimeEndsTheWait() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &) -> LocalHttpResponse { return {200, R"({"ok":true})", 0}; });
+    connectTo(server);
+    QSignalSpy completed(m_client.get(), &ApiClient::seekCompleted);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 4.0));
+    m_player->seek(5.0);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{5.0, 8.0}));
+    QCOMPARE(m_player->position(), 8.0);
+    QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 2, kWait);
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 1, kWait);
+}
+
+// "Skip intro" pressed on a converted film and refused: the clock is back, the intro is offered
+// again and no "segment_skip" report went out. A second press is asked again, and its success
+// sends the one report.
+void PlayerControllerTests::aRefusedSkipIsOfferedAgainAndReportedOnlyWhenItHappens() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    auto seeks = std::make_shared<int>(0);
+    server.setHandler([seeks](const LocalHttpRequest &request) -> LocalHttpResponse {
+        if (request.path == sessionPath("seek")) {
+            *seeks += 1;
+            if (*seeks == 1) {
+                return {500, R"({"code":"seek_failed","message":"The server could not move there."})", 0, true};
+            }
+            return {200, R"({"ok":true})", 0};
+        }
+        return {200, "{}", 0};
+    });
+    connectTo(server);
+    QSignalSpy failed(m_client.get(), &ApiClient::seekFailed);
+    QSignalSpy completed(m_client.get(), &ApiClient::seekCompleted);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    const QString streamBefore = m_player->streamUrl();
+
+    m_player->skipActiveSegment();
+    QCOMPARE(m_player->position(), 8.0);
+    QTRY_COMPARE_WITH_TIMEOUT(server.held(), 1, kWait);
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);        // not before the answer
+
+    server.release();
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWait);
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->sessionError(), QStringLiteral("The server could not move there."));
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);        // never for a refused skip
+
+    m_player->skipActiveSegment();
+    QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, kWait);
+    QCOMPARE(m_player->position(), 8.0);
+    QVERIFY(m_player->streamUrl() != streamBefore);
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 1, kWait);
+    QCOMPARE(skipReports(server).first().value("positionSeconds").toDouble(), 8.0);
+    QCOMPARE(server.count(sessionPath("seek")), 2);
+}
+
+// An intro skipped by itself at a fed time and refused: it is offered, and later fed times do not
+// ask the server again.
+void PlayerControllerTests::aRefusedAutomaticSkipIsNotAskedAgain() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &request) -> LocalHttpResponse {
+        if (request.path == sessionPath("seek")) {
+            return {500, R"({"code":"seek_failed","message":"The server could not move there."})", 0};
+        }
+        return {200, "{}", 0};
+    });
+    connectTo(server);
+    QSignalSpy failed(m_client.get(), &ApiClient::seekFailed);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 0.0));
+    m_player->updateLocalPosition(0.5);
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, kWait);
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+
+    m_player->updateLocalPosition(4.5);
+    m_player->updateLocalPosition(5.0);
+    QTest::qWait(200);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    QCOMPARE(server.count(sessionPath("seek")), 1);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(skipReports(server).size(), 0);
+}
+
+// The client refuses the skip's seek before seek() returns (no server address). That ends there:
+// no second seek, no "segment_skip" report, and the intro is offered.
+void PlayerControllerTests::aSkipRefusedInsideTheCallSendsNoReport() {
+    m_client = std::make_unique<ApiClient>();       // no server address
+    m_player = std::make_unique<PlayerController>();
+    m_player->setApiClient(m_client.get());
+    QSignalSpy failed(m_client.get(), &ApiClient::seekFailed);
+    QSignalSpy refused(m_client.get(), &ApiClient::requestFailed);
+    const auto reportsTried = [&refused]() {
+        int reports = 0;
+        for (const QList<QVariant> &call : std::as_const(refused)) {
+            reports += call.at(0).toString().endsWith(QStringLiteral("/progress")) ? 1 : 0;
+        }
+        return reports;
+    };
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 0.0));
+    m_player->updateLocalPosition(0.5);         // the first report is tried here
+    const int before = reportsTried();
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(reportsTried() - before, 1);       // the true place after the refusal; no "segment_skip"
+
+    m_player->updateLocalPosition(5.0);
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+}
+
+// A skip whose seek is overtaken by another seek is no longer waited for: no report, and the
+// intro stays skipped.
+void PlayerControllerTests::aSkipOvertakenByAnotherSeekSendsNoReport() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &request) -> LocalHttpResponse {
+        if (request.path == sessionPath("seek")) {
+            return {200, R"({"ok":true})", 0, true};
+        }
+        return {200, "{}", 0};
+    });
+    connectTo(server);
+    QSignalSpy completed(m_client.get(), &ApiClient::seekCompleted);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+    m_player->updateLocalPosition(4.0);
+    m_player->skipActiveSegment();
+    m_player->seek(20.0);
+    QTRY_COMPARE_WITH_TIMEOUT(server.held(), 2, kWait);
+    server.release();
+    QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 2, kWait);
+    QCOMPARE(m_player->position(), 20.0);
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);
+
+    m_player->seek(4.0);
+    QCOMPARE(m_player->position(), 4.0);
+    QVERIFY(m_player->activeSkipSegment().isEmpty());
+}
+
+// A skip out is forgotten with its playback (begun again, reset, tried again, found gone): a later
+// seek to the same place in the next playback sends no "segment_skip" report.
+void PlayerControllerTests::aSkipOutIsForgottenWithThePlayback() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &request) -> LocalHttpResponse {
+        if (request.path == sessionPath("seek")) {
+            return {200, R"({"ok":true})", 0, true};    // the test gives the answers itself
+        }
+        return {200, "{}", 0};
+    });
+    connectTo(server);
+
+    const QList<std::function<void()>> endings{
+        []() {},
+        [this]() { m_player->reset(); },
+        [this]() { m_player->retrySamePlan(); },
+        [this]() { emit m_client->playbackSessionGone(kPlayback); },
+    };
+    for (int i = 0; i < endings.size(); ++i) {
+        m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0,
+                                          QStringLiteral("intro-%1").arg(i)));
+        m_player->updateLocalPosition(4.0);
+        m_player->skipActiveSegment();          // a skip to 8 is out
+        endings.at(i)();
+        m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0,
+                                          QStringLiteral("next-%1").arg(i)));
+        m_player->updateLocalPosition(1.0);
+        m_player->seek(8.0);                    // the person's own seek to the same place
+        emit m_client->seekCompleted(kPlayback, 8.0);
+        QCOMPARE(m_player->position(), 8.0);
+    }
+    QTest::qWait(200);
+    QCOMPARE(skipReports(server).size(), 0);
+}
+
+// An intro and a recap that follow each other, both set to skip by themselves, on a converted
+// film: one seek to the recap's end, a request written for each part, and after the success one
+// report for each part, in order, at the place reached.
+void PlayerControllerTests::aRunOfAutomaticPartsIsSkippedWithOneSeek() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &request) -> LocalHttpResponse {
+        if (request.path == sessionPath("seek") || request.path == sessionPath("heartbeat")) {
+            return {200, R"({"ok":true})", 0, true};
+        }
+        return {200, "{}", 0};
+    });
+    connectTo(server);
+
+    m_player->beginPlayback(withIntroAndRecap(convertedPlayback(), 0.0));
+    m_player->updateLocalPosition(0.5);
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{15.0});
+    QCOMPARE(m_player->position(), 15.0);
+    const QList<QJsonObject> requests = skipRequests(automationEvents());
+    QCOMPARE(requests.size(), 2);
+    QCOMPARE(requests.at(0).value("segment_id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(requests.at(0).value("segment_type").toString(), QStringLiteral("intro"));
+    QCOMPARE(requests.at(0).value("segment_behavior").toString(), QStringLiteral("auto"));
+    QCOMPARE(requests.at(0).value("position_seconds").toDouble(), 4.0);
+    QCOMPARE(requests.at(0).value("target_seconds").toDouble(), 8.0);
+    QCOMPARE(requests.at(1).value("segment_id").toString(), QStringLiteral("recap-1"));
+    QCOMPARE(requests.at(1).value("segment_type").toString(), QStringLiteral("recap"));
+    QCOMPARE(requests.at(1).value("segment_behavior").toString(), QStringLiteral("auto"));
+    QCOMPARE(requests.at(1).value("position_seconds").toDouble(), 8.0);
+    QCOMPARE(requests.at(1).value("target_seconds").toDouble(), 15.0);
+    QTRY_COMPARE_WITH_TIMEOUT(server.held(), 1, kWait);
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);
+
+    // The client opens at most six connections to one server (Qt's default). With five held open
+    // (the seek and four heartbeats), the two reports share the last one, one after the other, in
+    // the order they were asked. Arriving on connections of their own, their order would be left
+    // to chance, and time stamps cannot hold it: both are usually made in the same millisecond.
+    for (int i = 0; i < 4; ++i) {
+        m_client->heartbeatSession(kPlayback);
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(server.held(), 5, kWait);
+    emit m_client->seekCompleted(kPlayback, 15.0);
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 2, kWait);
+    const QList<QJsonObject> reports = skipReports(server);
+    QCOMPARE(reports.at(0).value("segmentType").toString(), QStringLiteral("intro"));
+    QCOMPARE(reports.at(1).value("segmentType").toString(), QStringLiteral("recap"));
+    QCOMPARE(reports.at(0).value("positionSeconds").toDouble(), 15.0);
+    QCOMPARE(reports.at(1).value("positionSeconds").toDouble(), 15.0);
+}
+
+// The same run refused: both parts are no longer marked and are not skipped by themselves again;
+// the intro is the active part with its button, and the recap after it has its own.
+void PlayerControllerTests::aRefusedRunOfAutomaticPartsIsOfferedFromItsFirstPart() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntroAndRecap(convertedPlayback(), 0.0));
+    m_player->updateLocalPosition(0.5);
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{15.0});
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 15.0);
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+
+    m_player->updateLocalPosition(5.0);
+    m_player->updateLocalPosition(9.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Recap"));
+    m_player->updateLocalPosition(10.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{15.0});
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);
+}
+
+// The same run refused before seek() returns (no server address): one seek, nothing asked again,
+// no "segment_skip" report, and both parts offered.
+void PlayerControllerTests::aRunRefusedInsideTheCallEndsThere() {
+    m_client = std::make_unique<ApiClient>();       // no server address
+    m_player = std::make_unique<PlayerController>();
+    m_player->setApiClient(m_client.get());
+    QSignalSpy failed(m_client.get(), &ApiClient::seekFailed);
+    QSignalSpy refused(m_client.get(), &ApiClient::requestFailed);
+    const auto reportsTried = [&refused]() {
+        int reports = 0;
+        for (const QList<QVariant> &call : std::as_const(refused)) {
+            reports += call.at(0).toString().endsWith(QStringLiteral("/progress")) ? 1 : 0;
+        }
+        return reports;
+    };
+
+    m_player->beginPlayback(withIntroAndRecap(convertedPlayback(), 0.0));
+    m_player->updateLocalPosition(0.5);
+    const int before = reportsTried();
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{15.0});
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+    QCOMPARE(reportsTried() - before, 1);       // the true place after the refusal; no "segment_skip"
+
+    m_player->updateLocalPosition(9.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Recap"));
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{15.0});
+}
+
+// A part set to skip by itself whose skip was refused shows its button, and the page is told,
+// for a refusal that comes later and for one inside the call (where the part stays the same).
+void PlayerControllerTests::aRefusedAutomaticSkipShowsItsButton() {
+    QStringList labelsTold;
+    {
+        LocalHttpServer server;
+        QVERIFY(server.start());
+        holdSeeks(server);
+        connectTo(server);
+        connect(m_player.get(), &PlayerController::activeSkipSegmentChanged, this,
+                [this, &labelsTold]() { labelsTold.append(m_player->activeSkipLabel()); });
+
+        m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 0.0));
+        m_player->updateLocalPosition(0.5);
+        m_player->updateLocalPosition(4.0);
+        QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+        QCOMPARE(m_player->activeSkipLabel(), QString());
+        labelsTold.clear();
+        emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 8.0);
+        QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+        QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+        QVERIFY(!labelsTold.isEmpty());
+        QCOMPARE(labelsTold.last(), QStringLiteral("Skip Intro"));
+        cleanup();
+    }
+
+    QFile::remove(m_dir.filePath(QStringLiteral("automation.jsonl")));
+    m_client = std::make_unique<ApiClient>();       // no server address: refused inside the call
+    m_player = std::make_unique<PlayerController>();
+    m_player->setApiClient(m_client.get());
+    connect(m_player.get(), &PlayerController::activeSkipSegmentChanged, this,
+            [this, &labelsTold]() { labelsTold.append(m_player->activeSkipLabel()); });
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 0.0));
+    m_player->updateLocalPosition(0.5);
+    labelsTold.clear();
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+    QVERIFY(!labelsTold.isEmpty());
+    QCOMPARE(labelsTold.last(), QStringLiteral("Skip Intro"));
+}
+
+// "Skip intro" pressed, then a seek to 20 before the skip's answer; the server refuses 20 before
+// it answers 8. The clock is back inside the intro, so the skip did not happen: the intro is
+// offered again and no report goes out.
+void PlayerControllerTests::anOvertakenSkipWhoseNewerSeekIsRefusedIsOfferedAgain() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+    m_player->updateLocalPosition(4.0);
+    m_player->skipActiveSegment();
+    m_player->seek(20.0);
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 20.0);
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+    emit m_client->seekCompleted(kPlayback, 8.0);      // too late: the run has ended
+    QCOMPARE(m_player->position(), 4.0);
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);
+}
+
+// The same, but the skip's own seek to 8 succeeds as an older one before 20 is refused: the clock
+// goes back to 8, so the skip happened and the intro stays skipped. The person's seek overtook it,
+// so it is not reported, as it would not be had 20 succeeded.
+void PlayerControllerTests::anOvertakenSkipThatSucceededAsAnOlderSeekStaysMarkedUnreported() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+    m_player->updateLocalPosition(4.0);
+    m_player->skipActiveSegment();
+    m_player->seek(20.0);
+    emit m_client->seekCompleted(kPlayback, 8.0);
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 20.0);
+    QCOMPARE(m_player->position(), 8.0);
+    QTest::qWait(300);
+    QCOMPARE(skipReports(server).size(), 0);
+
+    m_player->seek(4.0);
+    QCOMPARE(m_player->position(), 4.0);
+    QVERIFY(m_player->activeSkipSegment().isEmpty());
+    QTest::qWait(100);
+    QCOMPARE(skipReports(server).size(), 0);
+}
+
+// A skip to 8, a seek to 20, then a seek back to 8; the newest seek succeeds at 8. The skip was
+// overtaken though the place is the same, so no report goes out.
+void PlayerControllerTests::aSkipOvertakenByASeekToTheSamePlaceSendsNoReport() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+    m_player->updateLocalPosition(4.0);
+    m_player->skipActiveSegment();
+    m_player->seek(20.0);
+    m_player->seek(8.0);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{8.0, 20.0, 8.0}));
+    emit m_client->seekCompleted(kPlayback, 8.0);
+    QCOMPARE(m_player->position(), 8.0);
+    QTest::qWait(200);
+    QCOMPARE(skipReports(server).size(), 0);
+}
+
+// The request written when one skip is asked keeps its fields.
+void PlayerControllerTests::aSingleSkipWritesItsRequestWithItsFields() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+    m_player->updateLocalPosition(4.0);
+    m_player->skipActiveSegment();
+    const QList<QJsonObject> requests = skipRequests(automationEvents());
+    QCOMPARE(requests.size(), 1);
+    QCOMPARE(requests.first().value("session_id").toString(), kPlayback);
+    QCOMPARE(requests.first().value("segment_id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(requests.first().value("segment_type").toString(), QStringLiteral("intro"));
+    QCOMPARE(requests.first().value("segment_behavior").toString(), QStringLiteral("prompt"));
+    QCOMPARE(requests.first().value("position_seconds").toDouble(), 4.0);
+    QCOMPARE(requests.first().value("target_seconds").toDouble(), 8.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+}
+
+// A skip refused in one playback is tried again in the next one ("Try again", a lower quality),
+// even when the play answer brings the same parts: at its first fed time inside the intro.
+void PlayerControllerTests::aNewPlaybackTriesARefusedSkipAgain() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    const QVariantMap info = withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 0.0);
+    m_player->beginPlayback(info);
+    m_player->updateLocalPosition(0.5);
+    m_player->updateLocalPosition(4.0);
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 8.0);
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+    m_player->updateLocalPosition(4.5);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+
+    // Tried again from 4, inside the intro, with the same parts.
+    QStringList labelsTold;
+    connect(m_player.get(), &PlayerController::activeSkipSegmentChanged, this,
+            [this, &labelsTold]() { labelsTold.append(m_player->activeSkipLabel()); });
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 4.0));
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QString());
+    QVERIFY(!labelsTold.isEmpty());
+    QCOMPARE(labelsTold.last(), QString());
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    m_player->updateLocalPosition(0.2);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{8.0, 8.0}));
+}
+
+// A converted film playing at 30.5, with an intro from 3 to 8 that skips by itself and was never
+// skipped. The person seeks to 4; the logic skips on to 8; both are refused. The clock goes back to
+// 30.5, past the intro, but the skip's own seek never succeeded: no report, and the intro is no
+// longer marked and is refused, so a later seek to 4 offers it with its button.
+void PlayerControllerTests::aRunWhoseOwnSeekWasNeverAnsweredIsNotReported() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 30.0));
+    m_player->updateLocalPosition(0.5);
+    QCOMPARE(m_player->position(), 30.5);
+    m_player->seek(4.0);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{4.0, 8.0}));
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 4.0);
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 8.0);
+    QCOMPARE(m_player->position(), 30.5);
+    QTest::qWait(200);
+    QCOMPARE(skipReports(server).size(), 0);
+
+    m_player->seek(4.0);
+    emit m_client->seekCompleted(kPlayback, 4.0);
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{4.0, 8.0, 4.0}));
+}
+
+// "Skip intro" to 8, then the person's seeks to 20 and 30. 20 succeeds as an older seek, 30 is
+// refused: the clock goes to 20, past the intro, but the skip's own seek never succeeded. No
+// report, and the intro is no longer marked.
+void PlayerControllerTests::aSkipIsNotReportedWhenAnotherOlderSeekSucceeded() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+    m_player->updateLocalPosition(4.0);
+    m_player->skipActiveSegment();
+    m_player->seek(20.0);
+    m_player->seek(30.0);
+    emit m_client->seekCompleted(kPlayback, 20.0);
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 30.0);
+    QCOMPARE(m_player->position(), 20.0);
+    QTest::qWait(200);
+    QCOMPARE(skipReports(server).size(), 0);
+
+    m_player->seek(4.0);
+    emit m_client->seekCompleted(kPlayback, 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Intro"));
+}
+
+// A converted start at 4, inside an intro that skips by itself. Before any fed time the person
+// seeks to 20, which is refused. The clock goes back inside the intro, but nothing is asked from
+// inside the refusal: its event is the last one and its report carries the true clock. The next
+// fed time sends the one seek to 8.
+void PlayerControllerTests::aRefusalBeforeAnyFedTimeAsksNothingInsideIt() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 4.0));
+    m_player->seek(20.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{20.0});
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 20.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{20.0});
+    QCOMPARE(m_player->position(), 4.0);
+    QCOMPARE(automationEvents().constLast().value("event").toString(), QStringLiteral("seek_failed"));
+    QTRY_VERIFY_WITH_TIMEOUT(!lastPlainReport(server).isEmpty(), kWait);
+    QTest::qWait(100);
+    QCOMPARE(lastPlainReport(server).value("positionSeconds").toDouble(), 4.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+
+    m_player->updateLocalPosition(0.2);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{20.0, 8.0}));
+}
+
+// The server has said the playback ended, or failed, while a skip's seek is out. Whether the skip
+// is then decided by the seek's success or by a refusal after an older success, no "segment_skip"
+// report is sent: the server would refuse it.
+void PlayerControllerTests::aSkipAnsweredAfterTheServerIsDoneSendsNoReport() {
+    // Each case gets its own server and client: the answers held back take up the client's
+    // connections, and a wrong report would otherwise wait behind them and never be seen.
+    for (const QString &state : {QStringLiteral("ended"), QStringLiteral("error")}) {
+        {
+            // Decided by the seek's success.
+            LocalHttpServer server;
+            QVERIFY(server.start());
+            holdSeeks(server);
+            connectTo(server);
+            m_player->beginPlayback(withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("prompt"), 0.0));
+            m_player->updateLocalPosition(4.0);
+            m_player->skipActiveSegment();
+            m_player->applySessionPoll({{"id", kPlayback}, {"state", state}});
+            emit m_client->seekCompleted(kPlayback, 8.0);
+            QCOMPARE(m_player->position(), 8.0);
+            QTest::qWait(300);
+            QVERIFY2(skipReports(server).isEmpty(), qPrintable(state + QStringLiteral(", at the success")));
+            cleanup();
+            QFile::remove(m_dir.filePath(QStringLiteral("automation.jsonl")));
+        }
+        {
+            // Decided by a refusal after the skip's own seek succeeded as an older one. The newer
+            // seek is the recap's own skip, so the intro's run is not overtaken: only the server
+            // being done keeps its report back.
+            LocalHttpServer server;
+            QVERIFY(server.start());
+            holdSeeks(server);
+            connectTo(server);
+            m_player->beginPlayback(withParts(convertedPlayback(), 0.0,
+                                              {part("intro-1", "intro", 3.0, 8.0), part("recap-1", "recap", 8.0, 15.0)},
+                                              {{"skip_intro_behavior", "prompt"}, {"skip_recap_behavior", "prompt"}}));
+            m_player->updateLocalPosition(4.0);
+            m_player->skipActiveSegment();
+            QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+            m_player->skipActiveSegment();
+            QCOMPARE(seekTargets(automationEvents()), (QList<double>{8.0, 15.0}));
+            emit m_client->seekCompleted(kPlayback, 8.0);
+            m_player->applySessionPoll({{"id", kPlayback}, {"state", state}});
+            emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 15.0);
+            QCOMPARE(m_player->position(), 8.0);
+            QTest::qWait(300);
+            QVERIFY2(skipReports(server).isEmpty(), qPrintable(state + QStringLiteral(", at the refusal")));
+            cleanup();
+            QFile::remove(m_dir.filePath(QStringLiteral("automation.jsonl")));
+        }
+    }
+}
+
+// A converted film started at 4, inside an intro that skips by itself; its seek to 8 is out when
+// the person presses "Try again". The run is forgotten unanswered, so the intro is no longer marked:
+// the new playback, with the same parts and started at 4 again, skips it at the first fed time.
+void PlayerControllerTests::aRetryDuringASkipLetsTheNewPlaybackSkipAgain() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    const QVariantMap info = withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 4.0);
+    m_player->beginPlayback(info);
+    m_player->updateLocalPosition(0.2);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+
+    m_player->retrySamePlan();
+    m_player->beginPlayback(info);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+    m_player->updateLocalPosition(0.2);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{8.0, 8.0}));
+}
+
+// The same retry, and then the new playback's skip succeeds. The old run was forgotten with the old
+// playback, so only the new one is decided by that answer: exactly one report.
+void PlayerControllerTests::aRetryDuringASkipThenTheNewSkipSendsOneReport() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    const QVariantMap info = withIntro(convertedPlayback(), 3.0, 8.0, QStringLiteral("auto"), 4.0);
+    m_player->beginPlayback(info);
+    m_player->updateLocalPosition(0.2);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+
+    m_player->retrySamePlan();
+    m_player->beginPlayback(info);
+    m_player->updateLocalPosition(0.2);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{8.0, 8.0}));
+    emit m_client->seekCompleted(kPlayback, 8.0);
+    QCOMPARE(m_player->position(), 8.0);
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 1, kWait);
+    QTest::qWait(300);
+    QCOMPARE(skipReports(server).size(), 1);
+}
+
+// An intro that skips by itself, then a recap offered as a button: the run stops before the recap.
+// One seek to the intro's end, and the recap is then offered.
+void PlayerControllerTests::aRunStopsBeforeAPartOfferedAsAButton() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withParts(convertedPlayback(), 0.0,
+                                      {part("intro-1", "intro", 3.0, 8.0), part("recap-1", "recap", 8.0, 15.0)},
+                                      {{"skip_intro_behavior", "auto"}, {"skip_recap_behavior", "prompt"}}));
+    m_player->updateLocalPosition(0.5);
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{8.0});
+    QCOMPARE(skipRequests(automationEvents()).size(), 1);
+    emit m_client->seekCompleted(kPlayback, 8.0);
+    QCOMPARE(m_player->position(), 8.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Recap"));
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 1, kWait);
+    QCOMPARE(skipReports(server).first().value("segmentType").toString(), QStringLiteral("intro"));
+}
+
+// Both parts skip by themselves, but the recap's skip was refused earlier: a run from the intro
+// stops before it. One seek to the intro's end, and the recap is offered.
+void PlayerControllerTests::aRunStopsBeforeARefusedPart() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withIntroAndRecap(convertedPlayback(), 0.0));
+    m_player->updateLocalPosition(0.5);
+    m_player->updateLocalPosition(9.0);         // inside the recap only
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{15.0});
+    emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 15.0);
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Recap"));
+
+    m_player->seek(4.0);
+    QCOMPARE(seekTargets(automationEvents()), (QList<double>{15.0, 4.0, 8.0}));
+    const QList<QJsonObject> requests = skipRequests(automationEvents());
+    QCOMPARE(requests.size(), 2);
+    QCOMPARE(requests.at(1).value("segment_id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(requests.at(1).value("target_seconds").toDouble(), 8.0);
+    emit m_client->seekCompleted(kPlayback, 8.0);
+    QCOMPARE(m_player->position(), 8.0);
+    QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+    QCOMPARE(m_player->activeSkipLabel(), QStringLiteral("Skip Recap"));
+}
+
+// At the intro's end a recap set to "disabled" is passed over, and a preview set to skip by itself
+// that also holds that place is taken into the run: one seek, to the preview's end.
+void PlayerControllerTests::aRunPassesOverADisabledPart() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    holdSeeks(server);
+    connectTo(server);
+
+    m_player->beginPlayback(withParts(convertedPlayback(), 0.0,
+                                      {part("intro-1", "intro", 3.0, 8.0), part("recap-1", "recap", 8.0, 15.0),
+                                       part("preview-1", "preview", 6.0, 12.0)},
+                                      {{"skip_intro_behavior", "auto"}, {"skip_recap_behavior", "disabled"},
+                                       {"skip_preview_behavior", "auto"}}));
+    m_player->updateLocalPosition(0.5);
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>{12.0});
+    const QList<QJsonObject> requests = skipRequests(automationEvents());
+    QCOMPARE(requests.size(), 2);
+    QCOMPARE(requests.at(0).value("segment_id").toString(), QStringLiteral("intro-1"));
+    QCOMPARE(requests.at(1).value("segment_id").toString(), QStringLiteral("preview-1"));
+    QCOMPARE(requests.at(1).value("position_seconds").toDouble(), 8.0);
+    QCOMPARE(requests.at(1).value("target_seconds").toDouble(), 12.0);
+    QCOMPARE(m_player->position(), 12.0);
+}
+
+// On a film the player seeks itself, two parts in a row that skip by themselves each skip and are
+// reported at once, as before: no seek goes to the server.
+void PlayerControllerTests::twoPartsInARowOnADirectFilmSkipAndReportAtOnce() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &) -> LocalHttpResponse { return {200, "{}", 0}; });
+    connectTo(server);
+
+    m_player->beginPlayback(withIntroAndRecap(directPlayback(), 0.0));
+    m_player->updateLocalPosition(4.0);
+    QCOMPARE(m_player->position(), 15.0);
+    QCOMPARE(seekTargets(automationEvents()), QList<double>());
+    QCOMPARE(skipRequests(automationEvents()).size(), 2);
+    QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 2, kWait);
+    QCOMPARE(server.count(sessionPath("seek")), 0);
+}
+
+// "Skip intro" (a run to 8), a seek to 21 inside the recap, and "Skip recap" (a run to 30) while
+// the first run's seek is out. Each run is decided by its own rule:
+// 8 succeeds as an older seek, 30 is refused: the intro was skipped and stays marked, but the seek
+// to 21 overtook it, so it is not reported; the recap was not skipped and is offered again.
+// 30 succeeds: the recap is reported; the intro's run was overtaken, so it is not, and stays marked.
+// 21 succeeds as an older seek, 30 is refused: neither run's own seek succeeded, so neither is
+// reported and both parts are offered again.
+void PlayerControllerTests::twoRunsOutAtOnceAreEachDecidedByTheirOwnRule() {
+    // Each way gets its own server and client: the answers held back take up the client's
+    // connections, and a report would otherwise wait behind them.
+    for (int way = 0; way < 3; ++way) {
+        LocalHttpServer server;
+        QVERIFY(server.start());
+        holdSeeks(server);
+        connectTo(server);
+
+        m_player->beginPlayback(withParts(convertedPlayback(), 0.0,
+                                          {part("intro-1", "intro", 3.0, 8.0), part("recap-1", "recap", 20.0, 30.0)},
+                                          {{"skip_intro_behavior", "prompt"}, {"skip_recap_behavior", "prompt"}}));
+        m_player->updateLocalPosition(4.0);
+        m_player->skipActiveSegment();
+        m_player->seek(21.0);
+        QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+        m_player->skipActiveSegment();
+        QCOMPARE(m_player->position(), 30.0);
+        QCOMPARE(seekTargets(automationEvents()), (QList<double>{8.0, 21.0, 30.0}));
+
+        if (way == 0) {
+            emit m_client->seekCompleted(kPlayback, 8.0);
+            emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 30.0);
+            QCOMPARE(m_player->position(), 8.0);
+            QTest::qWait(300);
+            QCOMPARE(skipReports(server).size(), 0);
+            m_player->seek(25.0);
+            QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+            m_player->seek(4.0);
+            QVERIFY(m_player->activeSkipSegment().isEmpty());
+        } else if (way == 1) {
+            emit m_client->seekCompleted(kPlayback, 30.0);
+            QTRY_COMPARE_WITH_TIMEOUT(skipReports(server).size(), 1, kWait);
+            QTest::qWait(200);
+            QCOMPARE(skipReports(server).size(), 1);
+            QCOMPARE(skipReports(server).at(0).value("segmentType").toString(), QStringLiteral("recap"));
+            m_player->seek(4.0);
+            QVERIFY(m_player->activeSkipSegment().isEmpty());
+        } else {
+            emit m_client->seekCompleted(kPlayback, 21.0);
+            emit m_client->seekFailed(kPlayback, QStringLiteral("The server could not move there."), 30.0);
+            QCOMPARE(m_player->position(), 21.0);
+            QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("recap-1"));
+            QTest::qWait(200);
+            QCOMPARE(skipReports(server).size(), 0);
+            m_player->seek(4.0);
+            QCOMPARE(m_player->activeSkipSegment().value("id").toString(), QStringLiteral("intro-1"));
+        }
+        cleanup();
+        QFile::remove(m_dir.filePath(QStringLiteral("automation.jsonl")));
     }
 }
 
