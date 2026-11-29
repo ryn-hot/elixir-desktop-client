@@ -182,6 +182,7 @@ Item {
             return
         }
         playingId = mediaId
+        notePlaying(mediaId, episodeId !== undefined ? String(episodeId) : "")
         playTicket = apiClient.beginRequestTicket()
         if (episodeId !== undefined && episodeId !== "") {
             apiClient.startEpisodePlayback(mediaId, episodeId)
@@ -190,6 +191,36 @@ Item {
         }
         apiClient.endRequestTicket(playTicket)
         playWatch.restart()
+    }
+    // The server's answer to a start names no title, so the frame is told what this press
+    // started, for the player's title. A page with no frame tells nobody.
+    function notePlaying(mediaId, episodeId) {
+        if (!frame || typeof frame.notePlaying !== "function") {
+            return
+        }
+        var at = libraryModel.indexOfId(mediaId)
+        var item = at >= 0 ? libraryModel.get(at) : ({})
+        // The episode a series stopped in is the one the server is likely to choose.
+        var lines = ({})
+        var resumeId = String(item.resumeEpisodeId || "")
+        var resumeWords = resumeId !== "" ? playerWords(episodeWords(resumeId, false)) : ""
+        if (resumeWords !== "") {
+            lines[resumeId] = resumeWords
+        }
+        frame.notePlaying({
+            mediaId: mediaId,
+            title: String(item.title || ""),
+            year: Number(item.year) || 0,
+            kind: String(item.type || ""),
+            art: String(item.backdrop || "") !== "" ? String(item.backdrop) : String(item.poster || ""),
+            episodeId: episodeId,
+            line: episodeId !== "" ? playerWords(episodeWords(episodeId, false)) : "",
+            lines: lines
+        })
+    }
+    // The player's top writes " · " where a card writes two spaces before the episode's name.
+    function playerWords(words) {
+        return String(words || "").replace("  ", " · ")
     }
     // How much is left, as a card says it. For a series it is the episode it stopped in, and says so
     // unless the card names the episode (named).

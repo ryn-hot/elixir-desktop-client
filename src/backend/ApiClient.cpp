@@ -1702,12 +1702,12 @@ void ApiClient::retryLastPlaybackWithLowerQuality(double seconds, int maxBitrate
 
 void ApiClient::seekPlayback(const QString &sessionId, double seconds) {
     QJsonObject body{{"position_seconds", seconds}};
-    sendRequest("POST", QString("/api/v1/sessions/%1/seek").arg(sessionId), body,
+    sendPlaybackSessionRequest(sessionId, QString("/api/v1/sessions/%1/seek").arg(sessionId), body,
                 [this, sessionId, seconds](const QJsonDocument &) {
                     emit seekCompleted(sessionId, seconds);
                 },
-                [this, sessionId](const QString &error) {
-                    emit seekFailed(sessionId, error);
+                [this, sessionId, seconds](const QString &error) {
+                    emit seekFailed(sessionId, error, seconds);
                 },
                 true);
 }
@@ -1730,7 +1730,7 @@ void ApiClient::heartbeatSession(const QString &sessionId) {
     if (sessionId.trimmed().isEmpty()) {
         return;
     }
-    sendRequest("POST", QString("/api/v1/sessions/%1/heartbeat").arg(sessionId), QJsonObject(),
+    sendPlaybackSessionRequest(sessionId, QString("/api/v1/sessions/%1/heartbeat").arg(sessionId), QJsonObject(),
                 [](const QJsonDocument &) {},
                 ErrorHandler(),
                 true);
@@ -1761,7 +1761,7 @@ void ApiClient::reportPlaybackProgress(
     }
     body.insert("clientReportedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
 
-    sendRequest("POST", QString("/api/v1/sessions/%1/progress").arg(sessionId), body,
+    sendPlaybackSessionRequest(sessionId, QString("/api/v1/sessions/%1/progress").arg(sessionId), body,
                 [](const QJsonDocument &) {},
                 ErrorHandler(),
                 true);
@@ -6837,4 +6837,36 @@ QStringList ApiClient::mediaAcquisitionItemTexts() {
         m_mediaAcquisitionItemTextsOf = m_mediaAcquisitionItems;
     }
     return m_mediaAcquisitionItemTexts;
+}
+
+// For the three requests a playing film sends by itself: seek, heartbeat and progress. The server
+// answers 401 "invalid session" for a playback it no longer holds as active. Refused again with a
+// sign-in that was just renewed, that is about the playback, not the sign-in: playbackSessionGone,
+// then onError, and no sign-out (the same handling stopPlaybackSessionIfStillThere has). Every
+// other answer goes as it would through sendRequest.
+void ApiClient::sendPlaybackSessionRequest(
+    const QString &sessionId,
+    const QString &path,
+    const QJsonObject &body,
+    const SuccessHandler &onSuccess,
+    const ErrorHandler &onError,
+    bool allowNonJson) {
+    PendingRequest request;
+    request.method = "POST";
+    request.path = path;
+    request.body = body;
+    request.onSuccess = onSuccess;
+    request.onError = onError;
+    request.allowNonJson = allowNonJson;
+    request.attachAuthorization = !isPublicAuthPath(path);
+    request.generation = m_requestGeneration;
+    request.onPlaybackSessionGone = [this, sessionId, path, onError]() {
+        const QString message = QStringLiteral("The server ended this playback.");
+        noteTicketFailure(path, message);   // a ticket still ends as it did: this request failed
+        emit playbackSessionGone(sessionId);
+        if (onError) {
+            onError(message);
+        }
+    };
+    submitRequest(std::move(request));
 }

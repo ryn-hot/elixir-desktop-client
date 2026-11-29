@@ -525,7 +525,13 @@ Item {
 
     // ---- the senders ----
 
+    // Set by the page: function({ mediaId, episodeId, fileId }) called at each press of
+    // playEpisode, just before the request is sent. Null: nothing.
+    property var beforePlay: null
     function playEpisode(id) {
+        if (typeof beforePlay === "function") {
+            beforePlay({ mediaId: seriesId, episodeId: String(id), fileId: "" })
+        }
         apiClient.startEpisodePlayback(seriesId, String(id))
     }
 

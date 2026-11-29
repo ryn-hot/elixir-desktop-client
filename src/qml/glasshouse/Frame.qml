@@ -127,7 +127,7 @@ Item {
         "acquisition": "downloads/DownloadsPage.qml",
         "extensions": "../views/ExtensionsRouteView.qml",
         "settings": "settings/SettingsPage.qml",
-        "player": "../views/PlayerView.qml"
+        "player": "player/PlayerPage.qml"
     })
     function pageSource(kind) {
         var source = pageSources[kind]
@@ -182,9 +182,29 @@ Item {
         return stack
     }
 
+    // What the page that pressed Play said about what it started, for the player's title: the
+    // server's answer names no title. { mediaId, title, year, kind, art, episodeId, line, lines }.
+    // A plain copy, so that nothing the page changes later reaches it.
+    property var playing: ({})
+    // Each note gets a stamp newer than the last; the player writes into playingUsed the stamp of
+    // the note a playback began after, so a later failed start does not show an old note.
+    property int playingStamp: 0
+    property int playingUsed: 0
+    function notePlaying(note) {
+        if (!note) {
+            playing = ({})
+            return
+        }
+        var kept = JSON.parse(JSON.stringify(note))
+        playingStamp += 1
+        kept.stamp = playingStamp
+        playing = kept
+    }
+
     // Throws every page away and starts again at Home: the sign-in page when signed out.
     function resetAll(gate) {
         episodeNames.forget()
+        playing = ({})
         resetWaiting = false
         openWhenSignedIn = ""
         pagesServer = String(apiClient.baseUrl || "")
@@ -545,6 +565,15 @@ Item {
         Glow { cx: 20; cy: behind.height * 0.62; radius: 400; color: Qt.hsla(0.62, 0.75, 0.50, 0.28) }
         Glow { cx: 140; cy: behind.height; radius: 440; color: Qt.hsla(0.68, 0.72, 0.52, 0.32) }
         Glow { cx: behind.width - 60; cy: behind.height + 80; radius: 620; color: Qt.hsla(0.65, 0.70, 0.45, 0.09) }
+        // Over a film the strip under the window's buttons is black, as the picture's edge is.
+        // It takes no press, so the window is moved by it as before.
+        Rectangle {
+            objectName: "glasshouseTitleStrip"
+            width: behind.width
+            height: root.topInset
+            color: "black"
+            visible: root.topName === "playerView" && height > 0
+        }
     }
 
     // ---- the pages: right of the sidebar and below the toolbar, or the whole window ----
@@ -647,6 +676,7 @@ Item {
                 }
             } else {
                 root.downloadsHeard = false
+                root.playing = ({})
                 root.seenAcquisitionIds = ({})
                 root.acquisitionUnreadCount = 0
                 if (root.inSettings()) {
@@ -732,10 +762,11 @@ Item {
 
     // The biggest pages of the new look are read and compiled in the background a moment after
     // the person is signed in, so that the first opening of a title, of Settings, of Downloads,
-    // of the review page or of Find & Add does not hold the window while their files are read.
+    // of the review page, of Find & Add or of the player does not hold the window while their
+    // files are read.
     // Nothing is built from them here: a page is still made only when it is opened.
     property var warmedPages: []
-    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml"), Qt.resolvedUrl("downloads/DownloadsPage.qml"), Qt.resolvedUrl("downloads/ReviewPage.qml"), Qt.resolvedUrl("find/FindPage.qml")]
+    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml"), Qt.resolvedUrl("downloads/DownloadsPage.qml"), Qt.resolvedUrl("downloads/ReviewPage.qml"), Qt.resolvedUrl("find/FindPage.qml"), Qt.resolvedUrl("player/PlayerPage.qml")]
     Timer {
         id: warmPages
         interval: 1200

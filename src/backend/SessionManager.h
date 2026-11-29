@@ -38,6 +38,9 @@ class SessionManager : public QObject {
     Q_PROPERTY(QString subtitleTitle READ subtitleTitle WRITE setSubtitleTitle NOTIFY subtitleTitleChanged)
     Q_PROPERTY(QString email READ email WRITE setEmail NOTIFY emailChanged)
     Q_PROPERTY(QString networkType READ networkType WRITE setNetworkType NOTIFY networkTypeChanged)
+    // The player's volume, 0 to 100, and whether it is muted: kept on this computer only.
+    Q_PROPERTY(int playbackVolume READ playbackVolume WRITE setPlaybackVolume NOTIFY playbackVolumeChanged)
+    Q_PROPERTY(bool playbackMuted READ playbackMuted WRITE setPlaybackMuted NOTIFY playbackMutedChanged)
 
 public:
     explicit SessionManager(QObject *parent = nullptr);
@@ -129,6 +132,12 @@ public:
     void setNetworkType(const QString &value);
     void setNetworkTypeRuntimeOverride(const QString &value);
 
+    int playbackVolume() const;
+    void setPlaybackVolume(int value);
+
+    bool playbackMuted() const;
+    void setPlaybackMuted(bool value);
+
     Q_INVOKABLE void clearAuth();
     Q_INVOKABLE void clearControlPlaneAuth();
     // The formats the built-in player can play. Settings uses these to offer a way back
@@ -167,6 +176,8 @@ signals:
     void subtitleTitleChanged();
     void emailChanged();
     void networkTypeChanged();
+    void playbackVolumeChanged();
+    void playbackMutedChanged();
 
 private:
     void storeValue(const QString &key, const QVariant &value);
@@ -214,4 +225,6 @@ private:
     QString m_subtitleTitle;
     QString m_email;
     QString m_networkType;
+    int m_playbackVolume = 100;
+    bool m_playbackMuted = false;
 };

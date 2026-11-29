@@ -103,6 +103,10 @@ TestCase {
         function showLibrarySection(name) { section = name }
         function openLibraryList(name) { section = name }
         function toast(text, detail, options) { toastText = text; toastDetail = detail }
+        // What the player's title is made from: the note each start leaves.
+        property var notes: []
+        function notePlaying(note) { notes = notes.concat([JSON.parse(JSON.stringify(note))]) }
+        function lastNote() { return notes.length > 0 ? notes[notes.length - 1] : null }
     }
     component Stack: StackView {
         property var frame: standInFrame
@@ -110,6 +114,7 @@ TestCase {
         anchors.fill: parent
     }
     Component { id: stackComponent; Stack {} }
+    Component { id: plainStackComponent; StackView { anchors.fill: parent } }
     Component { id: homeComponent; Glasshouse.HomePage {} }
     Component {
         id: detailsStandIn
@@ -123,6 +128,7 @@ TestCase {
         apiClient.playedId = ""; apiClient.outsideTickets = 0; apiClient.openTicket = 0
         apiClient.nameFetches = 0; apiClient.nameTickets = ({}); apiClient.playedEpisode = ""
         standInFrame.section = ""; standInFrame.toastText = ""; standInFrame.toastDetail = ""
+        standInFrame.notes = []
         libraryModel.searchQuery = ""
         libraryModel.setItems([])
     }
@@ -531,6 +537,91 @@ TestCase {
         mouseClick(play)
         compare(apiClient.playedId, "item-0")
         compare(apiClient.playedEpisode, "")
+        apiClient.answer(apiClient.playTicket)
+    }
+
+    // ---- what a start tells the frame, for the player's title ----
+
+    function test_play_on_a_film_leaves_its_note_with_the_frame() {
+        var page = makePage()
+        mouseClick(child(page, "heroPlay"))
+        compare(apiClient.plays, 1)
+        compare(standInFrame.notes.length, 1)
+        var note = standInFrame.lastNote()
+        var row = libraryModel.get(libraryModel.indexOfId("item-0"))
+        compare(note.mediaId, "item-0")
+        compare(note.title, "Title 0")
+        compare(note.year, 2000)
+        compare(note.kind, "movie")
+        compare(note.art, row.backdrop)
+        compare(note.episodeId, "")
+        compare(note.line, "")
+        compare(Object.keys(note.lines).length, 0)
+        // a press while the start is out sends nothing and says nothing
+        mouseClick(child(page, "heroPlay"))
+        compare(standInFrame.notes.length, 1)
+        apiClient.answer(apiClient.playTicket)
+    }
+
+    function test_play_on_a_card_that_names_an_episode_leaves_its_words() {
+        var page = makePage({}, libraryWithEpisodes())
+        page.askForEpisodeNames()
+        apiClient.answerNames("season-2", season2())
+        var row = shelf(page, "shelf_continue")
+        row.played(cardFor(row, "item-4"))
+        compare(apiClient.playedEpisode, "ep-24")
+        var note = standInFrame.lastNote()
+        compare(note.mediaId, "item-4")
+        compare(note.title, "Title 4")
+        compare(note.year, 2004)
+        compare(note.kind, "series")
+        compare(note.episodeId, "ep-24")
+        compare(note.line, "S2 · E4 · The Night Market")   // as the player's top writes it
+        compare(note.lines["ep-24"], "S2 · E4 · The Night Market")
+        apiClient.answer(apiClient.playTicket)
+
+        // an episode whose name is not known yet: its words are not made up
+        row.played(cardFor(row, "item-6"))
+        note = standInFrame.lastNote()
+        compare(note.mediaId, "item-6")
+        compare(note.kind, "anime")
+        compare(note.episodeId, "ep-31")
+        compare(note.line, "")
+        compare(Object.keys(note.lines).length, 0)
+        apiClient.answer(apiClient.playTicket)
+    }
+
+    function test_play_that_lets_the_server_choose_leaves_the_episode_it_stopped_in() {
+        var items = serverItems(8)
+        items[0].type = "series"
+        watched(items[0], 20, 2760, "2026-11-20 21:00:00")
+        stoppedIn(items[0], "ep-24", "season-2")
+        var page = makePage({}, items)
+        page.wantEpisodeName("season-2", "ep-24")
+        page.askForEpisodeNames()
+        apiClient.answerNames("season-2", season2())
+        var play = child(page, "heroPlay")
+        compare(play.text, "Play")
+        mouseClick(play)
+        compare(apiClient.playedEpisode, "")
+        var note = standInFrame.lastNote()
+        compare(note.episodeId, "")
+        compare(note.line, "")
+        compare(note.lines["ep-24"], "S2 · E4 · The Night Market")
+        apiClient.answer(apiClient.playTicket)
+    }
+
+    function test_play_with_no_frame_leaves_no_note_and_warns_nothing() {
+        libraryModel.setItems(library())
+        var stack = createTemporaryObject(plainStackComponent, host)
+        var page = stack.push(homeComponent, { stackView: stack, detailsPage: detailsStandIn }, StackView.Immediate)
+        verify(page !== null)
+        verify(page.frame === null)
+        apiClient.answer(apiClient.fetchTicket)
+        waitForRendering(page)
+        mouseClick(child(page, "heroPlay"))
+        compare(apiClient.plays, 1)
+        compare(standInFrame.notes.length, 0)
         apiClient.answer(apiClient.playTicket)
     }
 

@@ -47,6 +47,15 @@ TestCase {
         }
         function openLibraryList(name) {}
         function lastToast() { return toasts.length > 0 ? toasts[toasts.length - 1] : null }
+        // What the player's title is made from: the note each start leaves.
+        property var notes: []
+        // And how many starts had gone when each note was left.
+        property var sentAtNote: []
+        function notePlaying(note) {
+            sentAtNote = sentAtNote.concat([apiClient.sent("startEpisodePlayback") + apiClient.sent("startPlayback")])
+            notes = notes.concat([JSON.parse(JSON.stringify(note))])
+        }
+        function lastNote() { return notes.length > 0 ? notes[notes.length - 1] : null }
     }
     Component {
         id: stackComponent
@@ -179,6 +188,8 @@ TestCase {
         apiClient.authToken = "token"
         libraryModel.setItems([])
         standInFrame.toasts = []
+        standInFrame.notes = []
+        standInFrame.sentAtNote = []
         standInFrame.episodeNames.forget()
         testWindow.requestActivate()
         tryCompare(testWindow, "active", true)
@@ -427,6 +438,125 @@ TestCase {
         compare(apiClient.sent("fetchEpisodeNames"), 1)
     }
 
+    // ---- what a start tells the frame, for the player's title ----
+
+    function test_08_a_films_play_and_play_this_file_leave_their_note() {
+        var page = openFilm()
+        press(page, find(page, "headerPlay"))
+        compare(apiClient.last("startPlayback").args, [filmId, ""])
+        compare(standInFrame.notes.length, 1)
+        var note = standInFrame.lastNote()
+        compare(note.mediaId, filmId)
+        compare(note.title, "Quiet Orbit")
+        compare(note.year, 2022)
+        compare(note.kind, "movie")
+        compare(note.art, page.title.backdropUrl)
+        verify(note.art !== "")
+        compare(note.episodeId, "")
+        compare(note.line, "")
+        compare(Object.keys(note.lines).length, 0)
+        apiClient.playStarts()
+
+        var play = find(find(page, "fileRow"), "filePlay")
+        press(page, play)
+        compare(apiClient.last("startPlayback").args, [filmId, "file-1"])
+        compare(standInFrame.notes.length, 2)
+        note = standInFrame.lastNote()
+        compare(note.mediaId, filmId)
+        compare(note.title, "Quiet Orbit")
+        compare(note.episodeId, "")
+        compare(note.line, "")
+    }
+
+    function test_09_a_series_big_button_and_an_episodes_play_leave_their_words() {
+        var page = openSeries()
+        press(page, find(page, "headerPlay"))
+        compare(apiClient.last("startEpisodePlayback").args, [seriesId, e4])
+        var note = standInFrame.lastNote()
+        compare(note.mediaId, seriesId)
+        compare(note.title, "Paper Lanterns")
+        compare(note.year, 2021)
+        compare(note.kind, "series")
+        compare(note.art, page.title.backdropUrl)
+        compare(note.episodeId, e4)
+        compare(note.line, "S2 · E4 · The Night Market")
+        // every episode the page has loaded, for when the server chooses
+        compare(Object.keys(note.lines).length, 9)
+        compare(note.lines[e5], "S2 · E5 · Rain Week")
+        compare(note.lines["ep-1"], "S2 · E1 · Homecoming")
+        apiClient.playStarts()
+
+        var item = row(page, e5)
+        reveal(page, item)
+        mouseMove(item, item.width / 2, item.height / 2)
+        var play = find(item, "episodePlay")
+        tryVerify(function() { return play.visible })
+        press(page, play)
+        compare(apiClient.last("startEpisodePlayback").args, [seriesId, e5])
+        note = standInFrame.lastNote()
+        compare(standInFrame.notes.length, 2)
+        compare(note.mediaId, seriesId)
+        compare(note.title, "Paper Lanterns")
+        compare(note.episodeId, e5)
+        compare(note.line, "S2 · E5 · Rain Week")
+        compare(note.lines[e4], "S2 · E4 · The Night Market")
+    }
+
+    function test_10_the_big_button_names_an_episode_of_a_season_not_shown_by_the_keeper() {
+        var page = openSeries()
+        find(page, "seasonBar").picked("season-3")
+        apiClient.episodesArrive("season-3", seasonThree())
+        waitForRendering(page)
+        standInFrame.episodeNames.names[e4] = { season: 2, episode: 4, absolute: 0, title: "The Night Market" }
+        press(page, find(page, "headerPlay"))
+        compare(apiClient.last("startEpisodePlayback").args, [seriesId, e4])
+        var note = standInFrame.lastNote()
+        compare(note.episodeId, e4)
+        compare(note.line, "S2 · E4 · The Night Market")
+        compare(note.lines["s3-e1"], "S3 · E1 · Third 1")
+        compare(note.lines[e4], "S2 · E4 · The Night Market")
+    }
+
+    // The press of Play goes through the stores' own senders: the page only gives them its hook.
+    function test_10b_the_page_gives_the_stores_its_hook_and_leaves_one_note_before_each_start() {
+        var page = openSeries()
+        verify(typeof page.title.beforePlay === "function")
+        verify(typeof page.season.beforePlay === "function")
+        page.title.play()
+        page.season.playEpisode(e5)
+        compare(standInFrame.sentAtNote, [0, 1])
+        compare(standInFrame.notes[0].episodeId, e4)
+        compare(standInFrame.notes[1].episodeId, e5)
+        compare(names(callsOf("startEpisodePlayback")), ["startEpisodePlayback", "startEpisodePlayback"])
+        compare(apiClient.last("startEpisodePlayback").args, [seriesId, e5])
+    }
+
+    // The words of a long season are written in one pass at the press, not one search each.
+    function test_10c_a_long_season_s_words_are_written_in_one_pass() {
+        libraryModel.setItems([seriesRow()])
+        var page = makePage({ mediaId: seriesId })
+        apiClient.detailsArrive(seriesDetails())
+        apiClient.seasonsArrive(seriesId, seasons())
+        apiClient.reviewsArrive([])
+        var many = seasonTwo()
+        for (var i = 10; i <= 3000; ++i) {
+            many.push(episode("long-" + i, i, "Episode " + i, {
+                description: "An overview of some length that a server sends for each episode, to be a little like the real thing in size."
+            }))
+        }
+        apiClient.episodesArrive("season-2", many)
+        verify(page.season.loaded)
+        var started = Date.now()
+        page.notePlaying(e4)
+        var spent = Date.now() - started
+        var note = standInFrame.lastNote()
+        compare(Object.keys(note.lines).length, 3000)
+        compare(note.lines["long-3000"], "S2 · E3000 · Episode 3000")
+        compare(note.line, "S2 · E4 · The Night Market")
+        // A search per episode took well over half a second here; one pass takes a tenth of it.
+        verify(spent < 250, "the note took " + spent + " ms")
+    }
+
     // ---- a row ----
 
     function test_07_a_mark_changes_its_row_from_the_answer_and_asks_only_for_the_library() {
@@ -543,6 +673,10 @@ TestCase {
         compare(standInFrame.toasts.length, 0)
         find(page, "detailsHeader").deleted("Quiet Orbit was deleted.")
         compare(standInFrame.toasts.length, 0)
+        // A start with no frame tells nobody, and nothing warns.
+        mouseClick(find(page, "headerPlay"))
+        compare(apiClient.last("startPlayback").args, [filmId, ""])
+        compare(standInFrame.notes.length, 0)
     }
 
     // ---- where the app opens it ----

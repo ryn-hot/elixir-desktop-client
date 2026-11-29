@@ -191,6 +191,12 @@ if(BUILD_TESTING)
         tests/RequestTicketTests.cpp
         tests/support/LocalHttpServer.h
     )
+    # The player's controller is built into its tests from source, as it is into the app.
+    qt_add_executable(elixir-client-player-tests
+        tests/PlayerControllerTests.cpp
+        tests/support/LocalHttpServer.h
+        src/backend/PlayerController.cpp
+    )
     qt_add_executable(elixir-auth-real-server-tests
         tests/RealServerAuthTests.cpp
     )
@@ -240,6 +246,8 @@ if(BUILD_TESTING)
     target_link_libraries(elixir-auth-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
     target_include_directories(elixir-client-ticket-tests PRIVATE src tests)
     target_link_libraries(elixir-client-ticket-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network Qt6::Qml)
+    target_include_directories(elixir-client-player-tests PRIVATE src tests)
+    target_link_libraries(elixir-client-player-tests PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
     target_link_libraries(
         elixir-auth-real-server-tests
         PRIVATE elixir-client-auth Qt6::Test Qt6::Network)
@@ -264,6 +272,7 @@ if(BUILD_TESTING)
         elixir-client-foundation-tests
         elixir-client-model-tests
         elixir-client-ticket-tests
+        elixir-client-player-tests
         elixir-client-qml-tests
         elixir-auth-tests
         elixir-auth-real-server-tests
@@ -291,6 +300,8 @@ if(BUILD_TESTING)
     set_tests_properties(glasshouse-takes-the-clients-lists PROPERTIES TIMEOUT 30 LABELS "client;foundation")
     add_test(NAME request-tickets COMMAND elixir-client-ticket-tests)
     set_tests_properties(request-tickets PROPERTIES TIMEOUT 60 LABELS "client;auth")
+    add_test(NAME player-controller COMMAND elixir-client-player-tests)
+    set_tests_properties(player-controller PROPERTIES TIMEOUT 60 LABELS "client;player")
     add_test(NAME a13-auth-transport COMMAND elixir-auth-tests)
     add_test(NAME marketplace-full-app-offline
         COMMAND elixir-marketplace-full-app-tests --offline)

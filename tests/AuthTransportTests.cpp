@@ -2017,6 +2017,145 @@ private slots:
         QCOMPARE(server.countPath(endPath), 2);
     }
 
+    // The three requests a playing film sends by itself have the same handling as the stop above:
+    // refused again with a sign-in that was just renewed, the playback has ended, not the sign-in.
+    void a_playing_films_requests_to_a_forgotten_playback_keep_the_sign_in_data() {
+        QTest::addColumn<QString>("call");
+        QTest::newRow("seek") << QStringLiteral("seek");
+        QTest::newRow("heartbeat") << QStringLiteral("heartbeat");
+        QTest::newRow("progress") << QStringLiteral("progress");
+    }
+
+    void a_playing_films_requests_to_a_forgotten_playback_keep_the_sign_in() {
+        QFETCH(QString, call);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray path = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8() + "/" + call.toUtf8();
+        const QByteArray pollPath = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8() + "/poll";
+        server.setHandler([path, pollPath](const HttpRequest &request) {
+            if (request.path == path || request.path == pollPath) {
+                return HttpResponse{401, R"({"code":"unauthorized","message":"invalid session"})", 0};
+            }
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy gone(&client, &ApiClient::playbackSessionGone);
+        QSignalSpy failures(&client, &ApiClient::requestFailed);
+        QSignalSpy seekFailed(&client, &ApiClient::seekFailed);
+        QSignalSpy seekCompleted(&client, &ApiClient::seekCompleted);
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        QStringList order;
+        connect(&client, &ApiClient::playbackSessionGone, &client, [&order]() { order << QStringLiteral("gone"); });
+        connect(&client, &ApiClient::seekFailed, &client, [&order]() { order << QStringLiteral("seekFailed"); });
+
+        const quint64 ticket = client.beginRequestTicket();
+        if (call == QStringLiteral("seek")) {
+            client.seekPlayback(kPlaybackSessionId, 125.0);
+        } else if (call == QStringLiteral("heartbeat")) {
+            client.heartbeatSession(kPlaybackSessionId);
+        } else {
+            client.reportPlaybackProgress(kPlaybackSessionId, 125.0, 600.0, false, QStringLiteral("progress"));
+        }
+        client.endRequestTicket(ticket);
+
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.first().at(1).toBool(), false);   // the request failed, as it did before
+        QCOMPARE(finished.first().at(2).toMap().value("failed").toInt(), 1);
+        QCOMPARE(gone.count(), 1);
+        QCOMPARE(gone.first().at(0).toString(), kPlaybackSessionId);
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(failures.count(), 0);
+        QCOMPARE(seekCompleted.count(), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("access-2"));
+        QCOMPARE(client.refreshToken(), QStringLiteral("refresh-2"));
+        QCOMPARE(server.countPath(path), 2);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 1);
+        if (call == QStringLiteral("seek")) {
+            QCOMPARE(seekFailed.count(), 1);
+            QCOMPARE(seekFailed.first().at(0).toString(), kPlaybackSessionId);
+            QCOMPARE(seekFailed.first().at(1).toString(), QStringLiteral("The server ended this playback."));
+            QCOMPARE(seekFailed.first().at(2).toDouble(), 125.0);
+            QCOMPARE(order, (QStringList{QStringLiteral("gone"), QStringLiteral("seekFailed")}));
+        } else {
+            QCOMPARE(seekFailed.count(), 0);
+        }
+
+        // An ordinary request refused the same way still signs the person out.
+        client.pollSession(kPlaybackSessionId);
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(gone.count(), 1);
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(client.refreshToken().isEmpty());
+        QCOMPARE(server.countPath(pollPath), 2);
+    }
+
+    // A seek's other answers are as before: success is seekCompleted; a refusal for another reason
+    // is seekFailed, now with its target, and requestFailed; and a 401 with no way to renew the
+    // sign-in is such an ordinary failure, which signs nobody out.
+    void a_seek_still_tells_its_success_and_its_ordinary_failures() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray seekPath = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8() + "/seek";
+        server.setHandler([seekPath](const HttpRequest &request) {
+            if (request.path == seekPath) {
+                const double target = QJsonDocument::fromJson(request.body).object().value("position_seconds").toDouble();
+                if (target == 10.0) {
+                    return HttpResponse{200, R"({"ok":true})", 0};
+                }
+                if (target == 20.0) {
+                    return HttpResponse{500, R"({"code":"seek_failed","message":"could not seek"})", 0};
+                }
+                return HttpResponse{401, R"({"code":"unauthorized","message":"invalid session"})", 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy gone(&client, &ApiClient::playbackSessionGone);
+        QSignalSpy failures(&client, &ApiClient::requestFailed);
+        QSignalSpy seekFailed(&client, &ApiClient::seekFailed);
+        QSignalSpy seekCompleted(&client, &ApiClient::seekCompleted);
+
+        client.seekPlayback(kPlaybackSessionId, 10.0);
+        QTRY_COMPARE_WITH_TIMEOUT(seekCompleted.count(), 1, 5000);
+        QCOMPARE(seekCompleted.first().at(0).toString(), kPlaybackSessionId);
+        QCOMPARE(seekCompleted.first().at(1).toDouble(), 10.0);
+        QCOMPARE(failures.count(), 0);
+
+        client.seekPlayback(kPlaybackSessionId, 20.0);
+        QTRY_COMPARE_WITH_TIMEOUT(seekFailed.count(), 1, 5000);
+        QCOMPARE(seekFailed.at(0).at(1).toString(), QStringLiteral("could not seek"));
+        QCOMPARE(seekFailed.at(0).at(2).toDouble(), 20.0);
+        QTRY_COMPARE_WITH_TIMEOUT(failures.count(), 1, 5000);
+        QCOMPARE(failures.at(0).at(0).toString(), QString::fromLatin1(seekPath));
+
+        client.seekPlayback(kPlaybackSessionId, 30.0);
+        QTRY_COMPARE_WITH_TIMEOUT(seekFailed.count(), 2, 5000);
+        QCOMPARE(seekFailed.at(1).at(1).toString(), QStringLiteral("invalid session"));
+        QCOMPARE(seekFailed.at(1).at(2).toDouble(), 30.0);
+        QTRY_COMPARE_WITH_TIMEOUT(failures.count(), 2, 5000);
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(gone.count(), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+        QCOMPARE(seekCompleted.count(), 1);
+    }
+
     // Signing out forgets the sign-in at once and tells the server with the old token. A change
     // of server meanwhile does not cancel or redirect the log-out request.
     void signing_out_telling_the_server_forgets_at_once_and_reports_the_answer() {

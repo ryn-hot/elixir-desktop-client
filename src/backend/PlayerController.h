@@ -121,7 +121,8 @@ signals:
 
 private slots:
     void handleSeekCompleted(const QString &sessionId, double seconds);
-    void handleSeekFailed(const QString &sessionId, const QString &error);
+    void handleSeekFailed(const QString &sessionId, const QString &error, double seconds);
+    void handlePlaybackSessionGone(const QString &sessionId);
 
 private:
     void setStreamUrl(const QString &value);
@@ -166,6 +167,7 @@ private:
 
     QString buildStreamUrl(const QString &baseUrl, const QString &path) const;
     QString cacheBustUrl(const QString &url) const;
+    void beginServerSeek();
 
     ApiClient *m_apiClient = nullptr;
     QString m_streamUrl;
@@ -207,4 +209,17 @@ private:
     qint64 m_lastProgressReportMs = -1;
     int m_upNextCountdownRemaining = -1;
     int m_autoplayConsecutiveCount = 0;
+    // The clock put back if the newest seek is refused: before the run, or an older seek's success.
+    double m_seekRestoreOffset = 0.0;
+    double m_seekRestoreLocalPosition = 0.0;
+    // The address loaded with that clock; empty while it is the stream already open.
+    QString m_seekRestoreStreamUrl;
+    // The server seeks of the current run, each with the address its success loads.
+    struct SeekOut {
+        double seconds = 0.0;
+        QString streamUrl;
+    };
+    QList<SeekOut> m_seeksOut;
+
+    void keepOlderSeekSuccess(double seconds);
 };

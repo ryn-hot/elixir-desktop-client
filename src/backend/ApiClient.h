@@ -708,13 +708,16 @@ signals:
     void playbackFailed(const QVariantMap &error);
     void sessionPolled(const QVariantMap &info);
     void seekCompleted(const QString &sessionId, double positionSeconds);
-    void seekFailed(const QString &sessionId, const QString &error);
+    void seekFailed(const QString &sessionId, const QString &error, double seconds);
     void scanCompleted();
     void reviewQueueReceived(const QVariantList &items);
     void reviewDetailReceived(const QVariantMap &detail);
     void reviewApplied(const QString &reviewId);
     void requestFailed(const QString &endpoint, const QString &error);
     void requestFailedDetailed(const QString &endpoint, const QVariantMap &error);
+    // A seek, heartbeat or progress report was refused again after the sign-in was renewed: the
+    // server no longer holds this playback. Nobody is signed out; a seek also tells seekFailed.
+    void playbackSessionGone(const QString &sessionId);
 
 private:
     using SuccessHandler = std::function<void(const QJsonDocument &)>;
@@ -733,8 +736,8 @@ private:
         quint64 ticket = 0;
         bool ticketFollowUp = false;
         bool quiet = false;     // a failure goes to onError and to its ticket, never to the shared signals
-        // Set only by stopPlaybackSessionIfStillThere: a 401 is about the playback session,
-        // never a reason to sign out. Runs instead of onSuccess when the session is gone.
+        // Set only for requests about one playback session: a 401 is about that session, never
+        // a reason to sign out. Runs instead of onSuccess when the session is gone.
         std::function<void()> onPlaybackSessionGone;
     };
 
@@ -834,6 +837,14 @@ private:
         const QString &message);
     void applyCurrentPlaybackContext(QJsonObject &body) const;
     void sendPlaybackRequest(const QJsonObject &body);
+    // Seek, heartbeat and progress: a 401 that outlives a renewed sign-in is playbackSessionGone.
+    void sendPlaybackSessionRequest(
+        const QString &sessionId,
+        const QString &path,
+        const QJsonObject &body,
+        const SuccessHandler &onSuccess,
+        const ErrorHandler &onError = ErrorHandler(),
+        bool allowNonJson = false);
 
     QNetworkAccessManager m_manager;
     QString m_baseUrl;

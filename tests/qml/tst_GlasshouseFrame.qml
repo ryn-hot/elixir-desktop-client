@@ -1057,6 +1057,112 @@ TestCase {
         compare(child(frame, "glasshousePages").y, 32)   // a full-window page starts below the window buttons
     }
 
+    function test_the_strip_under_the_window_buttons_is_black_while_a_film_plays() {
+        var frame = frameOnHome()
+        frame.titleBarInset = 32
+        var strip = child(frame, "glasshouseTitleStrip")
+        verify(!strip.visible)                       // the frame's wash over the pages
+        apiClient.playbackStarted({ session_id: "s1", mode: "direct" })
+        tryCompare(frame, "topName", "playerView")
+        settle(frame)
+        verify(strip.visible)
+        compare(strip.y, 0)
+        compare(strip.height, 32)
+        compare(strip.width, frame.width)
+        compare(String(strip.color), "#000000")
+        compare(child(frame, "glasshousePages").y, 32)   // the film starts under it
+        // It holds nothing that takes a press, so the window is moved by it as before.
+        compare(strip.children.length, 0)
+        verify(frame.childAt(frame.width / 2, 16) !== child(frame, "glasshousePages"))
+        frame.navigationStack.pop()
+        settle(frame)
+        verify(!strip.visible)
+        // Not for the live player or the sign-in page, which take the whole window too.
+        frame.openLive()
+        settle(frame)
+        frame.navigationStack.push(livePlayerPage, { stackView: frame.navigationStack })
+        settle(frame)
+        verify(frame.covered)
+        verify(!strip.visible)
+        apiClient.authToken = ""
+        apiClient.authExpired("")
+        tryCompare(frame, "topName", "connectView")
+        verify(!strip.visible)
+    }
+
+    // ---- what the pages say about what they start ----
+
+    function test_the_note_of_a_press_is_kept_as_a_plain_copy() {
+        var frame = frameOnHome()
+        compare(Object.keys(frame.playing).length, 0)
+        var note = { mediaId: "m1", title: "Quiet Orbit", year: 2022, kind: "movie", art: "qrc:/icons/play.svg",
+                     episodeId: "", line: "", lines: { "e1": "S1 · E1 · Pilot" } }
+        frame.notePlaying(note)
+        note.title = "Changed"
+        note.lines.e1 = "Changed"
+        compare(frame.playing.title, "Quiet Orbit")
+        compare(frame.playing.lines.e1, "S1 · E1 · Pilot")
+        compare(frame.playing.year, 2022)
+        frame.notePlaying(undefined)
+        compare(Object.keys(frame.playing).length, 0)
+        // showPlayer and the start do not touch it.
+        frame.notePlaying({ mediaId: "m2", title: "The Long Tide" })
+        apiClient.playbackStarted({ session_id: "s1", mode: "direct" })
+        tryCompare(frame, "topName", "playerView")
+        compare(frame.playing.title, "The Long Tide")
+    }
+
+    // Each note is stamped, newer than any a playback has used, so the player can tell a note
+    // left for this start from one an earlier start already played with.
+    function test_each_note_is_stamped_newer_than_the_last_used() {
+        var frame = frameOnHome()
+        compare(frame.playingUsed, 0)
+        frame.notePlaying({ mediaId: "m1", title: "Quiet Orbit" })
+        var first = frame.playing.stamp
+        verify(first > frame.playingUsed)
+        frame.playingUsed = first
+        frame.notePlaying({ mediaId: "m2", title: "The Long Tide" })
+        verify(frame.playing.stamp > first)
+        verify(frame.playing.stamp > frame.playingUsed)
+        frame.notePlaying(undefined)
+        compare(Object.keys(frame.playing).length, 0)
+    }
+
+    function test_a_sign_out_forgets_the_note() {
+        var frame = frameOnHome()
+        frame.notePlaying({ mediaId: "m1", title: "Quiet Orbit" })
+        sessionManager.clearAuth()
+        compare(Object.keys(frame.playing).length, 0)
+        tryCompare(frame, "topName", "connectView")
+
+        // Another server, with every page thrown away: the same.
+        apiClient.authToken = "token"
+        frame.notePlaying({ mediaId: "m1", title: "Quiet Orbit" })
+        frame.openInitialHome()
+        compare(Object.keys(frame.playing).length, 0)
+    }
+
+    function test_the_rebuilt_home_tells_the_frame_what_it_starts() {
+        libraryModel.setItems(serverItems(10))
+        var pages = Object.assign({}, standIns)
+        pages["library"] = "HomePage.qml"
+        var frame = makeFrame(pages)
+        frame.navigationStack.replace(frame.pageSource("library"), { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        waitForRendering(frame)
+        var play = child(frame.topItem, "heroPlay")
+        mouseClick(play)
+        var row = libraryModel.get(0)
+        compare(frame.playing.mediaId, "item-0")
+        compare(frame.playing.title, "Title 0")
+        compare(frame.playing.year, 2000)
+        compare(frame.playing.kind, "movie")
+        compare(frame.playing.art, row.backdrop)
+        compare(frame.playing.episodeId, "")
+        compare(frame.playing.line, "")
+        compare(Object.keys(frame.playing.lines).length, 0)
+    }
+
     // ---- with the real Home screen and the real library ----
 
     function pad(number) { return (number < 10 ? "0" : "") + number }
@@ -1292,12 +1398,12 @@ TestCase {
         frame.toastHost.dismiss()
     }
 
-    // The two biggest pages are read and compiled in the background a moment after sign-in, so
+    // The biggest pages are read and compiled in the background a moment after sign-in, so
     // that opening one for the first time does not hold the window. Nothing is built from them.
     function test_the_big_pages_are_read_in_the_background_after_sign_in() {
         var frame = frameOnHome()
         compare(frame.warmedPages.length, 0)                 // not at once: the app starts first
-        tryVerify(function() { return frame.warmedPages.length === 5 }, 4000)   // a title, Settings, Downloads, review, Find & Add
+        tryVerify(function() { return frame.warmedPages.length === 6 }, 4000)   // a title, Settings, Downloads, review, Find & Add, the player
         for (var i = 0; i < frame.warmedPages.length; ++i) {
             var page = frame.warmedPages[i]
             tryVerify(function() { return page.status !== Component.Loading }, 8000)

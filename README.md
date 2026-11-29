@@ -65,7 +65,7 @@ Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
 `EpisodeNames` beside it.
 The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads, the
-review of downloads and Find & Add are rebuilt too (below). Every other page is still the classic
+review of downloads, Find & Add and the video player are rebuilt too (below). Every other page is still the classic
 one in both looks. A rebuilt page asks for its data inside a request
 ticket, keeps its cards and its place when the data arrives again, and builds only the cards
 near the window.
@@ -267,6 +267,108 @@ and `tst_GlasshouseDetailsSheets.qml`. Their stand-in client is
 facts above), ends tickets a turn later as the real client does, and refuses an add the server
 would refuse; `tst_FindClientStandIn.qml` pins those ways. `DetailsFindClient.qml` adds the few
 calls a title's page makes.
+
+### The rebuilt player
+
+In the new look the video player is `src/qml/glasshouse/player/PlayerPage.qml`. It keeps the
+classic page's name and its ways with the frame (`objectName: "playerView"`, it takes
+`stackView`, Back pops it, and leaving ends the playback whatever happened). The classic look
+keeps `views/PlayerView.qml`, untouched. The page has the title of what plays, the usual keys
+(Space, Left and Right by 10 seconds, Up and Down for the volume, M, F, Escape), a click on the
+picture to pause and a double click for full screen, the volume kept on this computer, the
+pointer hidden with the controls, and a sign when the picture stalls.
+
+- **The files.** `PlayerPage` puts the parts together and decides what shows when.
+  `PlayerCore` is the logic, not visual. `PlayerText` makes every word, and the rows of
+  "Technical details". `NowPlaying` finds the title: the server's answer to "play" names none, so
+  it reads what the page that pressed Play told the frame, the library and the episode names.
+  `PlayerAutomation` is the scripted test runner, kept event for event. `PlayerSurface` is the
+  mpv picture, alone so a test can give another. `PlayerTop` is Back, the title and the info
+  button; `PlayerBar` the one floating bar, with `Scrubber`, `VolumeControl` and `TrackMenu`
+  ("Audio and subtitles"). `SkipButton` and `NextCard` sit bottom right and stay when the
+  controls hide. `BusyDisc` is the spinner and its line, `SeekNotice` the line for a refused
+  seek, `StatePanel` "Finished", "Playback stopped" and "No answer came from the server.",
+  `FailurePanel` a start that failed, `TechPanel` "Technical details", and `PlayerGlass` the
+  tint under all of them.
+- **The logic is carried over, not written again.** Each function, timer and handler of
+  `views/PlayerView.qml` is in `PlayerCore.qml` under its own name and with its own body. The
+  table at the top of that file gives each one's lines in the old file and says "as it was" or
+  what changed. The two drop-downs became `audioIndex` and `subtitleIndex`.
+- **The machine of the reads** (written out where `PlayerCore.qml` handles them):
+  - A load is a stream address given to mpv. The first read after it is thrown away: mpv may
+    still answer for the file it is leaving.
+  - A film the player seeks itself is loaded at the saved place. Nothing is fed to the clock
+    until mpv's time reaches that start; then mpv's time less the offset is fed.
+  - If the end is read before the start is reached, the file lacks the saved place: the film
+    plays from its beginning, once. Four looks in a row that still show the end are the end.
+  - On a stream the server restarts, one seek is out at a time. A newer place is kept, shown on
+    the bar, and sent at the answer, whether that worked or was refused.
+  - While a film opens, a seek or a Skip asks nothing of anyone. The place is kept and goes once
+    the picture is there; if the start fails or Back is pressed, it is dropped.
+  - After a seek's answer nothing is fed until the new picture moves; that ends the busy state.
+  - The end is told once, and not while the next episode's countdown can run.
+  - Anything busy for 60 seconds ends as "No answer came from the server.". "Try again" is
+    offered only when a playback is held, so a second start never stands beside the first.
+  - While a picture is awaited the surface is watched every 100 ms, so "Starting…" goes within
+    a moment of the picture moving; the clock is still fed at most every half second.
+- **Five corrections in the page.** A film sent as it is resumes with the picture at the saved
+  place, not at its first second. The end of a film shows "Finished" over the last picture and
+  ends the playback, instead of a black screen that went on asking the server. "Skip intro" moves
+  the picture, not only the clock. The subtitle choice is kept: "Off" stays off, and another
+  language stays through the restart it asks of a converted stream. A playback the server has
+  ended is asked about no more.
+- **The stand-ins** in `tests/qml/support/` are written from the real C++, line by line, because
+  pages that passed every test were wrong in the real app. `PlayerDouble` imitates
+  `playerController` as corrected: a property tells of a change only when it differs, and lists
+  and maps come out as the C++ hands them over, which is not plain JavaScript. `MpvDouble`
+  imitates the surface: mpv tells of nothing by itself, a read while a file opens gives an error
+  value, and a load or a stop is carried out later, so a read may answer for the file being left.
+  `PlaybackClient` answers nothing until the test says so, so late, crossed and missing answers
+  can be played out. `PlaybackSession` holds the subtitle and volume settings.
+- **Names a test or a capture plan presses:** `playerView`, `playerBack`, `playerTitle`,
+  `playerLine`, `playerInfo`, `playerPicture`, `playerBar`, `playerScrubber`, `playerPlayPause`,
+  `playerClock`, `playerVolume`, `playerVolumeSlider`, `playerTracks`, `playerTrackMenu`,
+  `playerAudioRow<i>`, `playerSubtitleRow<i>`, `playerFullScreen`, `playerSkip`,
+  `playerNextCard`, `playerNextPlay`, `playerNextCancel`, `playerBusy`, `playerStatePanel`,
+  `playerStateAgain`, `playerStateBack`, `playerFailure`, `playerRetry`, `playerRetryFrom`,
+  `playerRetryLower`, `playerFailureClose`, `playerFailureDetails`, `playerFailureCopy`,
+  `playerTech`, `playerTechCopy`, `playerTechClose`, `playerSeekNotice`.
+
+Tests are `tests/qml/tst_GlasshousePlayer*.qml` and, for the C++, `tests/PlayerControllerTests.cpp`.
+Run them with the guarded runner: `tools/run_tests_sandboxed.py -R 'c10-qml|player-controller'`,
+or `--program elixir-client-qml-tests` to see each QML test function's own result.
+
+### The player's logic, corrected in both looks
+
+Three corrections in the player's C++, so the classic player has them too, and the volume kept.
+Their tests are `tests/PlayerControllerTests.cpp` (registered as `player-controller`) and, for
+the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
+`tests/AuthTransportTests.cpp`.
+
+- **A failure's details stay words.** `PlayerController` asks "is this a text?" before "is this a
+  list?" when it cleans a failure of secrets: in Qt 6 a text also converts to a list, so every word
+  reached the screen letter by letter and the main line fell back to "Playback failed.". Now the
+  main line is the server's own message.
+- **Nobody is signed out by a playback that ended.** The server answers a seek, a heartbeat or a
+  progress report with 401 "invalid session" when it no longer holds the playback. Refused again
+  with a sign-in that was just renewed, that now means the playback ended: the client sends
+  `playbackSessionGone(sessionId)` (and, for a seek, `seekFailed`) instead of signing out, and
+  `PlayerController` sets `active` false but keeps `sessionId`, so leaving still tells the
+  server. `sessionState` becomes "ended", but a playback that had already failed stays failed, so
+  it can still be tried again. The seeks still out end with it: a later answer changes nothing,
+  and the clock goes back to the last place the server really moved to, so leaving saves the
+  true place.
+- **A refused seek puts the clock back.** `seekFailed(sessionId, error, seconds)` names the target
+  that failed. A failure of an older seek changes nothing while a newer one is out. A failure of
+  the newest puts `seekOffset` and `localPosition` back to the last place the server really moved
+  to: where the picture was before the seeks, or an older seek's place if that one worked, with
+  that seek's address. Then it sends one progress report, so the saved place is true again; no
+  report goes once the server has said the playback ended or failed, and a failed playback keeps
+  its own reason on screen. A seek the client refuses before sending it (no server address, or
+  during a sign-out) leaves the clock where it was.
+- **The volume is kept on this computer.** `sessionManager.playbackVolume` (0 to 100, 100 at
+  first) and `playbackMuted` are stored as `playback/volume` and `playback/muted`, beside the
+  subtitle choice. A stored volume that is not a number reads as 100.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar

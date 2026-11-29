@@ -132,10 +132,19 @@ Item {
         var length = watchDuration > 0 ? watchDuration : runtimeSeconds
         return leftWords(length - watchResume)
     }
+    // Set by the page: function({ mediaId, episodeId, fileId }) called at each press of play or
+    // playFile, just before the request is sent. Null: nothing.
+    property var beforePlay: null
+    function tellBeforePlay(episodeId, fileId) {
+        if (typeof beforePlay === "function") {
+            beforePlay({ mediaId: mediaId, episodeId: episodeId, fileId: fileId })
+        }
+    }
     function play() {
         if (mediaId === "") {
             return
         }
+        tellBeforePlay(resumeEpisodeId, "")
         if (resumeEpisodeId !== "") {
             apiClient.startEpisodePlayback(mediaId, resumeEpisodeId)
         } else {
@@ -261,6 +270,7 @@ Item {
         if (mediaId === "" || String(fileId || "") === "") {
             return
         }
+        tellBeforePlay("", String(fileId))
         apiClient.startPlayback(mediaId, String(fileId))
     }
     function reviewEntry(fileId) {

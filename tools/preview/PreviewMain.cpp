@@ -42,9 +42,12 @@
 //                   a person would. Each action is an object with one of: "activate" (give the
 //                   window keyboard focus without bringing it to the front), "focus" (an item's
 //                   objectName), "set" (objectName, with "property" and "value"), "hover",
-//                   "press", "release", "click" (objectName; the pointer goes to its middle),
+//                   "press", "release", "click" (objectName; the pointer goes to its middle,
+//                   or with "at", a number from 0 to 1, to that fraction of its width from its
+//                   left edge at its middle height, for a scrubber),
 //                   "away" and "release_away" (the pointer goes to, or lets go at, an empty
-//                   corner of the window), "key" (Return, Tab, Backtab, Space, Escape),
+//                   corner of the window), "key" (Return, Enter, Tab, Backtab, Space, Escape,
+//                   Left, Right, Up, Down, F, M),
 //                   "eval", "wait_ms", and "shots"
 //                   (a number of pictures, with "every_ms" and optionally "around": objectName
 //                   and "pad"), saved as <name>.f000.png and so on for a short recording.
@@ -504,7 +507,7 @@ QString actionProblem(const QJsonValue &value) {
   static const QStringList verbs{"activate", "focus", "set",   "hover",   "press",
                                  "release",  "click", "away",  "release_away",
                                  "key",      "eval",  "wait_ms", "shots"};
-  static const QSet<QString> extras{"property", "value", "every_ms", "around", "pad"};
+  static const QSet<QString> extras{"property", "value", "every_ms", "around", "pad", "at"};
   int found = 0;
   for (auto it = action.begin(); it != action.end(); ++it) {
     if (verbs.contains(it.key())) {
@@ -534,13 +537,24 @@ QString actionProblem(const QJsonValue &value) {
   if (action.contains("around") && !action.value("around").isString()) {
     return QStringLiteral("\"around\" must be text");
   }
+  if (action.contains("at")) {
+    if (!action.contains("hover") && !action.contains("press") && !action.contains("release") &&
+        !action.contains("click")) {
+      return QStringLiteral("\"at\" goes only with hover, press, release or click");
+    }
+    const QJsonValue at = action.value("at");
+    if (!at.isDouble() || at.toDouble() < 0 || at.toDouble() > 1) {
+      return QStringLiteral("\"at\" must be a number from 0 to 1");
+    }
+  }
   const int waitMs = action.value("wait_ms").toInt(0);
   const int shots = action.value("shots").toInt(1);
   const int everyMs = action.value("every_ms").toInt(40);
   if (waitMs < 0 || waitMs > 20000 || shots < 1 || shots > 240 || everyMs < 10 || everyMs > 2000) {
     return QStringLiteral("an action's number is out of range");
   }
-  static const QStringList keys{"Return", "Enter", "Tab", "Backtab", "Space", "Escape"};
+  static const QStringList keys{"Return", "Enter", "Tab",  "Backtab", "Space", "Escape",
+                                "Left",   "Right", "Up",   "Down",    "F",     "M"};
   if (action.contains("key") && !keys.contains(action.value("key").toString())) {
     return QStringLiteral("\"key\" must be one of: %1").arg(keys.join(", "));
   }
@@ -930,8 +944,11 @@ void runNextAction(const std::shared_ptr<ActionRun> &run,
     }
     return found;
   };
-  const auto middle = [](QQuickItem *of) {
-    return of->mapToScene(QPointF(of->width() / 2, of->height() / 2)).toPoint();
+  // The middle of an item, or with "at" that fraction of its width from its left edge, so that a
+  // plan can press and drag along a scrubber.
+  const double across = action.contains("at") ? action.value("at").toDouble() : 0.5;
+  const auto middle = [across](QQuickItem *of) {
+    return of->mapToScene(QPointF(of->width() * across, of->height() / 2)).toPoint();
   };
   int pause = 30; // long enough for the app to react and draw before the next action
   if (action.contains("activate")) {
@@ -982,7 +999,10 @@ void runNextAction(const std::shared_ptr<ActionRun> &run,
   } else if (action.contains("key")) {
     static const QMap<QString, Qt::Key> keys{{"Return", Qt::Key_Return}, {"Enter", Qt::Key_Enter},
                                              {"Tab", Qt::Key_Tab},       {"Backtab", Qt::Key_Backtab},
-                                             {"Space", Qt::Key_Space},   {"Escape", Qt::Key_Escape}};
+                                             {"Space", Qt::Key_Space},   {"Escape", Qt::Key_Escape},
+                                             {"Left", Qt::Key_Left},     {"Right", Qt::Key_Right},
+                                             {"Up", Qt::Key_Up},         {"Down", Qt::Key_Down},
+                                             {"F", Qt::Key_F},           {"M", Qt::Key_M}};
     QTest::keyClick(window, keys.value(action.value("key").toString()), Qt::NoModifier, 0);
   } else if (action.contains("eval")) {
     QString error;

@@ -563,6 +563,32 @@ TestCase {
         compare(apiClient.last("startEpisodePlayback").args, [testCase.seriesId, e4])
     }
 
+    // The page's hook hears each press once, before its request goes, with what is played.
+    function test_before_play_is_called_once_per_press_before_the_request() {
+        var store = loadedStore()
+        var heard = []
+        store.beforePlay = function(what) {
+            heard.push({ what: JSON.parse(JSON.stringify(what)), sentBefore: apiClient.sent("startEpisodePlayback") })
+        }
+        press(function() { store.playEpisode(e4) })
+        compare(heard.length, 1)
+        compare(heard[0].what, { mediaId: testCase.seriesId, episodeId: e4, fileId: "" })
+        compare(heard[0].sentBefore, 0)
+        compare(apiClient.sent("startEpisodePlayback"), 1)
+        press(function() { store.playEpisode(e4) })
+        compare(heard.length, 2)
+        compare(heard[1].sentBefore, 1)
+    }
+
+    function test_with_no_hook_play_sends_exactly_what_it_sent() {
+        var store = loadedStore()
+        compare(store.beforePlay, null)
+        apiClient.forget()
+        press(function() { store.playEpisode(e4) })
+        compare(apiClient.calls.map(function(call) { return call.name }), ["startEpisodePlayback"])
+        compare(apiClient.last("startEpisodePlayback").args, [testCase.seriesId, e4])
+    }
+
     function test_delete_an_episode() {
         var store = loadedStore()
         press(function() { store.deleteEpisode(e5, false) })

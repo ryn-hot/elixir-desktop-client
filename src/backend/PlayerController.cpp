@@ -202,6 +202,10 @@ QString redactSensitiveText(QString text) {
 }
 
 QVariant redactDiagnosticVariant(const QVariant &value) {
+    const int type = value.typeId();    // a text first: in Qt 6 a text also converts to a list of its letters
+    if (type == QMetaType::QString || type == QMetaType::QByteArray) {
+        return redactSensitiveText(value.toString());
+    }
     if (value.canConvert<QVariantMap>()) {
         QVariantMap out;
         const QVariantMap map = value.toMap();
@@ -210,17 +214,13 @@ QVariant redactDiagnosticVariant(const QVariant &value) {
         }
         return out;
     }
-    if (value.canConvert<QVariantList>()) {
+    if (type == QMetaType::QVariantList || type == QMetaType::QStringList || type == QMetaType::QJsonArray) {
         QVariantList out;
         const QVariantList list = value.toList();
-        out.reserve(list.size());
         for (const QVariant &entry : list) {
             out.append(redactDiagnosticVariant(entry));
         }
         return out;
-    }
-    if (value.metaType().id() == QMetaType::QString) {
-        return redactSensitiveText(value.toString());
     }
     return value;
 }
@@ -449,6 +449,7 @@ void PlayerController::setApiClient(ApiClient *client) {
             &ApiClient::playbackFailed,
             this,
             &PlayerController::applyPlaybackFailure);
+        connect(m_apiClient, &ApiClient::playbackSessionGone, this, &PlayerController::handlePlaybackSessionGone);
     }
 }
 
@@ -792,7 +793,7 @@ void PlayerController::seek(double seconds) {
         if (m_apiClient) {
             m_pendingSeekSeconds = seconds;
             m_pendingStreamUrl = cacheBustUrl(m_streamUrl);
-            m_seekInFlight = true;
+            beginServerSeek();      // also keeps the clock as it was, for a refused seek
             qInfo() << "Seek request" << m_sessionId << seconds;
             appendAutomationEvent(QStringLiteral("seek_requested"), {
                 {QStringLiteral("session_id"), m_sessionId},
@@ -800,6 +801,9 @@ void PlayerController::seek(double seconds) {
                 {QStringLiteral("server_seek_required"), true}
             });
             m_apiClient->seekPlayback(m_sessionId, seconds);
+            if (!m_seekInFlight) {      // refused before it was sent: the clock stays
+                return;
+            }
         }
         setSeekOffsetInternal(seconds);
         setLocalPositionInternal(0.0);
@@ -1635,7 +1639,7 @@ void PlayerController::handleSeekCompleted(const QString &sessionId, double seco
         return;
     }
     if (!qFuzzyCompare(seconds + 1.0, m_pendingSeekSeconds + 1.0)) {
-        return;
+        return keepOlderSeekSuccess(seconds);      // a newer seek is still out
     }
     m_seekInFlight = false;
     qInfo() << "Seek completed" << sessionId << seconds;
@@ -1647,19 +1651,33 @@ void PlayerController::handleSeekCompleted(const QString &sessionId, double seco
     });
 }
 
-void PlayerController::handleSeekFailed(const QString &sessionId, const QString &error) {
+void PlayerController::handleSeekFailed(const QString &sessionId, const QString &error, double seconds) {
     if (!m_seekInFlight || sessionId != m_sessionId) {
         return;
     }
+    if (!qFuzzyCompare(seconds + 1.0, m_pendingSeekSeconds + 1.0)) {
+        return;     // an older seek: the newest one is still out, and its answer decides
+    }
     m_seekInFlight = false;
     qWarning() << "Seek failed" << sessionId << error;
-    if (!error.isEmpty()) {
+    // The clock goes back to the last place the server really moved to: before the run, or an older seek's.
+    setSeekOffsetInternal(m_seekRestoreOffset);
+    setLocalPositionInternal(m_seekRestoreLocalPosition);
+    setStreamUrl(m_seekRestoreStreamUrl.isEmpty() ? m_streamUrl : m_seekRestoreStreamUrl);
+    updateActiveSkipSegment();
+    updateUpNextState();
+    if (!error.isEmpty() && m_sessionState != QStringLiteral("error")) {      // a failure keeps its own reason
         setSessionError(error);
     }
     appendAutomationEvent(QStringLiteral("seek_failed"), {
         {QStringLiteral("session_id"), sessionId},
         {QStringLiteral("message"), error}
     });
+    // The "seek" report gave the target; the saved place follows the true clock. A server that has
+    // said the playback ended or failed refuses any report, so none is sent then.
+    if (m_sessionState != QStringLiteral("ended") && m_sessionState != QStringLiteral("error")) {
+        maybeReportProgress(QString(), true);
+    }
 }
 
 QString PlayerController::buildStreamUrl(const QString &baseUrl, const QString &path) const {
@@ -1684,4 +1702,62 @@ QString PlayerController::cacheBustUrl(const QString &url) const {
     query.addQueryItem("ts", QString::number(QDateTime::currentMSecsSinceEpoch()));
     parsed.setQuery(query);
     return parsed.toString();
+}
+
+// The clock is kept only for the first seek of a run: a later one while it is out would keep the
+// target of the earlier seek, which the picture never reached. Each seek of the run is kept with
+// the address its success loads (set by seek() just before).
+void PlayerController::beginServerSeek() {
+    if (!m_seekInFlight) {
+        m_seekRestoreOffset = m_seekOffset;
+        m_seekRestoreLocalPosition = m_localPosition;
+        m_seekRestoreStreamUrl.clear();
+        m_seeksOut.clear();
+    }
+    m_seeksOut.append({m_pendingSeekSeconds, m_pendingStreamUrl});
+    m_seekInFlight = true;
+}
+
+// The server no longer holds this playback (stopped elsewhere, failed, or idle too long). Nothing
+// is asked about it any more; the id stays so that leaving still tells the server.
+void PlayerController::handlePlaybackSessionGone(const QString &sessionId) {
+    if (sessionId.isEmpty() || sessionId != m_sessionId) {
+        return;
+    }
+    qWarning() << "Playback session gone" << sessionId;
+    // A seek out never moved the picture: the clock goes back to the place kept for a refusal, so
+    // that leaving saves the true place. No address is loaded and no report sent for a gone playback.
+    if (m_seekInFlight) {
+        setSeekOffsetInternal(m_seekRestoreOffset);
+        setLocalPositionInternal(m_seekRestoreLocalPosition);
+    }
+    // The server forgets a failed playback too; it stays failed so that it can still be tried again.
+    if (m_sessionState != QStringLiteral("error")) {
+        setSessionState(QStringLiteral("ended"));
+    }
+    setActive(false);
+    // The seeks out end with it: an answer that comes later is for a playback that is no longer held.
+    m_seekInFlight = false;
+    m_pendingSeekSeconds = 0.0;
+    m_pendingStreamUrl.clear();
+    m_seeksOut.clear();
+    m_seekRestoreStreamUrl.clear();
+    appendAutomationEvent(QStringLiteral("session_gone"), {
+        {QStringLiteral("session_id"), sessionId}
+    });
+}
+
+// An older seek's success while a newer one is out: the server has restarted the stream there, so
+// a refused newer seek goes back to that place, with that seek's address, and not to the place
+// before the run. The last such success to arrive is the restart the server finished last.
+void PlayerController::keepOlderSeekSuccess(double seconds) {
+    for (const SeekOut &out : std::as_const(m_seeksOut)) {
+        if (qFuzzyCompare(out.seconds + 1.0, seconds + 1.0)) {
+            qInfo() << "Older seek completed" << m_sessionId << seconds;
+            m_seekRestoreOffset = seconds;
+            m_seekRestoreLocalPosition = 0.0;
+            m_seekRestoreStreamUrl = out.streamUrl;
+            return;
+        }
+    }
 }

@@ -27,6 +27,8 @@ constexpr const char *kSubtitleLangKey = "playback/subtitleLang";
 constexpr const char *kSubtitleTitleKey = "playback/subtitleTitle";
 constexpr const char *kEmailKey = "session/email";
 constexpr const char *kNetworkTypeKey = "session/networkType";
+constexpr const char *kPlaybackVolumeKey = "playback/volume";
+constexpr const char *kPlaybackMutedKey = "playback/muted";
 
 QStringList nativeMpvContainers() {
     return {"mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv"};
@@ -117,7 +119,9 @@ SessionManager::SessionManager(
       m_subtitleLang(m_settings.value(kSubtitleLangKey, "").toString()),
       m_subtitleTitle(m_settings.value(kSubtitleTitleKey, "").toString()),
       m_email(m_settings.value(kEmailKey, "").toString()),
-      m_networkType(m_settings.value(kNetworkTypeKey, "auto").toString()) {
+      m_networkType(m_settings.value(kNetworkTypeKey, "auto").toString()),
+      m_playbackVolume([this] { bool number = false; const int stored = m_settings.value(kPlaybackVolumeKey, 100).toInt(&number); return number ? qBound(0, stored, 100) : 100; }()),
+      m_playbackMuted(m_settings.value(kPlaybackMutedKey, false).toBool()) {
     if (!m_credentialStore) {
         m_credentialStore = createPlatformCredentialStore();
     }
@@ -791,4 +795,31 @@ void SessionManager::storeAuthValue(const QString &name, const QVariant &value) 
         return;
     }
     storeValue(authSettingKey(name), value);
+}
+
+int SessionManager::playbackVolume() const {
+    return m_playbackVolume;
+}
+
+void SessionManager::setPlaybackVolume(int value) {
+    const int bounded = qBound(0, value, 100);
+    if (m_playbackVolume == bounded) {
+        return;
+    }
+    m_playbackVolume = bounded;
+    storeValue(kPlaybackVolumeKey, m_playbackVolume);
+    emit playbackVolumeChanged();
+}
+
+bool SessionManager::playbackMuted() const {
+    return m_playbackMuted;
+}
+
+void SessionManager::setPlaybackMuted(bool value) {
+    if (m_playbackMuted == value) {
+        return;
+    }
+    m_playbackMuted = value;
+    storeValue(kPlaybackMutedKey, m_playbackMuted);
+    emit playbackMutedChanged();
 }

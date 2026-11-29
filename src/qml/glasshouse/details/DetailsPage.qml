@@ -74,6 +74,50 @@ Item {
         active: root.active
     }
 
+    // ---- what the frame is told before a playback starts ----
+
+    // An episode as the player's top writes it: "S2 · E4 · The Night Market". From the season
+    // shown when it holds the episode, else from the keeper of episode names; "" when not known.
+    function playerWords(episodeId) {
+        var own = episodeId !== "" ? seasonStore.rawEpisode(episodeId) : null
+        var words = own !== null ? seasonStore.labelOf(own) : names !== null ? names.words(episodeId, false) : ""
+        return String(words || "").replace("  ", " · ")
+    }
+    // The server's answer to a start names no title, so the frame is told what is being started:
+    // the title, and the words of every episode this page knows, for when the server chooses
+    // the episode. A page with no frame tells nobody.
+    function notePlaying(episodeId) {
+        if (frame === null || typeof frame.notePlaying !== "function") {
+            return
+        }
+        // One pass over the season: a search per episode would grow with the square of its length.
+        var lines = ({})
+        var known = titleStore.isSeries ? seasonStore.rawEpisodes() : []
+        for (var i = 0; i < known.length; ++i) {
+            var id = String(known[i].id || "")
+            if (id !== "") {
+                lines[id] = String(seasonStore.labelOf(known[i]) || "").replace("  ", " · ")
+            }
+        }
+        var resumeId = titleStore.resumeEpisodeId
+        if (resumeId !== "" && lines[resumeId] === undefined) {
+            var resumeWords = playerWords(resumeId)
+            if (resumeWords !== "") {
+                lines[resumeId] = resumeWords
+            }
+        }
+        frame.notePlaying({
+            mediaId: mediaId,
+            title: titleStore.title,
+            year: Number(titleStore.field(titleStore.details, "year", 0) || (titleStore.row ? titleStore.row.year : 0)) || 0,
+            kind: titleStore.kind,
+            art: titleStore.backdropUrl !== "" ? titleStore.backdropUrl : titleStore.posterUrl,
+            episodeId: episodeId,
+            line: episodeId === "" ? "" : lines[episodeId] !== undefined ? lines[episodeId] : playerWords(episodeId),
+            lines: lines
+        })
+    }
+
     // The first season is chosen once, when the seasons arrive; a refresh never moves it.
     function takeFirstSeason() {
         if (seasonId === "" && titleStore.firstSeasonId !== "") {
@@ -310,6 +354,9 @@ Item {
     Component.onCompleted: {
         shownId = mediaId
         titleStore.episodeNumbers = function(seasonId, episodeId) { return root.episodeNumbers(seasonId, episodeId) }
+        // The frame hears what was pressed just before each start; the stores send as ever.
+        titleStore.beforePlay = function(what) { root.notePlaying(what.episodeId) }
+        seasonStore.beforePlay = function(what) { root.notePlaying(what.episodeId) }
         titleStore.load()
         takeFirstSeason()
         readSeason()

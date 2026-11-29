@@ -380,6 +380,53 @@ TestCase {
         compare(apiClient.last("startPlayback").args, [seriesId, ""])   // the server chooses
     }
 
+    // The page's hook hears each press once, before its request goes, with what is played.
+    function test_before_play_is_called_once_per_press_before_the_request() {
+        var heard = []
+        function hook(what) {
+            heard.push({ what: JSON.parse(JSON.stringify(what)),
+                         sentBefore: apiClient.sent("startPlayback") + apiClient.sent("startEpisodePlayback") })
+        }
+        var film = openFilm({ resume_seconds: 4258, duration_seconds: 7080, watched: false })
+        film.beforePlay = hook
+        film.play()
+        compare(heard.length, 1)
+        compare(heard[0].what, { mediaId: filmId, episodeId: "", fileId: "" })
+        compare(heard[0].sentBefore, 0)
+        compare(apiClient.sent("startPlayback"), 1)
+        film.playFile("file-1")
+        compare(heard.length, 2)
+        compare(heard[1].what, { mediaId: filmId, episodeId: "", fileId: "file-1" })
+        compare(heard[1].sentBefore, 1)
+        compare(apiClient.sent("startPlayback"), 2)
+        film.playFile("")                                       // nothing is played, nothing is heard
+        compare(heard.length, 2)
+
+        var show = openSeries(seriesRow("ep-24", "season-2"))
+        show.beforePlay = hook
+        show.play()
+        compare(heard.length, 3)
+        compare(heard[2].what, { mediaId: seriesId, episodeId: "ep-24", fileId: "" })
+        compare(heard[2].sentBefore, 2)
+        compare(apiClient.last("startEpisodePlayback").args, [seriesId, "ep-24"])
+    }
+
+    function test_with_no_hook_play_sends_exactly_what_it_sent() {
+        var film = openFilm({ resume_seconds: 4258, duration_seconds: 7080, watched: false })
+        compare(film.beforePlay, null)
+        apiClient.forget()
+        film.play()
+        film.playFile("file-1")
+        compare(names(apiClient.calls), ["startPlayback", "startPlayback"])
+        compare(apiClient.calls[0].args, [filmId, ""])
+        compare(apiClient.calls[1].args, [filmId, "file-1"])
+        var show = openSeries(seriesRow("ep-24", "season-2"))
+        apiClient.forget()
+        show.play()
+        compare(names(apiClient.calls), ["startEpisodePlayback"])
+        compare(apiClient.last("startEpisodePlayback").args, [seriesId, "ep-24"])
+    }
+
     // ---- a film's marks ----
 
     function test_a_mark_shows_what_the_server_answers() {

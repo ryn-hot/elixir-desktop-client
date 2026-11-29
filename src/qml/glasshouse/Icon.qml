@@ -57,7 +57,11 @@ Item {
         // added for the app: the design's sidebar had no Anime entry, the app has one
         "sparkle": "M12 3 L13.9 10.1 L21 12 L13.9 13.9 L12 21 L10.1 13.9 L3 12 L10.1 10.1 Z",
         "shield-off": "M12 3 L20 6 V11.5 C20 16 16.5 19.5 12 21 C7.5 19.5 4 16 4 11.5 V6 Z M9 9.5 L15 15.5 M15 9.5 L9 15.5",
-        "sign-out": "M10 4 H5 V20 H10 M15 8 L19 12 L15 16 M9 12 H19"
+        "sign-out": "M10 4 H5 V20 H10 M15 8 L19 12 L15 16 M9 12 H19",
+        "volume-off": "M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z M15.5 9.5 L20.5 14.5 M20.5 9.5 L15.5 14.5",
+        "volume-low": "M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z M15.5 9 a4.5 4.5 0 0 1 0 6",
+        "fullscreen-exit": "M9 4 V9 H4 M20 9 H15 V4 M15 20 V15 H20 M4 15 H9 V20",
+        "copy": "M9 9 H20 V20 H9 Z M5 15 H4 V4 H15 V5"
     })
     Shape {
         width: 24; height: 24
