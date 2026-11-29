@@ -128,6 +128,7 @@ TestCase {
     }
     Component { id: navComponent; Glasshouse.NavItem { x: 40; y: 60; width: 200; label: "Home"; icon: "home" } }
     Component { id: iconBtnComponent; Glasshouse.IconBtn { x: 40; y: 40; icon: "close"; label: "Close" } }
+    Component { id: plainBtnComponent; Glasshouse.Btn { x: 40; y: 90; text: "Look again" } }
     Component { id: listRowComponent; Glasshouse.ListRow { width: 320; title: "Downloads & privacy"; summary: "Protected by the built-in VPN" } }
     SignalSpy { id: spy }
 
@@ -881,6 +882,34 @@ TestCase {
         button.enabled = false
         keyClick(Qt.Key_Return)
         compare(spy.count, 2)
+    }
+
+    // A key held down presses a button once. The keyboard's own repeats of Return, Enter or Space
+    // are taken and do nothing (the test hands the button a repeat as the keyboard would: the test
+    // tools cannot hold a key).
+    function test_a_held_key_presses_a_button_once_data() {
+        return [ { tag: "Btn", component: plainBtnComponent }, { tag: "IconBtn", component: iconBtnComponent } ]
+    }
+    function test_a_held_key_presses_a_button_once(data) {
+        var button = make(data.component)
+        watch(button, "clicked")
+        button.forceActiveFocus()
+        tryCompare(button, "activeFocus", true)
+        keyClick(Qt.Key_Space)
+        compare(spy.count, 1, "the press itself")
+        verify(typeof button.keyPressed === "function", "the button takes its keys in one place")
+        var repeat = { isAutoRepeat: true, accepted: false }
+        button.keyPressed(repeat)
+        button.keyPressed(repeat)
+        compare(spy.count, 1, "the repeats of a held key press nothing")
+        compare(repeat.accepted, true, "and are taken, not passed on")
+        var first = { isAutoRepeat: false, accepted: false }
+        button.keyPressed(first)
+        compare(spy.count, 2, "a new press presses")
+        compare(first.accepted, true)
+        button.enabled = false
+        button.keyPressed({ isAutoRepeat: false, accepted: false })
+        compare(spy.count, 2, "a button that is off presses nothing")
     }
 
     function test_the_questions_buttons_stack_when_their_words_do_not_fit() {

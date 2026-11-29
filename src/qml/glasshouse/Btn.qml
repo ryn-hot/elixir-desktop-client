@@ -5,16 +5,16 @@ import QtQuick.Effects
 // hovered / pressed follow the pointer by default and can be forced for a component sheet.
 // Pressing pushes the button in: it shrinks to 97%, its fill drops darker and a shadow falls
 // inside the top edge. busy shows the spinner, done shows a tick; a disabled button keeps its
-// outline so it never vanishes. Tab reaches it; Return, Enter and Space press it.
+// outline so it never vanishes. Tab reaches it; Return, Enter and Space press it, once each.
 Item {
     id: root
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: text
     Accessible.onPressAction: if (live) clicked()
-    Keys.onReturnPressed: if (live) clicked()
-    Keys.onEnterPressed: if (live) clicked()
-    Keys.onSpacePressed: if (live) clicked()
+    Keys.onReturnPressed: function(event) { keyPressed(event) }
+    Keys.onEnterPressed: function(event) { keyPressed(event) }
+    Keys.onSpacePressed: function(event) { keyPressed(event) }
     property string text: ""
     property string icon: ""
     property string detail: ""             // lighter trailing text, e.g. "23 min left"
@@ -175,4 +175,13 @@ Item {
     // The press is the button's own: nothing under it reacts to the same click, and it does not
     // react to a click that something over it (a menu, a panel) has taken.
     TapHandler { id: tap; enabled: root.live; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.clicked() }
+
+    // Return, Enter and Space press the button once. The keyboard's own repeats of a held key are
+    // taken and press nothing, so holding a key does not press again and again.
+    function keyPressed(event) {
+        event.accepted = true
+        if (!event.isAutoRepeat && live) {
+            clicked()
+        }
+    }
 }

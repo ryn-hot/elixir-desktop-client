@@ -279,7 +279,7 @@ TestCase {
 
         serverDiscovery.statusMessage = "Registry fetch failed: {\"code\":\"unauthorized\",\"message\":\"invalid or expired token\"}"
         verify(!store.accountAsking)
-        compare(store.accountEmptyWords, "Your sign-in to the online account has run out. Sign in again on the Connect screen.")
+        compare(store.accountEmptyWords, "Your sign-in to the online account has run out. Sign in to it again on the sign-in page, under More options.")
         store.lookAgain()
         compare(store.accountEmptyWords, "Getting the servers on your online account…")   // the old problem goes while it asks
         serverDiscovery.statusMessage = "Registry fetch failed: Connection refused"
@@ -393,11 +393,11 @@ TestCase {
         var bad = {
             "": "Type the server's address.",
             "   ": "Type the server's address.",
-            "ftp://nas.local": "Start with http:// or https://",
-            "http:/nas.local": "Start with http:// or https://",
-            "mailto:me": "Start with http:// or https://",
-            "/media": "Start with http:// or https://",
-            "http://": "Put the server's name or number after http://",
+            "ftp://nas.local": "Use http:// or https:// at the start.",
+            "http:/nas.local": "Use http:// or https:// at the start.",
+            "mailto:me": "Use http:// or https:// at the start.",
+            "/media": "Use http:// or https:// at the start.",
+            "http://": "After http:// comes the server's name or number.",
             "http://192.168.1.20 :44301": "An address has no spaces in it.",
             "http://nas_box!:44301": "That is not a server's name or number.",
             "http://nas.local:0": "The number after the colon must be from 1 to 65535.",
@@ -553,7 +553,7 @@ TestCase {
         controlPlaneClient.authToken = "online"
         var store = makeStore()
         compare(store.onlineAddress, "https://control.example.test")
-        compare(store.checkOnlineAddress("gopher://x").problem, "Start with http:// or https://")
+        compare(store.checkOnlineAddress("gopher://x").problem, "Use http:// or https:// at the start.")
         verify(!store.setOnlineAddress("gopher://x"))
         verify(!store.setOnlineAddress("HTTPS://control.example.test/"))   // the same: nothing changes
         compare(sessionManager.registryUrl, "https://control.example.test")
@@ -590,7 +590,7 @@ TestCase {
         }
         compare(sessionManager.registryUrl, "https://control.example.test")
         compare(store.checkOnlineAddress("").problem, "Type the online account's address.")
-        compare(store.checkOnlineAddress("http://").problem, "Put the online account's name or number after http://")
+        compare(store.checkOnlineAddress("http://").problem, "After http:// comes the online account's name or number.")
         compare(store.checkOnlineAddress("http://bad_name!").problem, "That is not a computer's name or number.")
         // the server's own address still drops its path
         compare(store.checkAddress("https://control.example.test/elixir").address, "https://control.example.test")

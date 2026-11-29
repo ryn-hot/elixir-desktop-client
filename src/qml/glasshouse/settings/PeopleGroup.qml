@@ -61,7 +61,7 @@ SettingsPane {
                 text: "Sign out…"
                 onClicked: root.page.confirm({
                     title: "Sign out of your online account?",
-                    message: "This computer forgets your online account. You stay signed in to this server. To see the servers on your account again, sign in to it on the Connect screen.",
+                    message: "This computer forgets your online account. You stay signed in to this server. To see the servers on your account again, sign in to it on the sign-in page, under More options.",
                     confirmText: "Sign out",
                     destructive: false,
                     accepted: function() {

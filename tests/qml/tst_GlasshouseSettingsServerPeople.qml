@@ -241,7 +241,7 @@ TestCase {
         var connect = child(addressRow, "serverConnect")
         bring(page, "server", "server.address")
         typeAddress(page, "ftp://box")
-        compare(field.error, "Start with http:// or https://")
+        compare(field.error, "Use http:// or https:// at the start.")
         verify(!connect.enabled)
         mouseClick(connect)                                  // a press on a disabled button asks nothing
         wait(50)
@@ -434,7 +434,7 @@ TestCase {
         verify(!child(account, "rowDetail").visible)
         // a later failure is said under the list it is about
         serverDiscovery.statusMessage = "Registry fetch failed: invalid or expired token"
-        compare(child(account, "rowDetail").text, "Your sign-in to the online account has run out. Sign in again on the Connect screen.")
+        compare(child(account, "rowDetail").text, "Your sign-in to the online account has run out. Sign in to it again on the sign-in page, under More options.")
         verify(child(account, "rowDetail").visible)
         // using one asks first, as at home
         bring(page, "server", "server.account")
@@ -546,7 +546,7 @@ TestCase {
         mouseClick(child(signOutRow, "onlineSignOut"))
         var asked = question(page)
         compare(asked.title, "Sign out of your online account?")
-        compare(asked.message, "This computer forgets your online account. You stay signed in to this server. To see the servers on your account again, sign in to it on the Connect screen.")
+        compare(asked.message, "This computer forgets your online account. You stay signed in to this server. To see the servers on your account again, sign in to it on the sign-in page, under More options.")
         compare(asked.action, "Sign out")
         refuse(page)
         compare(sessionManager.onlineCleared, 0)

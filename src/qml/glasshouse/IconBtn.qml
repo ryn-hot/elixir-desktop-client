@@ -24,9 +24,9 @@ Item {
     Accessible.role: Accessible.Button
     Accessible.name: label
     Accessible.onPressAction: if (enabled) clicked()
-    Keys.onReturnPressed: if (enabled) clicked()
-    Keys.onEnterPressed: if (enabled) clicked()
-    Keys.onSpacePressed: if (enabled) clicked()
+    Keys.onReturnPressed: function(event) { keyPressed(event) }
+    Keys.onEnterPressed: function(event) { keyPressed(event) }
+    Keys.onSpacePressed: function(event) { keyPressed(event) }
     implicitWidth: size; implicitHeight: size
     opacity: enabled ? 1 : 0.30
     scale: down ? 0.93 : 1
@@ -53,4 +53,13 @@ Item {
     }
     HoverHandler { id: hover; enabled: root.enabled; cursorShape: Qt.PointingHandCursor }
     TapHandler { id: tap; enabled: root.enabled; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.clicked() }
+
+    // Return, Enter and Space press the button once. The keyboard's own repeats of a held key are
+    // taken and press nothing, so holding a key does not press again and again.
+    function keyPressed(event) {
+        event.accepted = true
+        if (!event.isAutoRepeat && enabled) {
+            clicked()
+        }
+    }
 }

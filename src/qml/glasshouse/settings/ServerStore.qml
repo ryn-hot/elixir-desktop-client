@@ -54,15 +54,15 @@ Item {
         var scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(typed)
         if (scheme === null) {
             if (/^[A-Za-z][A-Za-z0-9+.-]*:(?!\d)/.test(typed) || typed.indexOf("/") === 0 || typed.indexOf(":/") >= 0) {
-                return { ok: false, address: "", problem: "Start with http:// or https://" }
+                return { ok: false, address: "", problem: "Use http:// or https:// at the start." }
             }
             typed = "http://" + typed
         } else if (scheme[1].toLowerCase() !== "http" && scheme[1].toLowerCase() !== "https") {
-            return { ok: false, address: "", problem: "Start with http:// or https://" }
+            return { ok: false, address: "", problem: "Use http:// or https:// at the start." }
         }
         var parts = /^([A-Za-z]+):\/\/(?:[^@\/?#]*@)?(\[[0-9A-Fa-f:.]+\]|[^:\/?#\[\]@]*)(?::([^\/?#]*))?([\/?#].*)?$/.exec(typed)
         if (parts === null || parts[2] === "") {
-            return { ok: false, address: "", problem: "Put " + what + " name or number after http://" }
+            return { ok: false, address: "", problem: "After http:// comes " + what + " name or number." }
         }
         var host = parts[2].toLowerCase()
         if (!/^\[/.test(host) && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.?$/.test(host)) {
@@ -297,7 +297,7 @@ Item {
         }
         if (/^Registry fetch failed/.test(said)) {
             finishAccount(/invalid or expired token|missing authorization token/.test(said)
-                ? "Your sign-in to the online account has run out. Sign in again on the Connect screen."
+                ? "Your sign-in to the online account has run out. Sign in to it again on the sign-in page, under More options."
                 : "Could not get the servers on your online account.")
         } else if (/^Registry (JSON error|response was not)/.test(said)) {
             finishAccount("The online account sent an answer this app could not read.")

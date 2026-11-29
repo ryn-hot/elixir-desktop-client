@@ -76,7 +76,7 @@ Item {
     // Settings' sentences that the two above stand in for, matched exactly (settings/ServerStore.qml,
     // take() and askAccount(); the tests make Settings' store say each of them).
     readonly property var settingsAccountLines: ({
-        "Your sign-in to the online account has run out. Sign in again on the Connect screen.": "ranOut",
+        "Your sign-in to the online account has run out. Sign in to it again on the sign-in page, under More options.": "ranOut",
         "The online account's address is not set. It is in Advanced.": "noAddress"
     })
 
