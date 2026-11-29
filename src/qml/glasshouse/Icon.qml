@@ -61,7 +61,9 @@ Item {
         "volume-off": "M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z M15.5 9.5 L20.5 14.5 M20.5 9.5 L15.5 14.5",
         "volume-low": "M4 9.5 H7.5 L12 5.5 V18.5 L7.5 14.5 H4 Z M15.5 9 a4.5 4.5 0 0 1 0 6",
         "fullscreen-exit": "M9 4 V9 H4 M20 9 H15 V4 M15 20 V15 H20 M4 15 H9 V20",
-        "copy": "M9 9 H20 V20 H9 Z M5 15 H4 V4 H15 V5"
+        "copy": "M9 9 H20 V20 H9 Z M5 15 H4 V4 H15 V5",
+        // added for the sign-in card: a password shown as words, the eye crossed through
+        "eye-off": "M2.5 12 C5.5 6.5 18.5 6.5 21.5 12 C18.5 17.5 5.5 17.5 2.5 12 Z M9.5 12 a2.5 2.5 0 1 0 5 0 a2.5 2.5 0 1 0 -5 0 M4.5 4.5 L19.5 19.5"
     })
     Shape {
         width: 24; height: 24

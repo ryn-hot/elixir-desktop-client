@@ -189,6 +189,12 @@ QVariantMap parseApiErrorPayload(
     int status,
     const QString &path);
 
+// The answers by which a server turns a renewal of the sign-in down. Anything else (no answer,
+// a 5xx, an answer that is no Elixir server's) says nothing about the kept sign-in.
+bool refusedByServer(int status) {
+    return status == 400 || status == 401 || status == 403;
+}
+
 QString formatRegistryError(const QJsonValue &errorValue) {
     if (!errorValue.isObject()) {
         return QString();
@@ -507,6 +513,7 @@ void ApiClient::setBaseUrl(const QString &value) {
         cancelOutstandingRequests(QStringLiteral("Server changed."));
         clearAuthenticationState(true);
     }
+    setSignInKeptUnanswered(false);
     m_baseUrl = normalized;
     emit baseUrlChanged();
 }
@@ -578,6 +585,10 @@ void ApiClient::setRefreshToken(const QString &value) {
     }
     m_refreshToken = accepted;
     emit refreshTokenChanged();
+    if (accepted.isEmpty()) {
+        // No kept sign-in is left to wait for.
+        setSignInKeptUnanswered(false);
+    }
 }
 
 bool ApiClient::hasRefreshToken() const {
@@ -993,91 +1004,15 @@ bool ApiClient::acquisitionReviewLoading() const {
 }
 
 void ApiClient::login(const QString &email, const QString &password) {
-    QJsonObject body{{"email", email.trimmed()}, {"password", password}};
-    addClientSessionContext(body, true);
-    sendRequest(
-        "POST",
-        "/api/v1/auth/login",
-        body,
-        [this](const QJsonDocument &doc) {
-            if (!doc.isObject()) {
-                emit loginFailed("Unexpected login response.");
-                return;
-            }
-            const QJsonObject obj = doc.object();
-            QString error;
-            if (!applyTokenResponse(obj, &error)) {
-                clearAuthenticationState(true);
-                emit loginFailed(error);
-                return;
-            }
-            sendRequest(
-                "GET",
-                "/api/v1/auth/session",
-                QJsonObject(),
-                [this](const QJsonDocument &sessionDoc) {
-                    QString sessionError;
-                    if (!sessionDoc.isObject()
-                        || !applySessionResponse(sessionDoc.object(), &sessionError)) {
-                        clearAuthenticationState(true);
-                        emit loginFailed(
-                            sessionError.isEmpty()
-                                ? QStringLiteral("Unexpected account-session response.")
-                                : sessionError);
-                        return;
-                    }
-                    emit loginSucceeded();
-                },
-                [this](const QString &sessionError) {
-                    clearAuthenticationState(true);
-                    emit loginFailed(sessionError);
-                });
-        },
-        [this](const QString &error) { emit loginFailed(error); });
+    sendAccountSignIn(
+        QStringLiteral("/api/v1/auth/login"), email, password,
+        QStringLiteral("Unexpected login response."), newAccountRequest(QStringLiteral("signIn"), false));
 }
 
 void ApiClient::signup(const QString &email, const QString &password) {
-    QJsonObject body{{"email", email.trimmed()}, {"password", password}};
-    addClientSessionContext(body, true);
-    sendRequest(
-        "POST",
-        "/api/v1/auth/signup",
-        body,
-        [this](const QJsonDocument &doc) {
-            if (!doc.isObject()) {
-                emit loginFailed("Unexpected signup response.");
-                return;
-            }
-            const QJsonObject obj = doc.object();
-            QString error;
-            if (!applyTokenResponse(obj, &error)) {
-                clearAuthenticationState(true);
-                emit loginFailed(error);
-                return;
-            }
-            sendRequest(
-                "GET",
-                "/api/v1/auth/session",
-                QJsonObject(),
-                [this](const QJsonDocument &sessionDoc) {
-                    QString sessionError;
-                    if (!sessionDoc.isObject()
-                        || !applySessionResponse(sessionDoc.object(), &sessionError)) {
-                        clearAuthenticationState(true);
-                        emit loginFailed(
-                            sessionError.isEmpty()
-                                ? QStringLiteral("Unexpected account-session response.")
-                                : sessionError);
-                        return;
-                    }
-                    emit loginSucceeded();
-                },
-                [this](const QString &sessionError) {
-                    clearAuthenticationState(true);
-                    emit loginFailed(sessionError);
-                });
-        },
-        [this](const QString &error) { emit loginFailed(error); });
+    sendAccountSignIn(
+        QStringLiteral("/api/v1/auth/signup"), email, password,
+        QStringLiteral("Unexpected signup response."), newAccountRequest(QStringLiteral("createAccount"), false));
 }
 
 void ApiClient::restoreSession() {
@@ -1258,30 +1193,11 @@ void ApiClient::selectProfile(const QString &profileId, const QString &pin) {
 }
 
 void ApiClient::startPasswordReset(const QString &email) {
-    QJsonObject body{{"email", email.trimmed()}};
-    sendRequest(
-        "POST",
-        "/api/v1/auth/reset/start",
-        body,
-        [this](const QJsonDocument &doc) {
-            if (!doc.isObject()) {
-                emit passwordResetFailed("Reset response was not an object.");
-                return;
-            }
-            const QJsonObject obj = doc.object();
-            emit passwordResetStarted(obj.value("token").toString(), obj.value("expires_at").toString());
-        },
-        [this](const QString &error) { emit passwordResetFailed(error); });
+    sendPasswordResetStart(email, newAccountRequest(QStringLiteral("resetStart"), false));
 }
 
 void ApiClient::completePasswordReset(const QString &token, const QString &newPassword) {
-    QJsonObject body{{"token", token.trimmed()}, {"new_password", newPassword}};
-    sendRequest(
-        "POST",
-        "/api/v1/auth/reset/complete",
-        body,
-        [this](const QJsonDocument &) { emit passwordResetCompleted(); },
-        [this](const QString &error) { emit passwordResetFailed(error); });
+    sendPasswordResetComplete(token, newPassword, newAccountRequest(QStringLiteral("resetComplete"), false));
 }
 
 void ApiClient::fetchLibrary() {
@@ -6338,6 +6254,7 @@ void ApiClient::submitRequest(PendingRequest request) {
 void ApiClient::dispatchRequest(PendingRequest request) {
     if (request.generation != m_requestGeneration) {
         settleTicketRequest(request, true);
+        dropAccountRequest(request);
         return;
     }
 
@@ -6397,13 +6314,41 @@ void ApiClient::dispatchRequest(PendingRequest request) {
         });
     }
 
+    // A renewal's own limit, from the moment it is sent to its last byte (a server that takes
+    // the connection and says nothing, or packets dropped on the way). Run out, the request ends
+    // as nothing answered: status 0, never a refusal. A reply cut off by a change of server or a
+    // sign-out is finished before this can run, and its new generation keeps it on that road.
+    auto timedOut = std::make_shared<bool>(false);
+    if (request.timeLimitMs > 0) {
+        QTimer::singleShot(request.timeLimitMs, reply, [reply, timedOut]() {
+            if (!reply->isFinished()) {
+                *timedOut = true;
+                reply->abort();
+            }
+        });
+    }
+
     connect(
         reply, &QNetworkReply::finished, this,
-        [this, reply, boundedMarketplace, request = std::move(request)]() mutable {
+        [this, reply, boundedMarketplace, timedOut, request = std::move(request)]() mutable {
             m_activeReplies.remove(reply);
             if (request.generation != m_requestGeneration) {
                 settleTicketRequest(request, true);
+                dropAccountRequest(request);
                 reply->deleteLater();
+                return;
+            }
+            if (*timedOut) {
+                const QString message = QStringLiteral("No answer in time.");
+                qInfo() << "API response" << request.path << "no answer within" << request.timeLimitMs << "ms";
+                const QVariantMap errorDetail{
+                    {"endpoint", request.path},
+                    {"code", "timed_out"},
+                    {"status", 0},
+                    {"message", message},
+                };
+                reply->deleteLater();
+                emitRequestError(request, errorDetail, message);
                 return;
             }
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -6412,6 +6357,9 @@ void ApiClient::dispatchRequest(PendingRequest request) {
             const bool okStatus = status >= 200 && status < 300;
             qInfo() << "API response" << request.path << "status" << status << "bytes"
                     << payload.size() << "error" << reply->error();
+            if (request.account) {
+                noteAccountAnswer(request, status, payload);
+            }
 
             if (reply->error() != QNetworkReply::NoError || !okStatus) {
                 const QVariantMap errorDetail =
@@ -6457,7 +6405,8 @@ void ApiClient::dispatchRequest(PendingRequest request) {
             QJsonParseError parseError;
             const QJsonDocument doc = QJsonDocument::fromJson(payload, &parseError);
             if (parseError.error != QJsonParseError::NoError) {
-                if (request.allowNonJson) {
+                if (request.allowNonJson
+                    || (request.acceptPlainOk && payload.trimmed() == QByteArrayLiteral("\"ok\""))) {
                     qInfo() << "API response (non-JSON)" << request.path << "bytes"
                             << payload.size();
                     finishTicketRequest(request, [&request]() { request.onSuccess(QJsonDocument()); });
@@ -6483,6 +6432,7 @@ void ApiClient::dispatchRequest(PendingRequest request) {
 void ApiClient::queueForRefresh(PendingRequest request) {
     if (request.generation != m_requestGeneration) {
         settleTicketRequest(request, true);
+        dropAccountRequest(request);
         return;
     }
     if (m_pendingRequests.size() >= kMaxPendingAuthRequests) {
@@ -6521,15 +6471,20 @@ void ApiClient::beginRefresh(bool restoring) {
     request.attachAuthorization = false;
     request.retryCount = 1;
     request.generation = m_requestGeneration;
+    request.timeLimitMs = m_renewalTimeLimitMs;
     request.onSuccess = [this](const QJsonDocument &doc) {
         if (!doc.isObject()) {
-            finishRefreshFailure(QStringLiteral("Unexpected refresh response."), m_refreshRestoring);
+            finishRefreshFailure(QStringLiteral("Unexpected refresh response."), m_refreshRestoring, false);
             return;
         }
         finishRefreshSuccess(doc.object(), m_refreshRestoring);
     };
-    request.onError = [this](const QString &error) {
-        finishRefreshFailure(error, m_refreshRestoring);
+    auto failedStatus = std::make_shared<int>(0);
+    request.onErrorDetail = [failedStatus](const QVariantMap &error) {
+        *failedStatus = error.value("status").toInt();
+    };
+    request.onError = [this, failedStatus](const QString &error) {
+        finishRefreshFailure(error, m_refreshRestoring, refusedByServer(*failedStatus));
     };
     dispatchRequest(std::move(request));
 }
@@ -6537,7 +6492,7 @@ void ApiClient::beginRefresh(bool restoring) {
 void ApiClient::finishRefreshSuccess(const QJsonObject &response, bool restoring) {
     QString error;
     if (!applyTokenResponse(response, &error)) {
-        finishRefreshFailure(error, restoring);
+        finishRefreshFailure(error, restoring, false);
         return;
     }
 
@@ -6547,6 +6502,7 @@ void ApiClient::finishRefreshSuccess(const QJsonObject &response, bool restoring
     sessionRequest.attachAuthorization = true;
     sessionRequest.retryCount = 1;
     sessionRequest.generation = m_requestGeneration;
+    sessionRequest.timeLimitMs = m_renewalTimeLimitMs;
     sessionRequest.onSuccess = [this, restoring](const QJsonDocument &doc) {
         QString sessionError;
         if (!doc.isObject() || !applySessionResponse(doc.object(), &sessionError)) {
@@ -6554,24 +6510,33 @@ void ApiClient::finishRefreshSuccess(const QJsonObject &response, bool restoring
                 sessionError.isEmpty()
                     ? QStringLiteral("Unexpected account-session response.")
                     : sessionError,
-                restoring);
+                restoring,
+                false);
             return;
         }
         m_refreshInFlight = false;
         m_refreshRestoring = false;
         emit refreshInFlightChanged();
-        if (restoring) {
+        // After a renewal that got no answer the frames wait for a restore, whichever call
+        // brought the sign-in back.
+        const bool tellRestored = restoring || m_signInKeptUnanswered;
+        setSignInKeptUnanswered(false);
+        if (tellRestored) {
             emit sessionRestored();
         }
         replayPendingRequests();
     };
-    sessionRequest.onError = [this, restoring](const QString &sessionError) {
-        finishRefreshFailure(sessionError, restoring);
+    auto failedStatus = std::make_shared<int>(0);
+    sessionRequest.onErrorDetail = [failedStatus](const QVariantMap &error) {
+        *failedStatus = error.value("status").toInt();
+    };
+    sessionRequest.onError = [this, restoring, failedStatus](const QString &sessionError) {
+        finishRefreshFailure(sessionError, restoring, refusedByServer(*failedStatus));
     };
     dispatchRequest(std::move(sessionRequest));
 }
 
-void ApiClient::finishRefreshFailure(const QString &error, bool restoring) {
+void ApiClient::finishRefreshFailure(const QString &error, bool restoring, bool refused) {
     const QString detail = error.trimmed().isEmpty()
         ? QStringLiteral("This device was signed out.")
         : error.trimmed();
@@ -6581,6 +6546,20 @@ void ApiClient::finishRefreshFailure(const QString &error, bool restoring) {
     if (wasInFlight) {
         emit refreshInFlightChanged();
     }
+    if (!refused) {
+        // Nothing answered, the server failed (5xx), or its answer could not be read: the server
+        // did not turn the sign-in down, so it is kept (the keychain is not touched) and nobody
+        // is told it is over. Only this sign-in's access is let go, so that both frames' checks
+        // ask for a renewal again, and the requests that waited fail as before.
+        setSignInKeptUnanswered(true);
+        clearAuthenticationState(false);
+        failPendingRequests(detail);
+        if (restoring) {
+            emit sessionRestoreFailed(detail);
+        }
+        return;
+    }
+    setSignInKeptUnanswered(false);
     clearAuthenticationState(true);
     failPendingRequests(detail);
     if (restoring) {
@@ -6595,6 +6574,7 @@ void ApiClient::replayPendingRequests() {
     for (PendingRequest &request : pending) {
         if (request.generation != m_requestGeneration) {
             settleTicketRequest(request, true);
+            dropAccountRequest(request);
             continue;
         }
         dispatchRequest(std::move(request));
@@ -6616,8 +6596,10 @@ void ApiClient::failPendingRequests(const QString &error, bool dropped) {
             // request that was already on its way.
             PendingRequest untracked = request;
             untracked.ticket = 0;
+            untracked.account.reset();      // told below as dropped, not as failed
             emitRequestError(untracked, detail, error);
             settleTicketRequest(request, true);
+            dropAccountRequest(request);
             continue;
         }
         emitRequestError(request, detail, error);
@@ -6803,6 +6785,9 @@ void ApiClient::emitRequestError(
     const QVariantMap &errorDetail,
     const QString &message) {
     finishTicketRequest(request, [this, &request, &errorDetail, &message]() {
+        if (request.onErrorDetail) {
+            request.onErrorDetail(errorDetail);
+        }
         if (request.onError) {
             request.onError(message);
         }
@@ -6817,6 +6802,14 @@ void ApiClient::emitRequestError(
         emit requestFailedDetailed(request.path, errorDetail);
         emit requestFailed(request.path, message);
     });
+    if (request.account && !request.account->finished) {
+        // After the old signals. The status and code are those of the last answer to this
+        // press's requests (kept by noteAccountAnswer); the text is the record's only.
+        if (request.account->message.isEmpty()) {
+            request.account->message = message.left(500);
+        }
+        finishAccountRequest(request.account, false);
+    }
 }
 
 // The texts are kept with the list they were made from. That list shares its data with
@@ -6868,5 +6861,346 @@ void ApiClient::sendPlaybackSessionRequest(
             onError(message);
         }
     };
+    submitRequest(std::move(request));
+}
+
+// ---- the sign-in card's calls (declared at the end of ApiClient.h) ----
+
+namespace {
+constexpr int kServerCheckLimitMs = 8000;
+constexpr qint64 kServerCheckMaxBytes = 256 * 1024;
+
+// The shape every refusal of an Elixir server has: {"code": "...", "message": "..."}.
+bool isElixirErrorAnswer(const QByteArray &payload) {
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(payload, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    return obj.value("code").isString() && !obj.value("code").toString().trimmed().isEmpty()
+        && obj.value("message").isString();
+}
+
+// The keys of an Elixir server's health answer that every version of it sends
+// (elixir-server/src/http/handlers/health.rs): a text status, the environment, the time,
+// the database's state and the mDNS part, which carries the server's name.
+bool isElixirHealthAnswer(const QJsonDocument &doc) {
+    if (!doc.isObject()) {
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    return obj.value("status").isString()
+        && obj.value("environment").isString()
+        && obj.contains("timestamp_utc")
+        && obj.value("database").isObject()
+        && obj.value("mdns").isObject();
+}
+} // namespace
+
+quint64 ApiClient::signIn(const QString &email, const QString &password) {
+    const auto account = newAccountRequest(QStringLiteral("signIn"), true);
+    sendAccountSignIn(
+        QStringLiteral("/api/v1/auth/login"), email, password,
+        QStringLiteral("Unexpected login response."), account);
+    return account->id;
+}
+
+quint64 ApiClient::createAccount(const QString &email, const QString &password) {
+    const auto account = newAccountRequest(QStringLiteral("createAccount"), true);
+    sendAccountSignIn(
+        QStringLiteral("/api/v1/auth/signup"), email, password,
+        QStringLiteral("Unexpected signup response."), account);
+    return account->id;
+}
+
+quint64 ApiClient::askPasswordReset(const QString &email) {
+    const auto account = newAccountRequest(QStringLiteral("resetStart"), true);
+    sendPasswordResetStart(email, account);
+    return account->id;
+}
+
+quint64 ApiClient::finishPasswordReset(const QString &code, const QString &newPassword) {
+    const auto account = newAccountRequest(QStringLiteral("resetComplete"), true);
+    sendPasswordResetComplete(code, newPassword, account);
+    return account->id;
+}
+
+quint64 ApiClient::checkServer(const QString &address) {
+    const quint64 id = ++m_lastCardRequestId;
+    QVariantMap result{
+        {"address", address},
+        {"answered", false},
+        {"status", 0},
+        {"isElixir", false},
+        {"name", QString()},
+        {"error", QString()},
+        {"timedOut", false},
+    };
+    const QString base = normalizeBaseUrl(address);
+    if (base.isEmpty()) {
+        result.insert("error", QStringLiteral("The address is not valid."));
+        QMetaObject::invokeMethod(
+            this, [this, id, result]() { emit serverChecked(id, result); }, Qt::QueuedConnection);
+        return id;
+    }
+    QUrl url(base);
+    url.setPath(QStringLiteral("/health"));
+    // A request of its own: no sign-in sent, not among the requests a change of server or a
+    // sign-out drops, and not counted under a ticket.
+    QNetworkRequest networkRequest(url);
+    networkRequest.setAttribute(
+        QNetworkRequest::RedirectPolicyAttribute,
+        QNetworkRequest::ManualRedirectPolicy);
+    networkRequest.setRawHeader("Accept", "application/json");
+    qInfo() << "Server check GET" << url.toString(QUrl::FullyEncoded);
+    QNetworkReply *reply = m_manager.get(networkRequest);
+    reply->setReadBufferSize(kServerCheckMaxBytes + 1);
+    auto timedOut = std::make_shared<bool>(false);
+    auto tooBig = std::make_shared<bool>(false);
+    connect(reply, &QIODevice::readyRead, reply, [reply, tooBig]() {
+        if (reply->bytesAvailable() > kServerCheckMaxBytes) {
+            *tooBig = true;
+            reply->abort();
+        }
+    });
+    QTimer::singleShot(kServerCheckLimitMs, reply, [reply, timedOut]() {
+        if (!reply->isFinished()) {
+            *timedOut = true;
+            reply->abort();
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, id, result, timedOut, tooBig]() mutable {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray payload = reply->isOpen() && !*tooBig ? reply->readAll() : QByteArray();
+        const auto error = reply->error();
+        const QString errorText = reply->errorString();
+        reply->deleteLater();
+        qInfo() << "Server check answer status" << status << "error" << error;
+        if (*timedOut) {
+            result.insert("timedOut", true);
+            result.insert("error", QStringLiteral("No answer within 8 seconds."));
+            emit serverChecked(id, result);
+            return;
+        }
+        result.insert("status", status);
+        result.insert("answered", status > 0);
+        if (error != QNetworkReply::NoError) {
+            result.insert("error", errorText);
+        }
+        if (status >= 200 && status < 300 && !*tooBig) {
+            const QJsonDocument doc = QJsonDocument::fromJson(payload);
+            if (isElixirHealthAnswer(doc)) {
+                result.insert("isElixir", true);
+                result.insert("name", doc.object().value("mdns").toObject().value("name").toString().trimmed());
+            }
+        }
+        emit serverChecked(id, result);
+    });
+    return id;
+}
+
+bool ApiClient::signInKeptUnanswered() const { return m_signInKeptUnanswered; }
+
+int ApiClient::renewalTimeLimitMs() const { return m_renewalTimeLimitMs; }
+
+void ApiClient::setRenewalTimeLimitForTests(int ms) { m_renewalTimeLimitMs = std::max(1, ms); }
+
+void ApiClient::setSignInKeptUnanswered(bool value) {
+    if (m_signInKeptUnanswered == value) {
+        return;
+    }
+    m_signInKeptUnanswered = value;
+    emit signInKeptUnansweredChanged();
+}
+
+// The older calls use the same record with the number 0, so that both go the same way and
+// only the card's calls tell accountRequestFinished.
+std::shared_ptr<ApiClient::AccountRequest> ApiClient::newAccountRequest(const QString &kind, bool tracked) {
+    auto account = std::make_shared<AccountRequest>();
+    account->id = tracked ? ++m_lastCardRequestId : 0;
+    account->kind = kind;
+    return account;
+}
+
+// What the last answer to one of the record's requests said. A 2xx is judged readable or not
+// by the request's own handler.
+void ApiClient::noteAccountAnswer(const PendingRequest &request, int status, const QByteArray &payload) {
+    AccountRequest &account = *request.account;
+    account.status = status;
+    account.code.clear();
+    account.message.clear();
+    account.readable = false;
+    if (status > 0 && (status < 200 || status >= 300)) {
+        const QVariantMap error = parseApiErrorPayload(payload, QString(), status, request.path);
+        account.readable = isElixirErrorAnswer(payload);
+        if (account.readable) {
+            account.code = error.value("code").toString();
+            account.message = error.value("message").toString();
+        }
+    }
+}
+
+void ApiClient::finishAccountRequest(
+    const std::shared_ptr<AccountRequest> &account,
+    bool ok,
+    const QVariantMap &extra) {
+    if (!account || account->finished) {
+        return;
+    }
+    account->finished = true;
+    if (account->id == 0) {
+        return;
+    }
+    QVariantMap detail{
+        {"kind", account->kind},
+        {"stage", account->stage},
+        {"status", account->status},
+        {"code", account->code},
+        {"message", account->message},
+        {"answered", account->status > 0},
+        {"readable", account->readable},
+        {"cancelled", false},
+    };
+    for (auto it = extra.cbegin(); it != extra.cend(); ++it) {
+        detail.insert(it.key(), it.value());
+    }
+    const quint64 id = account->id;
+    // Later, never from inside the call that gave the number, and after the old signals.
+    QMetaObject::invokeMethod(
+        this, [this, id, ok, detail]() { emit accountRequestFinished(id, ok, detail); }, Qt::QueuedConnection);
+}
+
+// A request of the record was dropped (a change of server, a sign-out, a profile change).
+void ApiClient::dropAccountRequest(const PendingRequest &request) {
+    if (!request.account || request.account->finished) {
+        return;
+    }
+    AccountRequest &account = *request.account;
+    account.status = 0;
+    account.code.clear();
+    account.readable = false;
+    account.message = QStringLiteral("The request was dropped.");
+    finishAccountRequest(request.account, false, QVariantMap{{"cancelled", true}});
+}
+
+// What login() and signup() have always done, now with the record of the press.
+void ApiClient::sendAccountSignIn(
+    const QString &path,
+    const QString &email,
+    const QString &password,
+    const QString &unexpectedMessage,
+    const std::shared_ptr<AccountRequest> &account) {
+    QJsonObject body{{"email", email.trimmed()}, {"password", password}};
+    addClientSessionContext(body, true);
+    PendingRequest request;
+    request.method = "POST";
+    request.path = path;
+    request.body = body;
+    request.attachAuthorization = !isPublicAuthPath(path);
+    request.generation = m_requestGeneration;
+    request.account = account;
+    request.onSuccess = [this, account, unexpectedMessage](const QJsonDocument &doc) {
+        if (!doc.isObject()) {
+            emit loginFailed(unexpectedMessage);
+            account->message = unexpectedMessage;
+            finishAccountRequest(account, false);
+            return;
+        }
+        const QJsonObject obj = doc.object();
+        QString error;
+        if (!applyTokenResponse(obj, &error)) {
+            clearAuthenticationState(true);
+            emit loginFailed(error);
+            account->message = error;
+            finishAccountRequest(account, false);
+            return;
+        }
+        account->stage = QStringLiteral("session");
+        PendingRequest sessionRequest;
+        sessionRequest.method = "GET";
+        sessionRequest.path = QStringLiteral("/api/v1/auth/session");
+        sessionRequest.attachAuthorization = true;
+        sessionRequest.generation = m_requestGeneration;
+        sessionRequest.account = account;
+        sessionRequest.onSuccess = [this, account](const QJsonDocument &sessionDoc) {
+            QString sessionError;
+            if (!sessionDoc.isObject()
+                || !applySessionResponse(sessionDoc.object(), &sessionError)) {
+                const QString said = sessionError.isEmpty()
+                    ? QStringLiteral("Unexpected account-session response.")
+                    : sessionError;
+                clearAuthenticationState(true);
+                emit loginFailed(said);
+                account->message = said;
+                finishAccountRequest(account, false);
+                return;
+            }
+            setSignInKeptUnanswered(false);
+            emit loginSucceeded();
+            account->stage = QStringLiteral("request");     // "session" is for a check that failed
+            account->readable = true;
+            finishAccountRequest(account, true);
+        };
+        sessionRequest.onError = [this](const QString &sessionError) {
+            clearAuthenticationState(true);
+            emit loginFailed(sessionError);
+        };
+        submitRequest(std::move(sessionRequest));
+    };
+    request.onError = [this](const QString &error) { emit loginFailed(error); };
+    submitRequest(std::move(request));
+}
+
+void ApiClient::sendPasswordResetStart(const QString &email, const std::shared_ptr<AccountRequest> &account) {
+    PendingRequest request;
+    request.method = "POST";
+    request.path = QStringLiteral("/api/v1/auth/reset/start");
+    request.body = QJsonObject{{"email", email.trimmed()}};
+    request.attachAuthorization = !isPublicAuthPath(request.path);
+    request.generation = m_requestGeneration;
+    request.account = account;
+    request.onSuccess = [this, account](const QJsonDocument &doc) {
+        if (!doc.isObject()) {
+            emit passwordResetFailed("Reset response was not an object.");
+            account->message = QStringLiteral("Reset response was not an object.");
+            finishAccountRequest(account, false);
+            return;
+        }
+        const QJsonObject obj = doc.object();
+        const QString code = obj.value("token").toString();
+        const QString expiresAt = obj.value("expires_at").toString();
+        emit passwordResetStarted(code, expiresAt);
+        account->readable = !code.isEmpty() && !expiresAt.isEmpty();
+        finishAccountRequest(
+            account,
+            account->readable,
+            account->readable ? QVariantMap{{"resetCode", code}, {"expiresAt", expiresAt}} : QVariantMap());
+    };
+    request.onError = [this](const QString &error) { emit passwordResetFailed(error); };
+    submitRequest(std::move(request));
+}
+
+void ApiClient::sendPasswordResetComplete(
+    const QString &token,
+    const QString &newPassword,
+    const std::shared_ptr<AccountRequest> &account) {
+    PendingRequest request;
+    request.method = "POST";
+    request.path = QStringLiteral("/api/v1/auth/reset/complete");
+    request.body = QJsonObject{{"token", token.trimmed()}, {"new_password", newPassword}};
+    request.attachAuthorization = !isPublicAuthPath(request.path);
+    request.generation = m_requestGeneration;
+    request.account = account;
+    // The server answers a reset that worked with the plain word "ok".
+    request.acceptPlainOk = true;
+    request.onSuccess = [this, account](const QJsonDocument &doc) {
+        emit passwordResetCompleted();
+        // Only the plain "ok" reaches here as an empty document; any JSON 2xx is told as
+        // completed, as it always was, but is not the Elixir server's own answer.
+        account->readable = doc.isNull();
+        finishAccountRequest(account, account->readable);
+    };
+    request.onError = [this](const QString &error) { emit passwordResetFailed(error); };
     submitRequest(std::move(request));
 }

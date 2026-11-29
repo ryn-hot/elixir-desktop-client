@@ -6,6 +6,8 @@ import Elixir.Testing 1.0
 import "../../src/qml/glasshouse" as Glasshouse
 import "../../src/qml/components" as Classic
 import "../../src/qml/views" as Views
+import "../../src/qml/glasshouse/welcome" as Welcome
+import "support" as Support
 
 // The Glasshouse frame: where each sidebar entry leads, that pages are kept when you leave them,
 // that sign-in, setup and both players take the whole window, and that the sign-in, playback
@@ -23,6 +25,8 @@ TestCase {
         property string authToken: "token"
         property bool hasRefreshToken: false
         property bool refreshInFlight: false
+        // True after a renewal of the kept sign-in got no answer: the kept sign-in is still held.
+        property bool signInKeptUnanswered: false
         property string baseUrl: "http://192.168.1.20:44301"
         property string activeProfileName: ""
         property var networkProtectionStatus: ({})
@@ -114,6 +118,7 @@ TestCase {
         property StackView stackView: null
         property string sectionFilter: "all"
         property string notice: ""
+        property string noticeKind: ""
         property var liveModel: null
         property var client: null
         property var playerController: null
@@ -169,6 +174,7 @@ TestCase {
         apiClient.authToken = "token"
         apiClient.hasRefreshToken = false
         apiClient.refreshInFlight = false
+        apiClient.signInKeptUnanswered = false
         apiClient.baseUrl = "http://192.168.1.20:44301"
         apiClient.activeProfileName = ""
         apiClient.networkProtectionStatus = ({})
@@ -1338,7 +1344,8 @@ TestCase {
         apiClient.baseUrl = "http://192.168.1.20:44301"
     }
 
-    // The app's requests have no time limit, so the wait for a stored sign-in has its own.
+    // The wait for a stored sign-in has its own end. When it ends with nothing under way and
+    // nothing kept unanswered, the stored sign-in is given up.
     function test_a_stored_sign_in_that_never_comes_ends_on_the_sign_in_page() {
         var frame = withRebuiltSettings()
         frame.storedSignInWait = 120
@@ -1351,18 +1358,581 @@ TestCase {
         tryCompare(apiClient, "refreshes", 1)
         verify(frame.resetWaiting)
         compare(frame.topName, "settingsPage")
+        apiClient.refreshInFlight = false                    // the renewal is no longer out, and kept nothing
         apiClient.dropped = 0
         tryCompare(frame, "topName", "connectView", 2000)    // nothing came: the sign-in page after all
         verify(!frame.resetWaiting)
         compare(Object.keys(frame.stacks).length, 1)
-        // The request for the stored sign-in was dropped, so its answer cannot come later and
-        // replace a sign-in that someone makes by hand on the sign-in page meanwhile.
+        // The stored sign-in is dropped, so nothing of it can come later and replace a sign-in
+        // that someone makes by hand on the sign-in page meanwhile.
         compare(apiClient.dropped, 1)
         verify(!apiClient.refreshInFlight)
         apiClient.authToken = "by-hand"
         compare(frame.pagesServer, "http://192.168.1.99:44301")
         compare(apiClient.authToken, "by-hand")
         apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    // A renewal that got no answer keeps the sign-in (the client says so). The wait still ends,
+    // but the frame does not sign that server out: the sign-in page says the server isn't
+    // answering, and the half-minute check brings the person in when it is back.
+    function test_a_stored_sign_in_that_got_no_answer_is_kept_when_the_wait_ends() {
+        var frame = withRebuiltSettings()
+        frame.storedSignInWait = 120
+        frame.open("settings")
+        settle(frame)
+        apiClient.hasRefreshToken = true
+        apiClient.refreshes = 0
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)
+        verify(frame.resetWaiting)
+        apiClient.refreshInFlight = false                    // the renewal ended without an answer
+        apiClient.signInKeptUnanswered = true
+        apiClient.dropped = 0
+        tryCompare(frame, "topName", "connectView", 2000)
+        verify(!frame.resetWaiting)
+        compare(Object.keys(frame.stacks).length, 1)
+        compare(apiClient.dropped, 0, "the kept sign-in was thrown away")
+        verify(apiClient.hasRefreshToken)
+        compare(frame.topItem.notice, "")
+        compare(frame.topItem.noticeKind, "")
+        frame.maintainAuth()                                 // the half-minute check asks again
+        compare(apiClient.refreshes, 2)
+        apiClient.signInKeptUnanswered = false               // the server is back
+        apiClient.authToken = "token-there"
+        apiClient.sessionRestored()
+        tryCompare(frame, "topName", "marketplaceSetupView")
+        compare(Object.keys(frame.stacks).length, 1)
+        compare(frame.pagesServer, "http://192.168.1.99:44301")
+        apiClient.hasRefreshToken = false
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    // R-1. The wait ends while the renewal is still out (a server that says nothing; the
+    // client's own limit for a renewal is longer than this wait): the stored sign-in is not thrown
+    // away. The sign-in page shows, and shows its own wait for that renewal.
+    function test_a_stored_sign_in_still_on_its_way_when_the_wait_ends_is_kept() {
+        var frame = withRebuiltSettings()
+        frame.open("settings")
+        settle(frame)
+        apiClient.hasRefreshToken = true
+        apiClient.refreshes = 0
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)
+        verify(frame.resetWaiting)
+        verify(apiClient.refreshInFlight)                    // the renewal is out, and stays out
+        var waitTimer = child(frame, "storedSignInTimer")
+        verify(waitTimer.running)
+        apiClient.dropped = 0
+        waitTimer.stop()
+        waitTimer.triggered()                                // the wait ends
+        compare(frame.topName, "connectView")
+        verify(!frame.resetWaiting)
+        compare(Object.keys(frame.stacks).length, 1)
+        compare(apiClient.dropped, 0, "the renewal still out was dropped and the kept sign-in thrown away")
+        verify(apiClient.refreshInFlight)
+        verify(apiClient.hasRefreshToken)
+        compare(frame.topItem.noticeKind, "")
+        // It comes back: the sign-in page's own road from here (the frame clears nothing more).
+        apiClient.authToken = "token-there"
+        compare(frame.pagesServer, "http://192.168.1.99:44301")
+        apiClient.hasRefreshToken = false
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    // R-2. The half-minute check asks for no renewal while the sign-in page has a press of its
+    // own under way: two sign-ins never race. A sign-in page without a store is not busy.
+    Component {
+        id: busyConnectPage
+        Page {
+            objectName: "connectView"
+            readonly property QtObject store: QtObject { property string busy: "signin" }
+        }
+    }
+    function test_the_half_minute_check_waits_for_a_press_on_the_sign_in_page() {
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = true
+        apiClient.signInKeptUnanswered = true
+        var frame = makeFrame(Object.assign({}, standIns, { connect: busyConnectPage }))
+        compare(frame.topName, "connectView")
+        var poll = child(frame, "authExpiryPoll")
+        verify(poll.running)
+        apiClient.refreshes = 0
+        poll.triggered()
+        compare(apiClient.refreshes, 0, "a renewal was asked for under a press")
+        frame.topItem.store.busy = "create"
+        poll.triggered()
+        compare(apiClient.refreshes, 0)
+        frame.topItem.store.busy = ""                        // the press is over
+        poll.triggered()
+        compare(apiClient.refreshes, 1)
+        apiClient.refreshInFlight = false
+        // The plain stand-in has no store: not busy.
+        var plain = makeFrame()
+        compare(plain.topName, "connectView")
+        apiClient.refreshes = 0
+        child(plain, "authExpiryPoll").triggered()
+        compare(apiClient.refreshes, 1)
+        apiClient.refreshInFlight = false
+        apiClient.hasRefreshToken = false
+    }
+
+    // ---- the Welcome page ----
+
+    function test_the_sign_in_page_is_the_welcome_page() {
+        var frame = makeFrame()
+        compare(frame.defaultPageSources.connect, "welcome/WelcomePage.qml")
+        compare(frame.defaultPageSources.setup, "../views/InitialHomeView.qml")    // the first-run page stays classic
+        compare(frame.defaultPageSources.player, "player/PlayerPage.qml")
+        var warmed = frame.pagesToWarm.map(function(url) { return String(url) })
+        verify(warmed.some(function(url) { return url.endsWith("/glasshouse/welcome/WelcomePage.qml") }),
+               "the Welcome page is not read ahead")
+    }
+
+    function test_the_sign_in_page_is_told_the_kind_of_its_notice() {
+        apiClient.authToken = ""
+        var frame = makeFrame()
+        compare(frame.topItem.notice, "")                    // a start with nothing kept: no notice
+        compare(frame.topItem.noticeKind, "")
+        // Signed in by hand; the page opens the setup check.
+        apiClient.authToken = "by-hand"
+        frame.navigationStack.clear()
+        frame.navigationStack.push(setupPage, { stackView: frame.navigationStack })
+        settle(frame)
+        // The server ends the sign-in, in the client's order: the key goes first, then the word.
+        apiClient.authToken = ""
+        apiClient.authExpired("invalid or expired token")
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.topItem.notice, "invalid or expired token")
+        compare(frame.topItem.noticeKind, "signedOut")
+        // R-4. The online account's sign-in running out while the sign-in page shows: the page is
+        // handed the notice in place, not built again, so nothing on it is lost.
+        var page = frame.topItem
+        page.note = "typed"
+        controlPlaneClient.authExpired("")
+        compare(sessionManager.controlPlaneCleared, 1)
+        compare(frame.authNotice, "Control plane session expired.")
+        compare(frame.authNoticeKind, "online")
+        settle(frame)
+        verify(frame.topItem === page, "the sign-in page was built again")
+        compare(page.note, "typed")
+        compare(page.notice, "Control plane session expired.")
+        compare(page.noticeKind, "online")
+        compare(Object.keys(frame.stacks).length, 1)
+        // And in the stand-ins' order, the word first and the frame clearing the key itself.
+        apiClient.authToken = "again"
+        frame.navigationStack.clear()
+        frame.navigationStack.push(setupPage, { stackView: frame.navigationStack })
+        settle(frame)
+        apiClient.authExpired("")
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.topItem.notice, "Session expired. Please sign in again.")
+        compare(frame.topItem.noticeKind, "signedOut")
+    }
+
+    // A2-8. The online account's note handed in place is cleared first and then set, so the
+    // page hears it also when the same note comes a second time.
+    Component {
+        id: countingConnectPage
+        Page {
+            objectName: "connectView"
+            property string notice: ""
+            property string noticeKind: ""
+            property var handed: []
+            property var kindsHanded: []
+            onNoticeChanged: handed = handed.concat([notice])
+            onNoticeKindChanged: kindsHanded = kindsHanded.concat([noticeKind])
+        }
+    }
+    function test_the_same_online_note_handed_twice_is_heard_twice() {
+        apiClient.authToken = ""
+        var frame = makeFrame(Object.assign({}, standIns, { connect: countingConnectPage }))
+        compare(frame.topName, "connectView")
+        var page = frame.topItem
+        controlPlaneClient.authExpired("")
+        compare(page.notice, "Control plane session expired.")
+        compare(page.noticeKind, "online")
+        var once = page.handed.filter(function(one) { return one === "Control plane session expired." }).length
+        var kindOnce = page.kindsHanded.filter(function(one) { return one === "online" }).length
+        compare(once, 1)
+        compare(kindOnce, 1)
+        controlPlaneClient.authExpired("")
+        settle(frame)
+        verify(frame.topItem === page, "the sign-in page was built again")
+        compare(page.handed.filter(function(one) { return one === "Control plane session expired." }).length, 2,
+                "the same note a second time is not heard")
+        compare(page.kindsHanded.filter(function(one) { return one === "online" }).length, 2)
+        compare(page.notice, "Control plane session expired.")
+        compare(page.noticeKind, "online")
+    }
+
+    function test_a_notice_goes_at_a_sign_in_that_worked() {
+        var frame = frameOnHome()
+        apiClient.authExpired("Your session ended.")
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.topItem.noticeKind, "signedOut")
+        apiClient.authToken = "by-hand"                      // signed in by hand on the sign-in page
+        compare(frame.authNotice, "")
+        compare(frame.authNoticeKind, "")
+        frame.navigationStack.clear()
+        frame.navigationStack.push(setupPage, { stackView: frame.navigationStack })
+        settle(frame)
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        sessionManager.clearAuth()                           // "Sign out…" later: the old notice does not come back
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.topItem.notice, "")
+        compare(frame.topItem.noticeKind, "")
+    }
+
+    function test_an_online_account_notice_from_while_signed_in_does_not_come_back() {
+        var frame = frameOnHome()
+        controlPlaneClient.authExpired("")
+        compare(frame.authNoticeKind, "online")
+        sessionManager.clearAuth()                           // "Sign out…" some time later
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.topItem.notice, "")
+        compare(frame.topItem.noticeKind, "")
+    }
+
+    // The page draws its own ground under the window's buttons and the frame draws nothing over
+    // it there. Over the sign-in page a strip lies above the pages there, only to move the
+    // window: its DragHandler takes no press for itself, so a press in the strip still reaches
+    // what lies beneath (the hills; the card keeps clear of the strip).
+    function test_the_welcome_page_runs_under_the_window_buttons() {
+        apiClient.authToken = ""
+        var frame = makeFrame()
+        frame.titleBarInset = 32
+        var pages = child(frame, "glasshousePages")
+        compare(pages.y, 0)
+        compare(pages.height, frame.height)
+        verify(!child(frame, "glasshouseTitleStrip").visible)
+        var drag = child(frame, "glasshouseTitleDrag")
+        verify(drag.visible)
+        compare(drag.y, 0)
+        compare(drag.height, 32)
+        compare(drag.width, frame.width)
+        compare(drag.children.length, 0)                     // it holds no item: nothing drawn
+        verify(frame.children.indexOf(drag) > frame.children.indexOf(pages), "the strip is not above the pages")
+        waitForRendering(frame)
+        var image = grabImage(frame)
+        compare(String(image.pixel(100, 16)), String(image.pixel(100, 400)),
+                "the frame draws something over the page in the strip")
+        // A press in the strip is not kept from the page.
+        var page = frame.topItem
+        compare(page.presses, 0)
+        mouseClick(testWindow, frame.width / 2, 16)
+        compare(page.presses, 1)
+
+        // Only over the sign-in page: the first-run page starts below the strip, and no strip is there.
+        apiClient.authToken = "by-hand"
+        frame.navigationStack.clear()
+        frame.navigationStack.push(setupPage, { stackView: frame.navigationStack })
+        settle(frame)
+        compare(frame.topName, "marketplaceSetupView")
+        compare(pages.y, 32)
+        verify(!drag.visible)
+        // Off the Mac (no title bar over the frame) there is no strip at all.
+        apiClient.authToken = ""
+        apiClient.authExpired("")
+        tryCompare(frame, "topName", "connectView")
+        verify(drag.visible)
+        frame.titleBarInset = 0
+        verify(!drag.visible)
+    }
+
+    // The real Welcome page in the frame, on the Welcome stand-ins (the frame's own stand-in
+    // client lacks the calls the page makes): it takes what the frame hands it, and after the
+    // server ends a sign-in the page built again is told the kind of the notice and says its
+    // own words for it. No warning of any kind.
+    property var welcomeClient: null
+    property var welcomeSession: null
+    property var welcomeDiscovery: null
+    property var welcomeOnline: null
+    Component { id: welcomeClientMaker; Support.WelcomeClient { signal requestFinished(double ticket, bool ok, var result) } }
+    Component { id: welcomeSessionMaker; Support.WelcomeSession {} }
+    Component { id: welcomeDiscoveryMaker; Support.WelcomeDiscovery {} }
+    Component { id: welcomeOnlineMaker; Support.WelcomeOnline {} }
+    Component {
+        id: realWelcomePage
+        Welcome.WelcomePage {
+            api: testCase.welcomeClient
+            session: testCase.welcomeSession
+            discovery: testCase.welcomeDiscovery
+            online: testCase.welcomeOnline
+            // The first-run page the page opens after a sign-in, by its name: the classic one would
+            // ask the frame's stand-in client for what it lacks.
+            Component.onCompleted: store.setupPage = testCase.setupStandIn
+        }
+    }
+    readonly property url setupStandIn: "data:text/plain;charset=utf-8,import QtQuick%3B Item { objectName: 'marketplaceSetupView'%3B property var stackView: null }"
+    // In the app the frame and the page read one client. Here the frame reads this test's own
+    // stand-in and the page the Welcome one, so what the frame hears of a sign-in and of a
+    // renewal is passed on, in the app's order: made before the page, the frame hears first.
+    // The renewal's state is copied as it is when the mirror begins.
+    property bool mirrored: false
+    onMirroredChanged: if (mirrored) mirrorRenewal()
+    function mirrorRenewal() {
+        apiClient.refreshInFlight = testCase.welcomeClient.refreshInFlight === true
+        apiClient.signInKeptUnanswered = testCase.welcomeClient.signInKeptUnanswered === true
+        apiClient.hasRefreshToken = testCase.welcomeClient.hasRefreshToken === true
+    }
+    Connections {
+        target: testCase.mirrored ? testCase.welcomeClient : null
+        function onAuthTokenChanged() { apiClient.authToken = String(testCase.welcomeClient.authToken || "") }
+        function onSessionRestored() { apiClient.sessionRestored() }
+        function onRefreshInFlightChanged() { apiClient.refreshInFlight = testCase.welcomeClient.refreshInFlight === true }
+        function onSignInKeptUnansweredChanged() { apiClient.signInKeptUnanswered = testCase.welcomeClient.signInKeptUnanswered === true }
+        function onHasRefreshTokenChanged() { apiClient.hasRefreshToken = testCase.welcomeClient.hasRefreshToken === true }
+        function onAuthExpired(message) { apiClient.authExpired(message) }
+    }
+    function standWelcome(options, before) {
+        welcomeClient = createTemporaryObject(welcomeClientMaker, testCase)
+        welcomeSession = createTemporaryObject(welcomeSessionMaker, testCase)
+        welcomeDiscovery = createTemporaryObject(welcomeDiscoveryMaker, testCase)
+        welcomeOnline = createTemporaryObject(welcomeOnlineMaker, testCase)
+        welcomeClient.session = welcomeSession
+        welcomeOnline.session = welcomeSession
+        welcomeSession.client = welcomeClient
+        welcomeSession.online = welcomeOnline
+        welcomeSession.discovery = welcomeDiscovery
+        welcomeSession.setUp(options)
+        if (before) {
+            before()
+        }
+    }
+    function leaveWelcome(frame) {
+        mirrored = false
+        // The page goes before the stand-ins it reads.
+        frame.destroy()
+        wait(0)
+        welcomeClient = null
+        welcomeSession = null
+        welcomeDiscovery = null
+        welcomeOnline = null
+    }
+    function cardShows(page) {
+        tryVerify(function() { return page.card.liveFace !== null && !page.card.changing }, 3000, "the card shows its face")
+    }
+    function textInputOf(field) {
+        var found = null
+        function walk(item) {
+            if (found !== null) return
+            if (item !== field && item.cursorPosition !== undefined && item.echoMode !== undefined) { found = item; return }
+            for (var i = 0; i < item.children.length; ++i) walk(item.children[i])
+        }
+        walk(field)
+        verify(found !== null, "the field's text input")
+        return found
+    }
+    // Counts the first-run pages put on top from now on.
+    function countSetups(frame) {
+        var counter = { setups: 0 }
+        frame.topNameChanged.connect(function() {
+            if (frame.topName === "marketplaceSetupView") counter.setups += 1
+        })
+        return counter
+    }
+    function test_the_real_welcome_page_in_the_frame() {
+        failOnWarning(/./)
+        welcomeClient = createTemporaryObject(welcomeClientMaker, testCase)
+        welcomeSession = createTemporaryObject(welcomeSessionMaker, testCase)
+        welcomeDiscovery = createTemporaryObject(welcomeDiscoveryMaker, testCase)
+        welcomeOnline = createTemporaryObject(welcomeOnlineMaker, testCase)
+        welcomeClient.session = welcomeSession
+        welcomeOnline.session = welcomeSession
+        welcomeSession.client = welcomeClient
+        welcomeSession.online = welcomeOnline
+        welcomeSession.discovery = welcomeDiscovery
+        welcomeSession.setUp({ baseUrl: "http://192.0.2.10:44301", email: "sam@example.test" })
+        apiClient.authToken = ""
+        var frame = makeFrame(Object.assign({}, standIns, { connect: realWelcomePage }))
+        compare(frame.topName, "connectView")
+        var page = frame.topItem
+        compare(page.objectName, "connectView")
+        verify(page.stackView === frame.navigationStack)
+        compare(page.notice, "")
+        compare(page.noticeKind, "")
+        compare(page.topInset, frame.topInset)
+        tryVerify(function() { return page.card.liveFace !== null && !page.card.changing }, 3000, "the card shows its face")
+        compare(page.card.liveFace.objectName, "signInFace")
+        verify(findChild(page, "connectSignIn") !== null)
+        // The server ends a sign-in: the frame builds the page again, with the notice and its kind.
+        apiClient.authExpired("invalid or expired token")
+        tryVerify(function() { return frame.topItem !== page && frame.topName === "connectView" })
+        page = frame.topItem
+        compare(page.notice, "invalid or expired token")
+        compare(page.noticeKind, "signedOut")
+        tryVerify(function() { return page.card.liveFace !== null && !page.card.changing }, 3000)
+        compare(page.card.noticeWords, "You were signed out. Sign in again to carry on.")
+        verify(findChild(page, "welcomeNotice").visible)
+        // The page goes before the stand-ins it reads.
+        frame.destroy()
+        wait(0)
+        welcomeClient = null
+        welcomeSession = null
+        welcomeDiscovery = null
+        welcomeOnline = null
+    }
+
+    // T-6. The real page in the real frame, signed in by hand to the end: today's three calls
+    // once (the library asked for, the stack cleared, the first-run page pushed), the frame's
+    // notice cleared, one first-run page.
+    function test_the_real_welcome_page_signs_in_by_hand_in_the_frame() {
+        failOnWarning(/./)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        standWelcome({ baseUrl: "http://192.0.2.10:44301", email: "sam@example.test" })
+        apiClient.authToken = ""
+        mirrored = true
+        var frame = makeFrame(Object.assign({}, standIns, { connect: realWelcomePage }))
+        apiClient.authExpired("invalid or expired token")         // the server had ended the last one
+        compare(frame.authNoticeKind, "signedOut")
+        var page = frame.topItem
+        compare(page.noticeKind, "signedOut")
+        cardShows(page)
+        var counter = countSetups(frame)
+        var input = textInputOf(findChild(page, "connectAccountPassword"))
+        page.card.reveal(input)
+        waitForRendering(page)
+        mouseClick(input)
+        verify(input.activeFocus, "the password field has the keyboard")
+        keyClick("l"); keyClick("a"); keyClick("m"); keyClick("p")
+        keyClick(Qt.Key_Return)
+        compare(page.store.busy, "signin")
+        var out = welcomeClient.outstanding("signIn")
+        compare(out.length, 1)
+        verify(welcomeClient.signInWorks(out[0]))
+        welcomeClient.deliver()
+        compare(apiClient.authToken !== "", true)
+        compare(frame.authNotice, "")
+        compare(frame.authNoticeKind, "")
+        var moment = findChild(page, "signedInMoment")
+        verify(moment !== null)
+        tryCompare(moment, "running", true)
+        compare(frame.topName, "connectView", "\"Signed in\" for a moment first")
+        moment.stop()
+        moment.triggered()
+        settle(frame)
+        compare(frame.topName, "marketplaceSetupView")
+        verify(frame.topItem.note === undefined, "the page's own first-run page")
+        compare(frame.navigationStack.depth, 1)
+        compare(Object.keys(frame.stacks).length, 1)
+        compare(counter.setups, 1)
+        compare(welcomeClient.called("fetchLibrary"), 1)
+        compare(welcomeClient.called("logout"), 0)
+        compare(frame.authNotice, "")
+        compare(frame.authNoticeKind, "")
+        leaveWelcome(frame)
+    }
+
+    // T-6. A kept sign-in brought back while the card shows: the frame opens the app, once, and
+    // the page does not open it a second time.
+    function test_the_real_welcome_page_with_a_kept_sign_in_brought_back_in_the_frame() {
+        failOnWarning(/./)
+        standWelcome({ baseUrl: "http://192.0.2.10:44301", email: "sam@example.test", kept: ["http://192.0.2.10:44301"] },
+                     function() { welcomeClient.restoreSession() })          // as the app does at its start
+        apiClient.authToken = ""
+        mirrored = true
+        var frame = makeFrame(Object.assign({}, standIns, { connect: realWelcomePage }))
+        var page = frame.topItem
+        compare(page.objectName, "connectView")
+        cardShows(page)
+        compare(page.store.restoring, true)
+        var counter = countSetups(frame)
+        verify(welcomeClient.restoreWorks())
+        welcomeClient.deliver()
+        settle(frame)
+        compare(frame.topName, "marketplaceSetupView")
+        verify(frame.topItem.note !== undefined, "the frame's own first-run page")
+        compare(counter.setups, 1)
+        compare(frame.navigationStack.depth, 1)
+        compare(Object.keys(frame.stacks).length, 1)
+        // Every late turn of the page's own (its look for a sign-in comes a turn later) has run.
+        wait(50)
+        compare(counter.setups, 1)
+        compare(welcomeClient.called("fetchLibrary"), 0, "the page opened the app a second time")
+        compare(frame.topName, "marketplaceSetupView")
+        leaveWelcome(frame)
+    }
+
+    // R-4. The online account's sign-in runs out while the real page shows: the page is handed
+    // the notice in place and says its words for it; what was typed stays, and the page asks
+    // nothing again.
+    function test_the_real_welcome_page_is_handed_the_online_notice_in_place() {
+        failOnWarning(/./)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        standWelcome({ baseUrl: "http://192.0.2.10:44301", email: "sam@example.test" })
+        apiClient.authToken = ""
+        var frame = makeFrame(Object.assign({}, standIns, { connect: realWelcomePage }))
+        var page = frame.topItem
+        cardShows(page)
+        var input = textInputOf(findChild(page, "connectAccountPassword"))
+        page.card.reveal(input)
+        waitForRendering(page)
+        mouseClick(input)
+        verify(input.activeFocus)
+        keyClick("l"); keyClick("a"); keyClick("m"); keyClick("p")
+        var asked = welcomeClient.calls.length
+        var looked = welcomeDiscovery.calls.length
+        controlPlaneClient.authExpired("")
+        compare(frame.authNoticeKind, "online")
+        settle(frame)
+        verify(frame.topItem === page, "the sign-in page was built again")
+        compare(page.noticeKind, "online")
+        cardShows(page)
+        compare(page.card.noticeWords, page.text.noticeWords("online"))
+        verify(page.card.noticeWords !== "")
+        compare(input.text.length, 4, "what was typed is lost")
+        compare(welcomeClient.calls.length, asked, "the page asked again")
+        compare(welcomeDiscovery.calls.length, looked, "the page looked again")
+        leaveWelcome(frame)
+    }
+
+    // C2-6. A press held on the real page under a renewal of the kept sign-in, and the server
+    // refuses that renewal: the frame builds the sign-in page again with its signed-out note.
+    // Nothing is sent from the page that goes, also not a turn or two later, and one sign-in
+    // page is left, with the note.
+    function test_the_real_welcome_page_drops_a_held_press_when_the_renewal_is_refused() {
+        failOnWarning(/./)
+        standWelcome({ baseUrl: "http://192.0.2.10:44301", email: "sam@example.test", kept: ["http://192.0.2.10:44301"] },
+                     function() { welcomeClient.restoreSession() })          // as the app does at its start
+        apiClient.authToken = ""
+        mirrored = true
+        compare(apiClient.refreshInFlight, true, "the renewal's state reaches the frame")
+        compare(apiClient.hasRefreshToken, true)
+        var frame = makeFrame(Object.assign({}, standIns, { connect: realWelcomePage }))
+        var page = frame.topItem
+        compare(page.objectName, "connectView")
+        cardShows(page)
+        verify(welcomeClient.restoreUnanswered())
+        compare(apiClient.signInKeptUnanswered, true)
+        compare(page.store.noticeShown, "keptUnanswered")
+        welcomeClient.refreshAuth()                                           // the frame's half-minute check
+        compare(apiClient.refreshInFlight, true)
+        page.store.typePassword("correct horse")
+        page.store.signIn()
+        compare(page.store.busy, "signin", "the press is held")
+        compare(welcomeClient.called("signIn"), 0)
+        verify(welcomeClient.restoreRefused())
+        compare(apiClient.hasRefreshToken, false)
+        tryVerify(function() { return frame.topItem !== page && frame.topName === "connectView" }, 3000,
+                  "the sign-in page is built again")
+        wait(0)
+        wait(0)
+        compare(welcomeClient.called("signIn"), 0, "nothing sent from the page that went")
+        var fresh = frame.topItem
+        compare(fresh.noticeKind, "signedOut")
+        compare(fresh.store.busy, "")
+        compare(frame.navigationStack.depth, 1)
+        compare(Object.keys(frame.stacks).length, 1)
+        cardShows(fresh)
+        compare(fresh.card.noticeWords, "You were signed out. Sign in again to carry on.")
+        compare(welcomeClient.called("signIn"), 0)
+        leaveWelcome(frame)
     }
 
     function test_a_press_in_the_sidebar_while_a_stored_sign_in_is_waited_for_goes_to_the_sign_in_page() {
@@ -1403,7 +1973,7 @@ TestCase {
     function test_the_big_pages_are_read_in_the_background_after_sign_in() {
         var frame = frameOnHome()
         compare(frame.warmedPages.length, 0)                 // not at once: the app starts first
-        tryVerify(function() { return frame.warmedPages.length === 6 }, 4000)   // a title, Settings, Downloads, review, Find & Add, the player
+        tryVerify(function() { return frame.warmedPages.length === 7 }, 4000)   // a title, Settings, Downloads, review, Find & Add, the player, Welcome
         for (var i = 0; i < frame.warmedPages.length; ++i) {
             var page = frame.warmedPages[i]
             tryVerify(function() { return page.status !== Component.Loading }, 8000)

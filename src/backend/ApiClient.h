@@ -13,6 +13,7 @@
 #include <QUrl>
 #include <QVariant>
 #include <functional>
+#include <memory>
 
 class QJsonDocument;
 class QNetworkReply;
@@ -127,6 +128,7 @@ class ApiClient : public QObject {
     Q_PROPERTY(QVariantMap acquisitionReviewDetail READ acquisitionReviewDetail NOTIFY acquisitionReviewDetailChanged)
     Q_PROPERTY(QVariantMap acquisitionSubscriptionCoverage READ acquisitionSubscriptionCoverage NOTIFY acquisitionSubscriptionCoverageChanged)
     Q_PROPERTY(bool acquisitionReviewLoading READ acquisitionReviewLoading NOTIFY acquisitionReviewLoadingChanged)
+    Q_PROPERTY(bool signInKeptUnanswered READ signInKeptUnanswered NOTIFY signInKeptUnansweredChanged)
 
 public:
     explicit ApiClient(QObject *parent = nullptr);
@@ -723,6 +725,7 @@ private:
     using SuccessHandler = std::function<void(const QJsonDocument &)>;
     using ErrorHandler = std::function<void(const QString &)>;
 
+    struct AccountRequest;
     struct PendingRequest {
         QString method;
         QString path;
@@ -739,6 +742,15 @@ private:
         // Set only for requests about one playback session: a 401 is about that session, never
         // a reason to sign out. Runs instead of onSuccess when the session is gone.
         std::function<void()> onPlaybackSessionGone;
+        // Runs just before onError with the whole error: status, code and message.
+        std::function<void(const QVariantMap &)> onErrorDetail;
+        // A request of the sign-in card: told once how it ended (see the end of this class).
+        std::shared_ptr<AccountRequest> account;
+        // The server's plain "ok" (a JSON string, which QJsonDocument cannot hold) is a success.
+        bool acceptPlainOk = false;
+        // At most this long, then ended as nothing answered (status 0). 0: no limit. Only the
+        // two requests of a renewal of the kept sign-in have one.
+        int timeLimitMs = 0;
     };
 
     QString normalizeBaseUrl(const QString &value) const;
@@ -822,7 +834,9 @@ private:
         const QString &path, const QJsonObject &body, const QString &notObjectMessage);
     void beginRefresh(bool restoring = false);
     void finishRefreshSuccess(const QJsonObject &response, bool restoring);
-    void finishRefreshFailure(const QString &error, bool restoring);
+    // refused: the server turned the renewal down (400, 401 or 403). Otherwise the kept sign-in
+    // stays and signInKeptUnanswered turns true.
+    void finishRefreshFailure(const QString &error, bool restoring, bool refused = true);
     void replayPendingRequests();
     void failPendingRequests(const QString &error, bool dropped = false);
     void cancelOutstandingRequests(const QString &reason);
@@ -1042,4 +1056,81 @@ public:
 private:
     QStringList m_mediaAcquisitionItemTexts;
     QVariantList m_mediaAcquisitionItemTextsOf;     // the list the texts were made from
+
+    // The sign-in card's calls. Each does what the older call beside it does (login, signup,
+    // startPasswordReset, completePasswordReset), with every old signal as before, and gives
+    // back a number, never 0, new for each call. Exactly one accountRequestFinished comes for
+    // that number, after the old signals, and never before the call has returned; also when
+    // the request is dropped (a change of server, a sign-out). detail holds:
+    //     kind       "signIn", "createAccount", "resetStart" or "resetComplete"
+    //     stage      "request", or "session" when the check after a sign-in failed
+    //     status     the HTTP status of the answer, 0 when nothing answered
+    //     code       the server's own code word, "" when it gave none
+    //     message    the server's or Qt's text, for the record only
+    //     answered   an HTTP answer came
+    //     readable   the answer was what an Elixir server sends for that request
+    //     cancelled  the request was dropped before it ended
+    //     resetCode, expiresAt   for a reset's start that worked only
+    // ok is true for a sign-in or an account creation only when the session check succeeded
+    // too; for a reset only when the server's own answer came.
+    // checkServer asks GET <address>/health by itself, outside the app's sign-in and requests,
+    // for at most 8 seconds. One serverChecked per number; result holds address (as asked),
+    // answered, status, isElixir, name (the server's mdns.name, "" when none), error (Qt's text,
+    // for the record only) and timedOut.
+public:
+    Q_INVOKABLE quint64 signIn(const QString &email, const QString &password);
+    Q_INVOKABLE quint64 createAccount(const QString &email, const QString &password);
+    Q_INVOKABLE quint64 askPasswordReset(const QString &email);
+    Q_INVOKABLE quint64 finishPasswordReset(const QString &code, const QString &newPassword);
+    Q_INVOKABLE quint64 checkServer(const QString &address);
+    // True after a renewal of the kept sign-in got no answer it could use (nothing answered, none
+    // within its time limit, a 5xx, an answer it could not read): the sign-in is kept, and the next renewal that
+    // succeeds tells sessionRestored. False again at the next renewal the server answers, a
+    // sign-in by hand that worked, a sign-out, and a change of server.
+    bool signInKeptUnanswered() const;
+    // Each of a renewal's two requests (POST /api/v1/auth/refresh, then GET /api/v1/auth/session)
+    // has this long, 20 seconds, to be answered; then it ends as nothing answered and the kept
+    // sign-in stays (signInKeptUnanswered). Only a test shortens it.
+    int renewalTimeLimitMs() const;
+    void setRenewalTimeLimitForTests(int ms);
+
+signals:
+    void accountRequestFinished(quint64 id, bool ok, const QVariantMap &detail);
+    void serverChecked(quint64 id, const QVariantMap &result);
+    void signInKeptUnansweredChanged();
+
+private:
+    struct AccountRequest {
+        quint64 id = 0;         // 0: an older call, which tells nobody
+        QString kind;
+        QString stage = QStringLiteral("request");
+        int status = 0;
+        QString code;
+        QString message;
+        bool readable = false;
+        bool finished = false;
+    };
+    std::shared_ptr<AccountRequest> newAccountRequest(const QString &kind, bool tracked);
+    void noteAccountAnswer(const PendingRequest &request, int status, const QByteArray &payload);
+    void finishAccountRequest(
+        const std::shared_ptr<AccountRequest> &account,
+        bool ok,
+        const QVariantMap &extra = QVariantMap());
+    void dropAccountRequest(const PendingRequest &request);
+    void sendAccountSignIn(
+        const QString &path,
+        const QString &email,
+        const QString &password,
+        const QString &unexpectedMessage,
+        const std::shared_ptr<AccountRequest> &account);
+    void sendPasswordResetStart(const QString &email, const std::shared_ptr<AccountRequest> &account);
+    void sendPasswordResetComplete(
+        const QString &token,
+        const QString &newPassword,
+        const std::shared_ptr<AccountRequest> &account);
+    void setSignInKeptUnanswered(bool value);
+
+    quint64 m_lastCardRequestId = 0;
+    bool m_signInKeptUnanswered = false;
+    int m_renewalTimeLimitMs = 20000;
 };

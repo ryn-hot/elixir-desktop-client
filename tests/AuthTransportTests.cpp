@@ -84,6 +84,7 @@ struct HttpResponse {
     QByteArray body = "{}";
     int delayMs = 0;
     QHash<QByteArray, QByteArray> headers;
+    bool hangUp = false;    // close the connection without any answer
 };
 
 class FakeHttpServer final : public QTcpServer {
@@ -110,6 +111,10 @@ public:
 
     bool start() {
         return listen(QHostAddress::LocalHost, 0);
+    }
+
+    bool startOn(quint16 port) {
+        return listen(QHostAddress::LocalHost, port);
     }
 
     QString baseUrl() const {
@@ -175,6 +180,10 @@ private:
         QPointer<QTcpSocket> guardedSocket(socket);
         QTimer::singleShot(response.delayMs, this, [guardedSocket, response]() {
             if (!guardedSocket || guardedSocket->state() == QAbstractSocket::UnconnectedState) {
+                return;
+            }
+            if (response.hangUp) {
+                guardedSocket->abort();
                 return;
             }
             const QByteArray reason = response.status >= 200 && response.status < 300
@@ -358,6 +367,114 @@ void marketplaceReview(QJsonObject &operation) {
             {"authority_contract","sha256:"+QString(64,'d')},
             {"runtime",QJsonObject{{"memory_bytes",128*1024*1024},{"cpu_millicores",100},{"pids",64},
                 {"temporary_mounts",QJsonArray{QJsonObject{{"path","/tmp"},{"bytes",8*1024*1024}}}}}}}}});
+}
+
+// ---- for the sign-in card's calls ----
+
+// A port on this computer that nothing listens on (taken, then let go).
+quint16 freePort() {
+    QTcpServer probe;
+    if (!probe.listen(QHostAddress::LocalHost, 0)) {
+        return 0;
+    }
+    const quint16 port = probe.serverPort();
+    probe.close();
+    return port;
+}
+
+HttpResponse serverError(int status, const char *code, const char *message, int delayMs = 0) {
+    return {status, jsonBody(QJsonObject{{"code", code}, {"message", message}}), delayMs};
+}
+
+// The health answer of an Elixir server, with the keys its handler sends.
+QJsonObject elixirHealth(const QJsonValue &mdnsName) {
+    return {
+        {"status", "ok"},
+        {"environment", "development"},
+        {"timestamp_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {"database", QJsonObject{{"status", "ok"}, {"driver", "sqlite"}, {"latency_ms", 1}, {"error", QJsonValue::Null}}},
+        {"runtime", QJsonObject{{"state", "ready"}, {"status", "ok"}}},
+        {"docker_runtime", QJsonObject{{"state", "ready"}, {"status", "ok"}}},
+        {"mdns", QJsonObject{{"status", "ok"}, {"name", mdnsName}}},
+        {"wan", QJsonObject{{"status", "disabled"}, {"wan_direct_endpoint", QJsonValue::Null}}},
+        {"vpn", QJsonObject{{"status", "ok"}, {"host_vpn_detected", false}, {"host_vpn_interfaces", QJsonArray{}}}},
+        {"anime_inference", QJsonObject{}},
+    };
+}
+
+const QByteArray kWebPage = "<!doctype html><html><body><h1>Router</h1></body></html>";
+
+// Everything Qt logs while it lives, so a test can say that no secret reached a log line.
+class LogCapture {
+public:
+    LogCapture() {
+        lines().clear();
+        m_previous = qInstallMessageHandler(&LogCapture::handle);
+    }
+    ~LogCapture() {
+        qInstallMessageHandler(m_previous);
+    }
+    bool contains(const QString &text) const {
+        return std::any_of(lines().cbegin(), lines().cend(), [&text](const QString &line) {
+            return line.contains(text);
+        });
+    }
+    int count() const { return lines().size(); }
+
+private:
+    static QStringList &lines() {
+        static QStringList captured;
+        return captured;
+    }
+    static void handle(QtMsgType, const QMessageLogContext &, const QString &message) {
+        lines().append(message);
+    }
+    QtMessageHandler m_previous = nullptr;
+};
+
+// The connections main.cpp makes between the two, for the parts a sign-in touches. The kept
+// sign-in reaches the keychain's stand-in only through them, as in the app.
+void wireLikeTheApp(SessionManager &manager, ApiClient &client) {
+    QObject::connect(&manager, &SessionManager::baseUrlChanged, &client,
+                     [&]() { client.setBaseUrl(manager.baseUrl()); });
+    QObject::connect(&manager, &SessionManager::authTokenChanged, &client,
+                     [&]() { client.setAuthToken(manager.authToken()); });
+    QObject::connect(&manager, &SessionManager::accessTokenExpiresAtChanged, &client,
+                     [&]() { client.setAccessTokenExpiresAt(manager.accessTokenExpiresAt()); });
+    QObject::connect(&manager, &SessionManager::refreshTokenChanged, &client,
+                     [&]() { client.setRefreshToken(manager.refreshToken()); });
+    QObject::connect(&client, &ApiClient::authTokenChanged, &manager,
+                     [&]() { manager.setAuthToken(client.authToken()); });
+    QObject::connect(&client, &ApiClient::accessTokenExpiresAtChanged, &manager,
+                     [&]() { manager.setAccessTokenExpiresAt(client.accessTokenExpiresAt()); });
+    QObject::connect(&client, &ApiClient::refreshTokenChanged, &manager,
+                     [&]() { manager.setRefreshToken(client.refreshToken()); });
+    // What both frames do when told the sign-in is over.
+    QObject::connect(&client, &ApiClient::authExpired, &manager, [&]() { manager.clearAuth(); });
+}
+
+bool storeHolds(const MemoryCredentialStore &store, const QString &value) {
+    for (auto it = store.values.cbegin(); it != store.values.cend(); ++it) {
+        if (it.value() == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The names of the signals one sign-in sends, in the order they came.
+QStringList *recordAccountSignals(ApiClient &client) {
+    auto *names = new QStringList;
+    QObject::connect(&client, &ApiClient::loginSucceeded, &client, [names]() { names->append("loginSucceeded"); });
+    QObject::connect(&client, &ApiClient::loginFailed, &client, [names]() { names->append("loginFailed"); });
+    QObject::connect(&client, &ApiClient::passwordResetStarted, &client, [names]() { names->append("passwordResetStarted"); });
+    QObject::connect(&client, &ApiClient::passwordResetCompleted, &client, [names]() { names->append("passwordResetCompleted"); });
+    QObject::connect(&client, &ApiClient::passwordResetFailed, &client, [names]() { names->append("passwordResetFailed"); });
+    QObject::connect(&client, &ApiClient::requestFailedDetailed, &client, [names]() { names->append("requestFailedDetailed"); });
+    QObject::connect(&client, &ApiClient::requestFailed, &client, [names]() { names->append("requestFailed"); });
+    QObject::connect(&client, &ApiClient::accountRequestFinished, &client, [names]() { names->append("accountRequestFinished"); });
+    QObject::connect(&client, &QObject::destroyed, [names]() { delete names; });
+    return names;
 }
 } // namespace
 
@@ -2907,6 +3024,994 @@ private slots:
         QCOMPARE(client.extensionControlLoading(), false);
         QCOMPARE(server.countPath(controlPath), 2);
         QCOMPARE(failures.count(), 0);
+    }
+
+    // ---- the sign-in card's calls ----
+
+    void card_sign_in_that_works_tells_every_detail_after_the_old_signals() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/login") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-1", "refresh-1")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        LogCapture logs;
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        const quint64 id = client.signIn(QStringLiteral(" sam@example.test "), QStringLiteral("secret-password-1"));
+        QVERIFY(id != 0);
+        QCOMPARE(finished.count(), 0);      // never from inside the call
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), id);
+        QCOMPARE(finished.at(0).at(1).toBool(), true);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("kind").toString(), QStringLiteral("signIn"));
+        QCOMPARE(detail.value("stage").toString(), QStringLiteral("request"));
+        QCOMPARE(detail.value("status").toInt(), 200);
+        QCOMPARE(detail.value("code").toString(), QString());
+        QCOMPARE(detail.value("message").toString(), QString());
+        QCOMPARE(detail.value("answered").toBool(), true);
+        QCOMPARE(detail.value("readable").toBool(), true);
+        QCOMPARE(detail.value("cancelled").toBool(), false);
+        QVERIFY(!detail.contains("resetCode"));
+        QCOMPARE(*names, (QStringList{"loginSucceeded", "accountRequestFinished"}));
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+        // The same request as the older call sends.
+        const QJsonObject body = QJsonDocument::fromJson(findRequest(server.requests(), "/api/v1/auth/login")->body).object();
+        QCOMPARE(body.value("email").toString(), QStringLiteral("sam@example.test"));
+        QCOMPARE(body.value("remember_device").toBool(), true);
+        QVERIFY(!findRequest(server.requests(), "/api/v1/auth/login")->headers.contains("authorization"));
+        QVERIFY(!logs.contains(QStringLiteral("secret-password-1")));
+        // A new number for every call.
+        const quint64 second = client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("secret-password-1"));
+        QVERIFY(second != 0 && second != id);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        QCOMPARE(finished.at(1).at(0).toULongLong(), second);
+    }
+
+    void card_sign_in_refused_or_unanswered_tells_status_code_and_order() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+            if (body.value("password").toString().isEmpty()) {
+                return serverError(400, "bad_request", "email and password are required");
+            }
+            return serverError(401, "unauthorized", "invalid credentials");
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+
+        const quint64 wrong = client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("wrong-password"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), wrong);
+        QCOMPARE(finished.at(0).at(1).toBool(), false);
+        QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("status").toInt(), 401);
+        QCOMPARE(detail.value("code").toString(), QStringLiteral("unauthorized"));
+        QCOMPARE(detail.value("message").toString(), QStringLiteral("invalid credentials"));
+        QCOMPARE(detail.value("stage").toString(), QStringLiteral("request"));
+        QCOMPARE(detail.value("answered").toBool(), true);
+        QCOMPARE(detail.value("readable").toBool(), true);
+        QCOMPARE(detail.value("cancelled").toBool(), false);
+        QCOMPARE(*names, (QStringList{"loginFailed", "requestFailedDetailed", "requestFailed", "accountRequestFinished"}));
+
+        names->clear();
+        client.signIn(QStringLiteral("sam@example.test"), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        detail = finished.at(1).at(2).toMap();
+        QCOMPARE(detail.value("status").toInt(), 400);
+        QCOMPARE(detail.value("code").toString(), QStringLiteral("bad_request"));
+        QCOMPARE(*names, (QStringList{"loginFailed", "requestFailedDetailed", "requestFailed", "accountRequestFinished"}));
+
+        // Nothing listening.
+        names->clear();
+        client.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 3, 5000);
+        detail = finished.at(2).at(2).toMap();
+        QCOMPARE(detail.value("status").toInt(), 0);
+        QCOMPARE(detail.value("answered").toBool(), false);
+        QCOMPARE(detail.value("readable").toBool(), false);
+        QCOMPARE(detail.value("code").toString(), QString());
+        QVERIFY(!detail.value("message").toString().isEmpty());
+        QCOMPARE(*names, (QStringList{"loginFailed", "requestFailedDetailed", "requestFailed", "accountRequestFinished"}));
+    }
+
+    void card_sign_in_to_a_web_page_that_is_not_elixir_is_not_readable() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        int status = 200;
+        server.setHandler([&status](const HttpRequest &) { return HttpResponse{status, kWebPage, 0}; });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        QSignalSpy loginFailed(&client, &ApiClient::loginFailed);
+        client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(finished.at(0).at(1).toBool(), false);
+        QCOMPARE(detail.value("status").toInt(), 200);
+        QCOMPARE(detail.value("answered").toBool(), true);
+        QCOMPARE(detail.value("readable").toBool(), false);
+        QCOMPARE(detail.value("code").toString(), QString());
+        QCOMPARE(loginFailed.count(), 1);
+
+        status = 404;
+        client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        detail = finished.at(1).at(2).toMap();
+        QCOMPARE(detail.value("status").toInt(), 404);
+        QCOMPARE(detail.value("answered").toBool(), true);
+        QCOMPARE(detail.value("readable").toBool(), false);
+        QCOMPARE(detail.value("code").toString(), QString());
+        QCOMPARE(loginFailed.count(), 2);
+    }
+
+    void card_sign_in_whose_session_check_is_refused_says_stage_session() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/login") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-1", "refresh-1")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return serverError(401, "unauthorized", "account session is no longer valid");
+            }
+            if (request.path == "/api/v1/auth/refresh") {
+                return serverError(401, "unauthorized", "invalid refresh token or account session");
+            }
+            return HttpResponse{404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        QSignalSpy loginFailed(&client, &ApiClient::loginFailed);
+        QSignalSpy loginSucceeded(&client, &ApiClient::loginSucceeded);
+        client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(1).toBool(), false);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("stage").toString(), QStringLiteral("session"));
+        QCOMPARE(detail.value("status").toInt(), 401);
+        QCOMPARE(detail.value("code").toString(), QStringLiteral("unauthorized"));
+        QCOMPARE(detail.value("answered").toBool(), true);
+        QCOMPARE(detail.value("cancelled").toBool(), false);
+        QCOMPARE(loginFailed.count(), 1);
+        QCOMPARE(loginSucceeded.count(), 0);
+        QVERIFY(client.authToken().isEmpty());
+        QTest::qWait(100);
+        QCOMPARE(finished.count(), 1);
+    }
+
+    void card_sign_in_dropped_by_a_change_of_server_is_told_cancelled() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) {
+            return HttpResponse{200, jsonBody(tokenResponse("access-1", "refresh-1")), 400};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        QSignalSpy loginFailed(&client, &ApiClient::loginFailed);
+        const quint64 id = client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/login"), 1, 5000);
+        client.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), id);
+        QCOMPARE(finished.at(0).at(1).toBool(), false);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("cancelled").toBool(), true);
+        QCOMPARE(detail.value("answered").toBool(), false);
+        QCOMPARE(detail.value("status").toInt(), 0);
+        QCOMPARE(loginFailed.count(), 0);       // as today: a dropped sign-in tells nothing old
+        QTest::qWait(600);
+        QCOMPARE(finished.count(), 1);
+        QVERIFY(client.authToken().isEmpty());
+    }
+
+    void card_two_sign_ins_out_at_once_each_tell_their_own_number() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/login") {
+                const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+                if (body.value("password").toString() == QStringLiteral("late-and-wrong")) {
+                    return serverError(401, "unauthorized", "invalid credentials", 400);
+                }
+                return HttpResponse{200, jsonBody(tokenResponse("access-1", "refresh-1")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        const quint64 first = client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("late-and-wrong"));
+        const quint64 second = client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("right-password"));
+        QVERIFY(first != second);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), second);
+        QCOMPARE(finished.at(0).at(1).toBool(), true);
+        QCOMPARE(finished.at(1).at(0).toULongLong(), first);
+        QCOMPARE(finished.at(1).at(1).toBool(), false);
+        QCOMPARE(finished.at(1).at(2).toMap().value("status").toInt(), 401);
+    }
+
+    void card_create_account_tells_a_taken_email_and_a_short_password() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path != "/api/v1/auth/signup") {
+                return HttpResponse{404, R"({"code":"not_found","message":"not found"})", 0};
+            }
+            const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+            if (body.value("password").toString().size() < 8) {
+                return serverError(400, "bad_request", "email required and password must be at least 8 characters");
+            }
+            return serverError(409, "conflict", "email already registered");
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        const quint64 taken = client.createAccount(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"));
+        QVERIFY(taken != 0);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(finished.at(0).at(0).toULongLong(), taken);
+        QCOMPARE(detail.value("kind").toString(), QStringLiteral("createAccount"));
+        QCOMPARE(detail.value("status").toInt(), 409);
+        QCOMPARE(detail.value("code").toString(), QStringLiteral("conflict"));
+        QCOMPARE(detail.value("readable").toBool(), true);
+        QCOMPARE(*names, (QStringList{"loginFailed", "requestFailedDetailed", "requestFailed", "accountRequestFinished"}));
+        QCOMPARE(server.countPath("/api/v1/auth/signup"), 1);
+
+        client.createAccount(QStringLiteral("alex@example.test"), QStringLiteral("short"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        detail = finished.at(1).at(2).toMap();
+        QCOMPARE(detail.value("status").toInt(), 400);
+        QCOMPARE(detail.value("code").toString(), QStringLiteral("bad_request"));
+    }
+
+    void card_reset_start_gives_the_code_in_detail_and_never_in_a_log() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QString code = QStringLiteral("5b9a2f10-1c2d-4e3f-8a9b-0c1d2e3f4a5b");
+        const QString expires = QDateTime::currentDateTimeUtc().addSecs(900).toString(Qt::ISODateWithMs);
+        server.setHandler([&](const HttpRequest &request) {
+            const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+            if (body.value("email").toString().isEmpty()) {
+                return serverError(400, "bad_request", "email is required");
+            }
+            return HttpResponse{200, jsonBody(QJsonObject{{"token", code}, {"expires_at", expires}}), 0};
+        });
+        LogCapture logs;
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy started(&client, &ApiClient::passwordResetStarted);
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        const quint64 id = client.askPasswordReset(QStringLiteral("sam@example.test"));
+        QVERIFY(id != 0);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(1).toBool(), true);
+        QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("kind").toString(), QStringLiteral("resetStart"));
+        QCOMPARE(detail.value("resetCode").toString(), code);
+        QCOMPARE(detail.value("expiresAt").toString(), expires);
+        QCOMPARE(detail.value("status").toInt(), 200);
+        QCOMPARE(detail.value("readable").toBool(), true);
+        QCOMPARE(started.count(), 1);
+        QCOMPARE(started.at(0).at(0).toString(), code);
+        QCOMPARE(*names, (QStringList{"passwordResetStarted", "accountRequestFinished"}));
+        QVERIFY(logs.count() > 0);      // the request was logged, but not the code
+        QVERIFY(!logs.contains(code));
+
+        client.askPasswordReset(QString());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        detail = finished.at(1).at(2).toMap();
+        QCOMPARE(finished.at(1).at(1).toBool(), false);
+        QCOMPARE(detail.value("status").toInt(), 400);
+        QVERIFY(!detail.contains("resetCode"));
+    }
+
+    // Correction 1: the server answers a reset that worked with the plain word "ok".
+    void complete_password_reset_takes_the_servers_plain_ok() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) { return HttpResponse{200, R"("ok")", 0}; });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy completed(&client, &ApiClient::passwordResetCompleted);
+        QSignalSpy failed(&client, &ApiClient::passwordResetFailed);
+        QSignalSpy requestFailed(&client, &ApiClient::requestFailed);
+        client.completePasswordReset(QStringLiteral("code"), QStringLiteral("new-password"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count() + failed.count(), 1, 5000);
+        QCOMPARE(completed.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(requestFailed.count(), 0);
+    }
+
+    void card_reset_complete_tells_ok_a_wrong_code_and_a_short_password() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+            if (body.value("new_password").toString().size() < 8) {
+                return serverError(400, "bad_request", "new password must be at least 8 characters");
+            }
+            if (body.value("token").toString() != QStringLiteral("good-code")) {
+                return serverError(400, "bad_request", "invalid token");
+            }
+            return HttpResponse{200, R"("ok")", 0};
+        });
+        LogCapture logs;
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        const quint64 id = client.finishPasswordReset(QStringLiteral("good-code"), QStringLiteral("new-password-1"));
+        QVERIFY(id != 0);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(1).toBool(), true);
+        QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("kind").toString(), QStringLiteral("resetComplete"));
+        QCOMPARE(detail.value("status").toInt(), 200);
+        QCOMPARE(detail.value("readable").toBool(), true);
+        QCOMPARE(*names, (QStringList{"passwordResetCompleted", "accountRequestFinished"}));
+
+        names->clear();
+        client.finishPasswordReset(QStringLiteral("old-code"), QStringLiteral("new-password-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 5000);
+        detail = finished.at(1).at(2).toMap();
+        QCOMPARE(finished.at(1).at(1).toBool(), false);
+        QCOMPARE(detail.value("status").toInt(), 400);
+        QCOMPARE(detail.value("code").toString(), QStringLiteral("bad_request"));
+        QCOMPARE(detail.value("message").toString(), QStringLiteral("invalid token"));
+        QCOMPARE(*names, (QStringList{"passwordResetFailed", "requestFailedDetailed", "requestFailed", "accountRequestFinished"}));
+
+        client.finishPasswordReset(QStringLiteral("good-code"), QStringLiteral("short"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 3, 5000);
+        detail = finished.at(2).at(2).toMap();
+        QCOMPARE(detail.value("message").toString(), QStringLiteral("new password must be at least 8 characters"));
+        QVERIFY(!logs.contains(QStringLiteral("good-code")));
+        QVERIFY(!logs.contains(QStringLiteral("new-password-1")));
+
+        // A web page that answers 200 is no reset that worked.
+        server.setHandler([](const HttpRequest &) { return HttpResponse{200, kWebPage, 0}; });
+        client.finishPasswordReset(QStringLiteral("good-code"), QStringLiteral("new-password-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 4, 5000);
+        QCOMPARE(finished.at(3).at(1).toBool(), false);
+        QCOMPARE(finished.at(3).at(2).toMap().value("readable").toBool(), false);
+    }
+
+    void old_sign_in_calls_keep_their_signals_and_their_order() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/signup") {
+                return serverError(409, "conflict", "email already registered");
+            }
+            return serverError(401, "unauthorized", "invalid credentials");
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy failedText(&client, &ApiClient::loginFailed);
+        client.login(QStringLiteral("sam@example.test"), QStringLiteral("wrong"));
+        QTRY_COMPARE_WITH_TIMEOUT(names->size(), 3, 5000);
+        QCOMPARE(*names, (QStringList{"loginFailed", "requestFailedDetailed", "requestFailed"}));
+        QCOMPARE(failedText.at(0).at(0).toString(), QStringLiteral("invalid credentials"));
+        names->clear();
+        client.signup(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"));
+        QTRY_COMPARE_WITH_TIMEOUT(names->size(), 3, 5000);
+        QCOMPARE(*names, (QStringList{"loginFailed", "requestFailedDetailed", "requestFailed"}));
+        QCOMPARE(failedText.at(1).at(0).toString(), QStringLiteral("email already registered"));
+        QTest::qWait(100);
+        QCOMPARE(names->size(), 3);     // an older call tells nothing new
+    }
+
+    void check_server_reads_an_elixir_health_answer() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        QJsonValue name = QStringLiteral("Living Room Server");
+        server.setHandler([&name](const HttpRequest &request) {
+            if (request.path == "/health") {
+                return HttpResponse{200, jsonBody(elixirHealth(name)), 0};
+            }
+            return HttpResponse{404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        ApiClient client;
+        const QString kept = QStringLiteral("http://127.0.0.1:%1").arg(freePort());
+        client.setBaseUrl(kept);
+        client.setAuthToken(QStringLiteral("access-1"));
+        QSignalSpy checked(&client, &ApiClient::serverChecked);
+        const QString address = server.baseUrl();
+        const quint64 id = client.checkServer(address);
+        QVERIFY(id != 0);
+        QCOMPARE(checked.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 1, 5000);
+        QCOMPARE(checked.at(0).at(0).toULongLong(), id);
+        QVariantMap result = checked.at(0).at(1).toMap();
+        QCOMPARE(result.value("address").toString(), address);
+        QCOMPARE(result.value("answered").toBool(), true);
+        QCOMPARE(result.value("status").toInt(), 200);
+        QCOMPARE(result.value("isElixir").toBool(), true);
+        QCOMPARE(result.value("name").toString(), QStringLiteral("Living Room Server"));
+        QCOMPARE(result.value("timedOut").toBool(), false);
+        QVERIFY(!findRequest(server.requests(), "/health")->headers.contains("authorization"));
+        QCOMPARE(client.baseUrl(), kept);
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+
+        name = QJsonValue::Null;
+        client.checkServer(address + QStringLiteral("/"));
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 2, 5000);
+        result = checked.at(1).at(1).toMap();
+        QCOMPARE(result.value("isElixir").toBool(), true);
+        QCOMPARE(result.value("name").toString(), QString());
+        QCOMPARE(result.value("address").toString(), address + QStringLiteral("/"));
+    }
+
+    void check_server_tells_a_page_that_is_not_elixir_and_nothing_listening() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        int status = 200;
+        QByteArray body = kWebPage;
+        server.setHandler([&](const HttpRequest &) { return HttpResponse{status, body, 0}; });
+        ApiClient client;
+        QSignalSpy checked(&client, &ApiClient::serverChecked);
+        client.checkServer(server.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 1, 5000);
+        QVariantMap result = checked.at(0).at(1).toMap();
+        QCOMPARE(result.value("answered").toBool(), true);
+        QCOMPARE(result.value("status").toInt(), 200);
+        QCOMPARE(result.value("isElixir").toBool(), false);
+
+        // JSON, but not the shape of an Elixir server's health answer.
+        body = R"({"status":"ok"})";
+        client.checkServer(server.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 2, 5000);
+        QCOMPARE(checked.at(1).at(1).toMap().value("isElixir").toBool(), false);
+
+        status = 404;
+        body = kWebPage;
+        client.checkServer(server.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 3, 5000);
+        result = checked.at(2).at(1).toMap();
+        QCOMPARE(result.value("answered").toBool(), true);
+        QCOMPARE(result.value("status").toInt(), 404);
+        QCOMPARE(result.value("isElixir").toBool(), false);
+
+        client.checkServer(QStringLiteral("127.0.0.1:%1").arg(freePort()));
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 4, 5000);
+        result = checked.at(3).at(1).toMap();
+        QCOMPARE(result.value("answered").toBool(), false);
+        QCOMPARE(result.value("status").toInt(), 0);
+        QCOMPARE(result.value("isElixir").toBool(), false);
+        QVERIFY(!result.value("error").toString().isEmpty());
+    }
+
+    void check_server_gives_up_after_eight_seconds_and_runs_several_at_once() {
+        FakeHttpServer silent;
+        FakeHttpServer quick;
+        QVERIFY(silent.start());
+        QVERIFY(quick.start());
+        silent.setHandler([](const HttpRequest &) { return HttpResponse{200, jsonBody(elixirHealth("Late")), 30000}; });
+        quick.setHandler([](const HttpRequest &) { return HttpResponse{200, jsonBody(elixirHealth("Studio Server")), 0}; });
+        ApiClient client;
+        QSignalSpy checked(&client, &ApiClient::serverChecked);
+        QElapsedTimer clock;
+        clock.start();
+        const quint64 slow = client.checkServer(silent.baseUrl());
+        const quint64 fast = client.checkServer(quick.baseUrl());
+        QVERIFY(slow != fast);
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 1, 5000);
+        QCOMPARE(checked.at(0).at(0).toULongLong(), fast);
+        QCOMPARE(checked.at(0).at(1).toMap().value("name").toString(), QStringLiteral("Studio Server"));
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 2, 12000);
+        QVERIFY(clock.elapsed() >= 7500);
+        QVERIFY(clock.elapsed() < 11000);
+        QCOMPARE(checked.at(1).at(0).toULongLong(), slow);
+        const QVariantMap result = checked.at(1).at(1).toMap();
+        QCOMPARE(result.value("timedOut").toBool(), true);
+        QCOMPARE(result.value("answered").toBool(), false);
+        QCOMPARE(result.value("isElixir").toBool(), false);
+    }
+
+    // Correction 2: a renewal that nothing answers keeps the sign-in.
+    void restore_with_nothing_listening_keeps_the_sign_in_until_the_server_is_back() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        const quint16 port = freePort();
+        manager.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(port));
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QCOMPARE(client.refreshToken(), QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        QSignalSpy restored(&client, &ApiClient::sessionRestored);
+        QSignalSpy unanswered(&client, &ApiClient::signInKeptUnansweredChanged);
+
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(restoreFailed.count(), 1, 5000);
+        QCOMPARE(expired.count(), 0);
+        QVERIFY(!client.refreshInFlight());
+        QVERIFY(client.signInKeptUnanswered());
+        QCOMPARE(unanswered.count(), 1);
+        QVERIFY(client.hasRefreshToken());
+        QCOMPARE(manager.refreshToken(), QStringLiteral("kept-refresh"));
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+        QVERIFY(client.authToken().isEmpty());
+
+        // The server is back; the frame's half-minute check renews.
+        FakeHttpServer server;
+        QVERIFY(server.startOn(port));
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        client.refreshAuth();
+        QTRY_COMPARE_WITH_TIMEOUT(restored.count(), 1, 5000);
+        QVERIFY(!client.signInKeptUnanswered());
+        QCOMPARE(client.authToken(), QStringLiteral("access-2"));
+        QVERIFY(storeHolds(*store, QStringLiteral("refresh-2")));
+        QTest::qWait(100);
+        QCOMPARE(restored.count(), 1);
+        QCOMPARE(expired.count(), 0);
+        // An ordinary renewal later tells no restore.
+        client.refreshAuth();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/session"), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!client.refreshInFlight(), 5000);
+        QCOMPARE(restored.count(), 1);
+    }
+
+    void renewal_answered_by_a_500_keeps_the_sign_in_and_the_next_success_tells_a_restore() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        bool broken = true;
+        server.setHandler([&broken](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/refresh") {
+                return broken
+                    ? serverError(500, "internal_error", "authentication service unavailable")
+                    : HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restored(&client, &ApiClient::sessionRestored);
+        client.refreshAuth();
+        QTRY_VERIFY_WITH_TIMEOUT(client.signInKeptUnanswered(), 5000);
+        QVERIFY(!client.refreshInFlight());
+        QCOMPARE(expired.count(), 0);
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+        QVERIFY(client.hasRefreshToken());
+
+        broken = false;
+        client.refreshAuth();
+        QTRY_COMPARE_WITH_TIMEOUT(restored.count(), 1, 5000);
+        QVERIFY(!client.signInKeptUnanswered());
+        QCOMPARE(expired.count(), 0);
+    }
+
+    void renewal_refused_with_401_forgets_the_sign_in_as_before() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) {
+            return serverError(401, "unauthorized", "invalid refresh token or account session");
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(restoreFailed.count(), 1);
+        QVERIFY(!client.signInKeptUnanswered());
+        QVERIFY(!client.hasRefreshToken());
+        QVERIFY(!storeHolds(*store, QStringLiteral("kept-refresh")));
+        QVERIFY(store->values.isEmpty());
+    }
+
+    void renewal_started_by_a_401_that_nothing_answers_keeps_the_sign_in() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/library/items") {
+                return serverError(401, "unauthorized", "invalid or expired token");
+            }
+            HttpResponse silent;
+            silent.hangUp = true;
+            return silent;
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy failures(&client, &ApiClient::requestFailedDetailed);
+        client.fetchLibrary();
+        // The library's failure (told from inside the renewal's), then the renewal's, as today.
+        QTRY_COMPARE_WITH_TIMEOUT(failures.count(), 2, 5000);
+        QCOMPARE(failures.at(0).at(0).toString(), QStringLiteral("/api/v1/library/items"));
+        QCOMPARE(failures.at(0).at(1).toMap().value("code").toString(), QStringLiteral("auth_refresh_failed"));
+        QCOMPARE(failures.at(1).at(0).toString(), QStringLiteral("/api/v1/auth/refresh"));
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 1);
+        QCOMPARE(expired.count(), 0);
+        QVERIFY(client.signInKeptUnanswered());
+        QVERIFY(client.hasRefreshToken());
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+    }
+
+    void sign_out_or_a_change_of_server_ends_the_unanswered_sign_in() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        manager.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        client.refreshAuth();
+        QTRY_VERIFY_WITH_TIMEOUT(client.signInKeptUnanswered(), 5000);
+        client.signOutTellingServer(1000);
+        QVERIFY(!client.signInKeptUnanswered());
+        QVERIFY(!client.hasRefreshToken());
+
+        manager.setRefreshToken(QStringLiteral("kept-again"));
+        client.refreshAuth();
+        QTRY_VERIFY_WITH_TIMEOUT(client.signInKeptUnanswered(), 5000);
+        QSignalSpy changed(&client, &ApiClient::signInKeptUnansweredChanged);
+        manager.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        QVERIFY(!client.signInKeptUnanswered());
+        QCOMPARE(changed.count(), 1);
+        // The first server's kept sign-in stays in the keychain, as a change of server leaves it.
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-again")));
+    }
+
+    void a_sign_in_by_hand_ends_the_unanswered_sign_in() {
+        const quint16 port = freePort();
+        ApiClient client;
+        client.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(port));
+        client.setRefreshToken(QStringLiteral("kept-refresh"));
+        client.refreshAuth();
+        QTRY_VERIFY_WITH_TIMEOUT(client.signInKeptUnanswered(), 5000);
+        FakeHttpServer server;
+        QVERIFY(server.startOn(port));
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/login") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-1", "refresh-1")), 0};
+            }
+            return HttpResponse{200, jsonBody(sessionResponse()), 0};
+        });
+        QSignalSpy succeeded(&client, &ApiClient::loginSucceeded);
+        client.login(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(succeeded.count(), 1, 5000);
+        QVERIFY(!client.signInKeptUnanswered());
+    }
+
+    // ---- C-1 / S-5: a renewal has a time limit, and running out is "nothing answered" ----
+
+    void a_renewal_that_is_never_answered_ends_as_no_answer_at_its_limit() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        QCOMPARE(client.renewalTimeLimitMs(), 20000);
+        client.setRenewalTimeLimitForTests(300);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        // It takes the connection and the request, and says nothing.
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/library/items") {
+                return serverError(401, "unauthorized", "invalid or expired token");
+            }
+            return HttpResponse{200, jsonBody(tokenResponse("late-access", "late-refresh")), 600000};
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        QSignalSpy restored(&client, &ApiClient::sessionRestored);
+
+        // The start's restore.
+        client.restoreSession();
+        QVERIFY(client.refreshInFlight());
+        QTRY_COMPARE_WITH_TIMEOUT(restoreFailed.count(), 1, 5000);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 1);
+        QVERIFY(!client.refreshInFlight());
+        QVERIFY(client.signInKeptUnanswered());
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(restored.count(), 0);
+        QVERIFY(client.hasRefreshToken());
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+        QVERIFY(client.authToken().isEmpty());
+
+        // A renewal a request is waiting for (the frames' half-minute check, or a 401): the
+        // request fails as on the road of a renewal nothing answered, and nothing is forgotten.
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy failures(&client, &ApiClient::requestFailedDetailed);
+        client.fetchLibrary();
+        QTRY_COMPARE_WITH_TIMEOUT(failures.count(), 2, 5000);
+        QCOMPARE(failures.at(0).at(0).toString(), QStringLiteral("/api/v1/library/items"));
+        QCOMPARE(failures.at(0).at(1).toMap().value("code").toString(), QStringLiteral("auth_refresh_failed"));
+        QCOMPARE(failures.at(1).at(0).toString(), QStringLiteral("/api/v1/auth/refresh"));
+        QCOMPARE(failures.at(1).at(1).toMap().value("status").toInt(), 0);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 2);
+        QVERIFY(!client.refreshInFlight());
+        QVERIFY(client.signInKeptUnanswered());
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(restoreFailed.count(), 1);        // not a restore
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+    }
+
+    void a_renewal_whose_session_check_is_never_answered_ends_as_no_answer_at_its_limit() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        client.setRenewalTimeLimitForTests(300);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            return HttpResponse{200, jsonBody(sessionResponse()), 600000};
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        QSignalSpy restored(&client, &ApiClient::sessionRestored);
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(restoreFailed.count(), 1, 5000);
+        QCOMPARE(server.countPath("/api/v1/auth/session"), 1);
+        QVERIFY(!client.refreshInFlight());
+        QVERIFY(client.signInKeptUnanswered());
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(restored.count(), 0);
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(client.hasRefreshToken());
+        QVERIFY(storeHolds(*store, QStringLiteral("refresh-2")));     // the server's new one, kept
+    }
+
+    // The limit is the renewal's only, and a renewal dropped by a change of server or a sign-out
+    // keeps its own road after the limit would have run out.
+    void only_a_renewal_has_the_limit_and_a_dropped_renewal_stays_dropped() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        client.setRenewalTimeLimitForTests(300);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/login") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-1", "refresh-1")), 900};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{200, jsonBody(tokenResponse("late-access", "late-refresh")), 600000};
+        });
+        manager.setBaseUrl(server.baseUrl());
+        QSignalSpy succeeded(&client, &ApiClient::loginSucceeded);
+        client.login(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(succeeded.count(), 1, 5000);     // longer than the renewal's limit
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        QSignalSpy unanswered(&client, &ApiClient::signInKeptUnansweredChanged);
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/refresh"), 1, 5000);
+        manager.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        QVERIFY(!client.refreshInFlight());
+        QTest::qWait(700);
+        QCOMPARE(unanswered.count(), 0);
+        QVERIFY(!client.signInKeptUnanswered());
+        QCOMPARE(restoreFailed.count(), 0);
+        QCOMPARE(expired.count(), 0);
+
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-again"));
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/refresh"), 2, 5000);
+        client.logout();
+        QVERIFY(!client.refreshInFlight());
+        QTest::qWait(700);
+        QCOMPARE(unanswered.count(), 0);
+        QVERIFY(!client.signInKeptUnanswered());
+        QCOMPARE(restoreFailed.count(), 0);
+        QCOMPARE(expired.count(), 0);
+    }
+
+    // ---- C-2 / T-8: the parts of correction 2 and of the no-redirect rule, each held ----
+
+    void a_renewal_answered_well_whose_session_check_is_refused_forgets_the_sign_in() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            return serverError(401, "unauthorized", "account session is no longer valid");
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(restoreFailed.count(), 1);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 1);        // not asked again
+        QCOMPARE(server.countPath("/api/v1/auth/session"), 1);
+        QVERIFY(!client.signInKeptUnanswered());
+        QVERIFY(!client.hasRefreshToken());
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(store->values.isEmpty());
+    }
+
+    void a_change_of_address_alone_ends_the_unanswered_sign_in() {
+        // Set on the client itself, as the session sets it, with a kept sign-in left unanswered.
+        ApiClient client;
+        client.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        client.setRefreshToken(QStringLiteral("kept-refresh"));
+        client.refreshAuth();
+        QTRY_VERIFY_WITH_TIMEOUT(client.signInKeptUnanswered(), 5000);
+        QSignalSpy changed(&client, &ApiClient::signInKeptUnansweredChanged);
+        client.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        QVERIFY(!client.signInKeptUnanswered());
+        QCOMPARE(changed.count(), 1);
+
+        // With no address before (a renewal asked of nobody gets no answer): only the change of
+        // address ends it, since nothing is cut off and nothing forgotten.
+        ApiClient fresh;
+        fresh.setRefreshToken(QStringLiteral("kept-refresh"));
+        fresh.refreshAuth();
+        QTRY_VERIFY_WITH_TIMEOUT(fresh.signInKeptUnanswered(), 5000);
+        QVERIFY(fresh.hasRefreshToken());
+        fresh.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(freePort()));
+        QVERIFY(fresh.hasRefreshToken());
+        QVERIFY(!fresh.signInKeptUnanswered());
+    }
+
+    void a_redirect_is_not_followed_by_a_check_or_a_sign_in() {
+        FakeHttpServer destination;
+        FakeHttpServer origin;
+        QVERIFY(destination.start());
+        QVERIFY(origin.start());
+        destination.setHandler([](const HttpRequest &request) {
+            if (request.path == "/health") {
+                return HttpResponse{200, jsonBody(elixirHealth("Elsewhere")), 0};
+            }
+            if (request.path == "/api/v1/auth/login") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-1", "refresh-1")), 0};
+            }
+            return HttpResponse{200, jsonBody(sessionResponse()), 0};
+        });
+        const QByteArray target = destination.baseUrl().toUtf8();
+        origin.setHandler([&target](const HttpRequest &request) {
+            HttpResponse moved{302, QByteArray(), 0};
+            moved.headers.insert("Location", target + request.path);
+            return moved;
+        });
+        ApiClient client;
+        client.setBaseUrl(origin.baseUrl());
+        QSignalSpy checked(&client, &ApiClient::serverChecked);
+        client.checkServer(origin.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(checked.count(), 1, 5000);
+        const QVariantMap result = checked.at(0).at(1).toMap();
+        QCOMPARE(result.value("answered").toBool(), true);
+        QCOMPARE(result.value("status").toInt(), 302);
+        QCOMPARE(result.value("isElixir").toBool(), false);
+        QCOMPARE(result.value("name").toString(), QString());
+
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("password"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(1).toBool(), false);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("status").toInt(), 302);
+        QCOMPARE(detail.value("answered").toBool(), true);
+        QCOMPARE(detail.value("readable").toBool(), false);
+        QCOMPARE(detail.value("cancelled").toBool(), false);
+        QVERIFY(client.authToken().isEmpty());
+        QCOMPARE(destination.requests().size(), 0);       // nothing went where it pointed
+        QCOMPARE(origin.countPath("/health"), 1);
+        QCOMPARE(origin.countPath("/api/v1/auth/login"), 1);
+    }
+
+    void a_renewal_refused_with_400_or_403_forgets_the_sign_in_data() {
+        QTest::addColumn<int>("status");
+        QTest::newRow("400") << 400;
+        QTest::newRow("403") << 403;
+    }
+    void a_renewal_refused_with_400_or_403_forgets_the_sign_in() {
+        QFETCH(int, status);
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([status](const HttpRequest &) {
+            return serverError(status, status == 400 ? "bad_request" : "forbidden", "refused");
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(restoreFailed.count(), 1);
+        QVERIFY(!client.signInKeptUnanswered());
+        QVERIFY(!client.hasRefreshToken());
+        QVERIFY(store->values.isEmpty());
+    }
+
+    void a_renewal_answered_with_a_page_keeps_the_sign_in_data() {
+        QTest::addColumn<int>("status");
+        QTest::newRow("200 with a web page") << 200;
+        QTest::newRow("404 with a web page") << 404;
+    }
+    void a_renewal_answered_with_a_page_keeps_the_sign_in() {
+        QFETCH(int, status);
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([status](const HttpRequest &) { return HttpResponse{status, kWebPage, 0}; });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(restoreFailed.count(), 1, 5000);
+        QCOMPARE(expired.count(), 0);
+        QVERIFY(client.signInKeptUnanswered());
+        QVERIFY(client.hasRefreshToken());
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
     }
 
 private:

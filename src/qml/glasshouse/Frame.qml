@@ -6,8 +6,8 @@ import Elixir 1.0
 // bottom edge. It is the new look's counterpart of ClassicFrame.qml, and main.qml loads one or
 // the other.
 //
-// Home, the library pages, Settings, a title's page, Downloads, the review page and Find & Add
-// are rebuilt for this look; the rest are still classic. What differs is how you move between them:
+// Home, the library pages, Settings, a title's page, Downloads, the review page, Find & Add, the
+// player and the sign-in page are rebuilt for this look; the rest are still classic. What differs is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. The classic frame has
@@ -17,7 +17,8 @@ import Elixir 1.0
 //   library pages a click on the first page builds it again, as every click did before.
 //
 //   The sign-in page, the first-run setup page and both video players take the whole window.
-//   Sidebar and toolbar are hidden then, so glass is never drawn over video.
+//   Sidebar and toolbar are hidden then, so glass is never drawn over video. The sign-in page
+//   (the Welcome card) also runs under the window's own buttons and draws its own ground there.
 //
 //   Signing out, or losing the session, throws every stack away. No page of one account is
 //   left for the next. (The classic Settings page signs the person out at the first letter
@@ -45,6 +46,9 @@ Item {
 
     // ---- state the classic frame keeps too ----
     property string authNotice: ""
+    // What the notice is about, for the sign-in page, which says it in its own words: "signedOut"
+    // when the server ended the sign-in, "online" when the online account's ran out, "" for none.
+    property string authNoticeKind: ""
     property int acquisitionUnreadCount: 0
     property var seenAcquisitionIds: ({})
 
@@ -96,20 +100,29 @@ Item {
     // The destination asked for while a stored sign-in was still on its way back.
     property string openWhenSignedIn: ""
     // How long a stored sign-in for a newly chosen server is waited for before the sign-in page
-    // is shown after all. The app's requests have no time limit of their own.
+    // is shown after all. The client gives each request of a renewal 20 seconds, so the renewal
+    // may still be out when this wait ends.
     property int storedSignInWait: 8000
     Timer {
         id: storedSignInTimer
+        objectName: "storedSignInTimer"
         interval: Math.max(1, root.storedSignInWait)
         onTriggered: {
             if (root.resetWaiting && apiClient.authToken === "" && !root.inSettings()) {
-                // No answer in time: the stored sign-in is given up, and the person signs in
-                // on the sign-in page. The request for it is dropped first (the client's
-                // log-out, which sends nothing when nobody is signed in). Left out, its answer
-                // could come later and put that stored sign-in over one made by hand meanwhile,
-                // perhaps by another person.
                 root.resetWaiting = false
-                apiClient.logout()
+                if (!apiClient.refreshInFlight && !apiClient.signInKeptUnanswered) {
+                    // Nothing is under way and nothing is kept unanswered: the stored sign-in is
+                    // given up, and the person signs in on the sign-in page. The client's log-out
+                    // (which sends nothing when nobody is signed in) makes sure nothing of it can
+                    // come later and put it over a sign-in made by hand, perhaps by another person.
+                    apiClient.logout()
+                }
+                // Otherwise the renewal is still out, or the server did not answer it and the
+                // client keeps that sign-in. A log-out here would throw the kept sign-in away.
+                // The sign-in page shows its own wait for a renewal still out, or its calm line
+                // for one left unanswered; the client's own limit ends a renewal still out as
+                // unanswered, and the half-minute check brings the person in when the server is
+                // back.
                 root.resetIfSignedOut()
             }
         }
@@ -117,9 +130,9 @@ Item {
     onTopNameChanged: checkWaiting()
     onCurrentChanged: checkWaiting()
 
-    // The pages, by what they are. A test may put stand-ins here.
-    property var pageSources: ({
-        "connect": "../views/ConnectServerView.qml",
+    // The pages, by what they are. A test may put stand-ins in pageSources.
+    readonly property var defaultPageSources: ({
+        "connect": "welcome/WelcomePage.qml",
         "setup": "../views/InitialHomeView.qml",
         "library": "HomePage.qml",
         "live": "../views/LiveView.qml",
@@ -129,6 +142,7 @@ Item {
         "settings": "settings/SettingsPage.qml",
         "player": "player/PlayerPage.qml"
     })
+    property var pageSources: defaultPageSources
     function pageSource(kind) {
         var source = pageSources[kind]
         return typeof source === "string" ? Qt.resolvedUrl(source) : source
@@ -142,7 +156,8 @@ Item {
     // check, as it does at start and after signing in.
     function firstPage(id, stack, gate) {
         if (id === "home" && apiClient.authToken === "") {
-            return { source: pageSource("connect"), properties: { stackView: stack, notice: root.authNotice } }
+            return { source: pageSource("connect"), properties: {
+                stackView: stack, notice: root.authNotice, noticeKind: root.authNoticeKind } }
         }
         if (id === "home" && gate) {
             return { source: pageSource("setup"), properties: { stackView: stack } }
@@ -436,9 +451,20 @@ Item {
         open("live")
     }
 
+    // True while the sign-in page has a press of its own under way (a page without a store has
+    // none): no renewal is asked for then, so that it never races a sign-in made by hand.
+    function signInPageBusy() {
+        if (topName !== "connectView" || topItem === null) {
+            return false
+        }
+        var store = topItem.store
+        return store !== undefined && store !== null && String(store.busy || "") !== ""
+    }
+
     function maintainAuth() {
         if (apiClient.hasRefreshToken
                 && !apiClient.refreshInFlight
+                && !signInPageBusy()
                 && (apiClient.authToken === "" || apiClient.accessTokenNearExpiry(60))) {
             apiClient.refreshAuth()
         }
@@ -566,6 +592,7 @@ Item {
         Glow { cx: 140; cy: behind.height; radius: 440; color: Qt.hsla(0.68, 0.72, 0.52, 0.32) }
         Glow { cx: behind.width - 60; cy: behind.height + 80; radius: 620; color: Qt.hsla(0.65, 0.70, 0.45, 0.09) }
         // Over a film the strip under the window's buttons is black, as the picture's edge is.
+        // The sign-in page draws its own ground there, so nothing of the frame shows.
         // It takes no press, so the window is moved by it as before.
         Rectangle {
             objectName: "glasshouseTitleStrip"
@@ -582,9 +609,23 @@ Item {
         objectName: "glasshousePages"
         clip: true                              // what a page scrolls out of sight takes no clicks under the glass
         x: root.covered ? 0 : Tokens.sidebarW
-        y: root.covered ? root.topInset : Tokens.toolbarH
+        // The sign-in page runs from the window's very top, under the window's buttons; the other
+        // pages that take the whole window start below them.
+        y: !root.covered ? Tokens.toolbarH : root.topName === "connectView" ? 0 : root.topInset
         width: parent.width - x
         height: parent.height - y
+    }
+
+    // Over the sign-in page the strip under the window's buttons moves the window, as the empty
+    // part of the toolbar does. It draws nothing, and it lies above the pages only for its drag:
+    // the DragHandler takes no press for itself, so a press in the strip still reaches what lies
+    // beneath (the page's hills; the card keeps clear of the strip). Off the Mac it has no height.
+    Item {
+        objectName: "glasshouseTitleDrag"
+        width: parent.width
+        height: root.topInset
+        visible: root.topName === "connectView" && height > 0
+        DragHandler { target: null; onActiveChanged: if (active && root.Window.window) root.Window.window.startSystemMove() }
     }
 
     Component {
@@ -669,12 +710,19 @@ Item {
                 apiClient.fetchMediaAcquisition()
                 apiClient.fetchAcquisitionReleases("review_required", "", 50)
                 if (!root.resetWaiting) {
-                    // signed in on the sign-in page, which may have chosen another server
+                    // signed in on the sign-in page, which may have chosen another server: what
+                    // the page said about the last sign-out is over
                     root.pagesServer = String(apiClient.baseUrl || "")
+                    root.authNotice = ""
+                    root.authNoticeKind = ""
                 } else if (!root.inSettings() || String(apiClient.baseUrl || "") === root.pagesServer) {
                     root.signedInAgain()
                 }
             } else {
+                // A notice from while signed in (the online account's) is old by the next
+                // sign-out. A notice about this sign-out is set after this, by onAuthExpired.
+                root.authNotice = ""
+                root.authNoticeKind = ""
                 root.downloadsHeard = false
                 root.playing = ({})
                 root.seenAcquisitionIds = ({})
@@ -718,7 +766,6 @@ Item {
             }
         }
         function onAuthExpired(message) {
-            root.authNotice = message !== "" ? message : "Session expired. Please sign in again."
             root.resetWaiting = false           // the stored sign-in did not come back either
             storedSignInTimer.stop()
             root.openWhenSignedIn = ""
@@ -726,10 +773,14 @@ Item {
             sessionManager.clearAuth()
             root.seenAcquisitionIds = ({})
             root.acquisitionUnreadCount = 0
+            // After the sign-in is cleared, which forgets any older notice.
+            root.authNotice = message !== "" ? message : "Session expired. Please sign in again."
+            root.authNoticeKind = "signedOut"
             root.goHome()
         }
         function onSessionRestored() {
             root.authNotice = ""
+            root.authNoticeKind = ""
             apiClient.fetchMediaAcquisition()
             apiClient.fetchAcquisitionReleases("review_required", "", 50)
             root.openInitialHome()
@@ -762,11 +813,11 @@ Item {
 
     // The biggest pages of the new look are read and compiled in the background a moment after
     // the person is signed in, so that the first opening of a title, of Settings, of Downloads,
-    // of the review page, of Find & Add or of the player does not hold the window while their
-    // files are read.
+    // of the review page, of Find & Add, of the player or of the sign-in page after a sign-out
+    // does not hold the window while their files are read.
     // Nothing is built from them here: a page is still made only when it is opened.
     property var warmedPages: []
-    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml"), Qt.resolvedUrl("downloads/DownloadsPage.qml"), Qt.resolvedUrl("downloads/ReviewPage.qml"), Qt.resolvedUrl("find/FindPage.qml"), Qt.resolvedUrl("player/PlayerPage.qml")]
+    property var pagesToWarm: [Qt.resolvedUrl("details/DetailsPage.qml"), Qt.resolvedUrl("settings/SettingsPage.qml"), Qt.resolvedUrl("downloads/DownloadsPage.qml"), Qt.resolvedUrl("downloads/ReviewPage.qml"), Qt.resolvedUrl("find/FindPage.qml"), Qt.resolvedUrl("player/PlayerPage.qml"), Qt.resolvedUrl("welcome/WelcomePage.qml")]
     Timer {
         id: warmPages
         interval: 1200
@@ -782,6 +833,7 @@ Item {
 
     Timer {
         id: authExpiryPoll
+        objectName: "authExpiryPoll"
         interval: 30000
         repeat: true
         running: apiClient.hasRefreshToken
@@ -792,7 +844,19 @@ Item {
         target: controlPlaneClient
         function onAuthExpired(message) {
             root.authNotice = message !== "" ? message : "Control plane session expired."
+            root.authNoticeKind = "online"
             sessionManager.clearControlPlaneAuth()
+            if (apiClient.authToken === "" && root.topName === "connectView") {
+                // The sign-in page is showing: it is handed the notice in place. Going home would
+                // build it again (whenSignedOut's resetAll), losing what was typed there and
+                // starting its requests again. Cleared first, so that the page hears also the
+                // same note handed a second time.
+                root.topItem.notice = ""
+                root.topItem.noticeKind = ""
+                root.topItem.notice = root.authNotice
+                root.topItem.noticeKind = root.authNoticeKind
+                return
+            }
             // An unrelated registry login expiring is not a decision to skip
             // the local owner's initial marketplace setup.
             if (apiClient.authToken === "" || root.topName !== "marketplaceSetupView") root.goHome()

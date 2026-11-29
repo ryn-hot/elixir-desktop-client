@@ -30,6 +30,17 @@
 //                   the choice.
 //   --signed-out    start at the sign-in screen. Without it the app starts signed in as the
 //                   stand-in's sample person.
+//   --kept-sign-in  start with a kept sign-in and no access token, as the app starts on a
+//                   computer where someone signed in on an earlier day: the given renewal key
+//                   is put into this run's in-memory sign-in store for the stand-in's address,
+//                   and the app brings the sign-in back itself. Not with --signed-out.
+//   --email         the email the app keeps from an earlier sign-in, written to the private
+//                   settings.
+//   --home-server   NAME=127.0.0.1:PORT, up to four times: a row for the list of servers found
+//                   at home. The fence shuts the system's discovery service, so the preview puts
+//                   these rows into the app's home list itself, and again each time the app
+//                   empties the list to look again. Not port 44301.
+//   --home-servers-after MS  how long after each emptying the rows come back (default 0).
 //   --capture-plan  a JSON list of steps to run once the window is up. Each step may have:
 //                   "name", "eval" (a QML expression run in main.qml's scope), "wait_for"
 //                   (a QML expression that must become true), "settle_ms", "timeout_ms",
@@ -124,12 +135,17 @@
 
 #include "ClientApplication.h"
 #include "backend/CredentialStore.h"
+#include "backend/ServerDiscovery.h"
+#include "backend/ServerListModel.h"
 
 namespace {
 
 constexpr int kRealServerPort = 44301;
 const char kSampleAccessToken[] = "standin-access-token-sam";
 const char kMarkerFile[] = ".elixir-client-preview";
+// The name SessionManager keeps the renewal key under (kRefreshTokenService in
+// src/backend/SessionManager.cpp). The two must stay the same, or a kept sign-in is not found.
+const char kRefreshTokenService[] = "com.elixir.media.auth.refresh-token.v1";
 
 // Sign-in secrets for this run only. Nothing is written anywhere.
 class MemoryCredentialStore final : public CredentialStore {
@@ -184,10 +200,19 @@ struct Step {
   QJsonObject record;
 };
 
+struct HomeServer {
+  QString name;
+  QString address;
+};
+
 struct Config {
   QUrl server;
   QString root;
   bool signedOut = false;
+  QString keptSignIn;
+  QString email;
+  QList<HomeServer> homeServers;
+  int homeServersAfterMs = 0;
   bool glasshouseLook = false;
   bool stay = false;
   QString captureDir;
@@ -1120,6 +1145,66 @@ void attach(QQuickWindow *window) {
   runStep(window, 0);
 }
 
+// Puts the --home-server rows into the app's home list, as the discovery puts a server it has
+// found. The discovery would also check a found row once (GET /health); these rows are not
+// checked here, so the old reachability roles stay false.
+void putHomeServers(ServerDiscovery *discovery) {
+  ServerListModel *model = discovery->mdnsModel();
+  for (const HomeServer &server : g.homeServers) {
+    ServerEntry entry;
+    entry.key = QStringLiteral("mdns:%1|_elixir-media._tcp.|local.").arg(server.name);
+    entry.name = server.name;
+    entry.source = QStringLiteral("mdns");
+    entry.status = QStringLiteral("discovered");
+    entry.lanAddresses = QStringList{server.address};
+    model->upsertEntry(entry);
+  }
+}
+
+// Finds the app's server discovery once the window exists, puts the rows in, and puts them
+// back after every emptying of the list (refreshMdns() empties it before it looks again).
+void startHomeServers() {
+  if (g.homeServers.isEmpty()) {
+    return;
+  }
+  auto *watch = new QTimer(QCoreApplication::instance());
+  watch->setInterval(20);
+  QObject::connect(watch, &QTimer::timeout, QCoreApplication::instance(), [watch]() {
+    for (QWindow *candidate : QGuiApplication::topLevelWindows()) {
+      auto *window = qobject_cast<QQuickWindow *>(candidate);
+      if (!window || window->objectName() != QLatin1String("elixirApplication")) {
+        continue;
+      }
+      watch->stop();
+      watch->deleteLater();
+      QQmlEngine *engine = qmlEngine(window);
+      auto *discovery = engine ? qobject_cast<ServerDiscovery *>(
+                                     engine->rootContext()
+                                         ->contextProperty(QStringLiteral("serverDiscovery"))
+                                         .value<QObject *>())
+                               : nullptr;
+      if (!discovery) {
+        std::fprintf(stderr, "preview: the app has no server discovery; no home rows\n");
+        return;
+      }
+      const auto putLater = [discovery]() {
+        QTimer::singleShot(g.homeServersAfterMs, discovery,
+                           [discovery]() { putHomeServers(discovery); });
+      };
+      QObject::connect(discovery->mdnsModel(), &QAbstractItemModel::modelReset, discovery,
+                       putLater);
+      putLater();
+      return;
+    }
+    if (g_clock.elapsed() > 30000) {
+      watch->stop();
+      watch->deleteLater();
+      std::fprintf(stderr, "preview: the app window did not appear; no home rows\n");
+    }
+  });
+  watch->start();
+}
+
 // Runs once the application object exists.
 void startDriver() {
   auto *refuser = new UrlRefuser(QCoreApplication::instance());
@@ -1137,6 +1222,7 @@ void startDriver() {
       QCoreApplication::exit(8);
     }
   });
+  startHomeServers();
   if (g.steps.isEmpty()) {
     return;
   }
@@ -1226,6 +1312,36 @@ int main(int argc, char *argv[]) {
       g.height = parts.at(1).toInt();
     } else if (argument == "--signed-out") {
       g.signedOut = true;
+    } else if (argument == "--kept-sign-in" && hasValue) {
+      // The characters SessionManager accepts in a kept key (isSafeCredentialToken).
+      static const QRegularExpression key(QStringLiteral("^[A-Za-z0-9._~-]{1,512}$"));
+      g.keptSignIn = QString::fromLatin1(argv[++i]);
+      if (!key.match(g.keptSignIn).hasMatch()) {
+        return fail("--kept-sign-in must be a renewal key of letters, digits and . _ ~ -");
+      }
+    } else if (argument == "--email" && hasValue) {
+      static const QRegularExpression address(QStringLiteral("^[^\\s@]{1,64}@[^\\s@]{1,120}$"));
+      g.email = QString::fromUtf8(argv[++i]);
+      if (!address.match(g.email).hasMatch()) {
+        return fail("--email must look like someone@example.test");
+      }
+    } else if (argument == "--home-server" && hasValue) {
+      const QString value = QString::fromUtf8(argv[++i]);
+      const int split = value.lastIndexOf('=');
+      const QString name = split > 0 ? value.left(split).trimmed() : QString();
+      const QUrl address(QStringLiteral("http://") + value.mid(split + 1));
+      if (name.isEmpty() || name.size() > 60 || address.host() != QLatin1String("127.0.0.1") ||
+          address.port() <= 0 || address.port() == kRealServerPort ||
+          !(address.path().isEmpty()) || g.homeServers.size() >= 4) {
+        return fail("--home-server must be NAME=127.0.0.1:PORT (not port 44301), at most four times");
+      }
+      g.homeServers.append(HomeServer{name, QStringLiteral("127.0.0.1:%1").arg(address.port())});
+    } else if (argument == "--home-servers-after" && hasValue) {
+      bool number = false;
+      g.homeServersAfterMs = QString::fromLatin1(argv[++i]).toInt(&number);
+      if (!number || g.homeServersAfterMs < 0 || g.homeServersAfterMs > 20000) {
+        return fail("--home-servers-after must be a number of milliseconds from 0 to 20000");
+      }
     } else if (argument == "--look" && hasValue) {
       const QByteArray look = argv[++i];
       if (look != "classic" && look != "glasshouse") {
@@ -1254,12 +1370,16 @@ int main(int argc, char *argv[]) {
     } else {
       std::fprintf(stderr,
                    "usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] "
-                   "[--signed-out] [--look classic|glasshouse] "
+                   "[--signed-out | --kept-sign-in KEY] [--email EMAIL] [--look classic|glasshouse] "
                    "[--person-role ROLE --person-capabilities A,B --person-name NAME --person-type TYPE] "
+                   "[--home-server NAME=127.0.0.1:PORT ... [--home-servers-after MS]] "
                    "[--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]\n"
                    "Start it through docs/client-contract/standin/preview.py.\n");
       return 2;
     }
+  }
+  if (g.signedOut && !g.keptSignIn.isEmpty()) {
+    return fail("--kept-sign-in and --signed-out cannot go together");
   }
 
   // The client reads these to be driven by automation. None may leak in from the caller:
@@ -1356,6 +1476,10 @@ int main(int argc, char *argv[]) {
     preferences.setValue("session/baseUrl", serverText);
     preferences.setValue("session/registryUrl", serverText);
     preferences.setValue("appearance/glasshouse", g.glasshouseLook);
+    if (!g.email.isEmpty()) {
+      // Where the app keeps the email of the last sign-in (kEmailKey in SessionManager.cpp).
+      preferences.setValue("session/email", g.email);
+    }
     if (!g.signedOut && !personRole.isEmpty()) {
       // Where the app keeps what it learned at sign-in, for this server.
       const QString account = credentialAccountForServer(serverText);
@@ -1382,23 +1506,36 @@ int main(int argc, char *argv[]) {
   // Point the app at the stand-in for this run. These are run-time overrides; the app does
   // not save them.
   qputenv("ELIXIR_CLIENT_BASE_URL", serverText.toUtf8());
-  if (!g.signedOut) {
+  // A kept sign-in has no access token: the app must bring the sign-in back itself.
+  if (!g.signedOut && g.keptSignIn.isEmpty()) {
     qputenv("ELIXIR_CLIENT_AUTH_TOKEN", kSampleAccessToken);
     qputenv("ELIXIR_CLIENT_ACCESS_TOKEN_EXPIRES_AT",
             QDateTime::currentDateTimeUtc().addSecs(12 * 3600).toString(Qt::ISODate).toUtf8());
   }
 
-  std::fprintf(stdout, "preview: server %s, private folder %s, %s\n", qPrintable(serverText),
-               qPrintable(g.root),
-               g.signedOut ? "signed out"
-                           : personRole.isEmpty() ? "signed in as the sample person"
-                                                  : qPrintable(QStringLiteral("signed in as %1 (%2)").arg(personName, personRole)));
+  // The sign-in store of this run, in memory only. A kept sign-in is put where the app looks
+  // for the stand-in's renewal key.
+  auto credentials = std::make_shared<MemoryCredentialStore>();
+  if (!g.keptSignIn.isEmpty()) {
+    credentials->write(QString::fromLatin1(kRefreshTokenService),
+                       credentialAccountForServer(serverText), g.keptSignIn, nullptr);
+  }
+
+  const QString who =
+      g.signedOut ? QStringLiteral("signed out")
+      : !g.keptSignIn.isEmpty() ? QStringLiteral("with a kept sign-in and no access token")
+      : personRole.isEmpty() ? QStringLiteral("signed in as the sample person")
+                             : QStringLiteral("signed in as %1 (%2)").arg(personName, personRole);
+  std::fprintf(stdout, "preview: server %s, private folder %s, %s%s\n", qPrintable(serverText),
+               qPrintable(g.root), qPrintable(who),
+               g.homeServers.isEmpty()
+                   ? ""
+                   : qPrintable(QStringLiteral(", %1 home row(s)").arg(g.homeServers.size())));
   std::fflush(stdout);
 
   int applicationArgc = 1;
   char *applicationArgv[] = {argv[0], nullptr};
-  return runClientApplication(applicationArgc, applicationArgv,
-                              {std::make_shared<MemoryCredentialStore>(), logRoot});
+  return runClientApplication(applicationArgc, applicationArgv, {credentials, logRoot});
 }
 
 #include "PreviewMain.moc"

@@ -65,7 +65,7 @@ Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
 `EpisodeNames` beside it.
 The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads, the
-review of downloads, Find & Add and the video player are rebuilt too (below). Every other page is still the classic
+review of downloads, Find & Add, the video player and the sign-in page are rebuilt too (below). Every other page is still the classic
 one in both looks. A rebuilt page asks for its data inside a request
 ticket, keeps its cards and its place when the data arrives again, and builds only the cards
 near the window.
@@ -386,6 +386,131 @@ the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
 - **The volume is kept on this computer.** `sessionManager.playbackVolume` (0 to 100, 100 at
   first) and `playbackMuted` are stored as `playback/volume` and `playback/muted`, beside the
   subtitle choice. A stored volume that is not a number reads as 100.
+
+### The rebuilt Welcome and sign-in page
+
+In the new look the sign-in page is `src/qml/glasshouse/welcome/WelcomePage.qml`: one glass card
+over drawn hills, with no sidebar and no toolbar. It keeps the classic page's name and its ways with
+the frame (`objectName: "connectView"`, it takes `stackView`, `notice` and `noticeKind`). The
+classic look keeps `views/ConnectServerView.qml`, untouched; the first-run page after a sign-in is
+still `views/InitialHomeView.qml` in both looks.
+
+- **The files.** `WelcomePage` puts the parts together. `WelcomeStore` is the logic, not visual:
+  which face shows, the servers offered, the address typed and its check, each account request by
+  the number of its press, the online account, and each field's error. `WelcomeText` makes every
+  word, and is the one place that turns an answer into a field and a sentence. `WelcomeCard` is the
+  card: the drop, "Elixir", the line of welcome, the note or the line that belongs to no field, and
+  a scrolling middle with one of four faces: `SignInFace`, `ServerFace` (with `MoreOptions`),
+  `CreateFace` and `PasswordFace`. `ServerRow`, `NoticePill`, `ServerLine` and `HillsGround` are its
+  parts. Settings' `ServerStore` is made by the store and lends the card its checks and words for
+  addresses, rows and how to reach the server.
+- **Only Continue changes the server.** Typing an address writes nothing. At Continue a row is
+  taken as it is; a typed address is checked with Settings' own checks, then asked for
+  `GET /health` (`apiClient.checkServer`): only an Elixir server's answer is written, with the name
+  it gave. With no port and no `https://` typed and no answer, it is tried once more at port 44301.
+  Continue also writes the chosen server's id as the classic page's "Use" did (the online
+  account's id for one of its rows, empty otherwise), since the classic look still reads it; it
+  does not write how to reach the server, which has its own control under "More options".
+  Continue on the server already in use writes nothing at all (unless one of the online account's
+  rows carries an id that differs). Taking
+  a different server empties the password typed and forgets a new password under way. Nothing
+  chooses a server by itself: on a first start (no email kept, the address a fresh installation
+  starts with) the first server that answers is offered, and taken only at Continue; opened from
+  the sign-in face, the server face offers the server in use while its row can be chosen. Every row
+  is checked with `checkServer`, so "Answers" means an Elixir server answered. A sign-in kept for
+  the chosen server is brought back by the card ("Signing in to …").
+- **A press has a number.** `signIn`, `createAccount`, `askPasswordReset` and `finishPasswordReset`
+  give one back, and the card acts only on the `accountRequestFinished` with that number. One press
+  at a time; after 30 seconds the press gives up and says no answer came, and a late sign-in that
+  worked still signs the person in (a reset that worked after its give-up is told too). A sign-in
+  or a new account pressed while a renewal of the kept sign-in is out is held, and what
+  became of the renewal is judged a turn after it ends: the press is sent when the renewal got no
+  answer and the sign-in is still kept, and dropped when it signed the person in or was refused
+  (the frame then builds the page again with its note); the frame's half-minute
+  check asks for no renewal while the page has a press under way. "Try again" while a renewal that
+  gave up is still out shows the wait again and sends nothing. Empty fields and a new password
+  under 8 characters are said under their fields and nothing is sent. The email is kept when a
+  request is sent, not at every key; the password is never kept, is selected after a refusal, and
+  is emptied when the page goes.
+- **Answers in words.** `WelcomeText.said` reads an answer by its status and code (and, where two
+  refusals share both, by the server's exact message) and gives the field and
+  the sentence; the server's text is never shown. 502, 503 and 504 read as "isn't answering", and
+  a server whose name is known and whose answer cannot be read is told so by its name.
+- **The online account** under "More options": one press at a time, busy, with the same 30-second
+  give-up. Its answers carry no number: a refusal is shown for the press under way, a sign-in that
+  works always ends that press and clears its errors, and so a late refusal of an earlier press can
+  be shown under a newer one until that one's own answer comes. Its own
+  code is read (a wrong password, a taken email), anything else is one plain line, and its
+  password is emptied when a sign-in to it works. Where Settings' line for its list would name a
+  place the card does not have, the card says its own words.
+- **Signed in, the same road as today:** "Signed in" for a moment, then `fetchLibrary`, the stack
+  cleared and the first-run page pushed. A sign-in that appears while the card shows (the frame's
+  half-minute check renewing a kept sign-in) takes that road too; one brought back with
+  `sessionRestored` is opened by the frame.
+- **A kept sign-in whose server does not answer is kept.** The card says "<server> isn't answering.
+  Elixir will sign you in when it is back." and the frame's half-minute check brings the person in.
+  Once the server has answered a press of the card's own, the line is no longer said.
+  While a kept sign-in is being brought back the card shows "Welcome back." and a wait, with no
+  fields.
+- **The notice** comes from the frame as a kind ("signedOut", "online"); the card says its own
+  words for it and never the server's text. The frame clears it at a sign-in that worked and at the
+  next sign-out; when the online account's sign-in runs out while the page shows, the frame hands
+  the page the notice in place, without building it again, and the card says it. A new password is
+  set in two steps; the reset code the server hands back is kept out of sight.
+- **A small window.** The card is 420 wide down to a 468-wide window, then the window's width less
+  32. When it does not fit in height its middle scrolls inside the card, what is cut fading out at
+  each cut edge (through a mask: nothing is painted over the glass), and a part just unfolded is
+  brought into sight; under 620 high the drop is smaller and the card may come within 12 of its
+  room's edges, so the sign-in, new-account and new-password faces fit an 800 by 600 window.
+- **Under the window's buttons** the hills run to the window's top; the card stays clear of that
+  strip, and the frame lets the strip move the window.
+- **Names a test or a capture plan presses:** `connectView`, `welcomeCard`, `welcomeLine`,
+  `welcomeNotice`, `welcomeProblem`, `welcomeProblemAction`, `welcomeBack`, `welcomeRestoring`,
+  `connectAccountEmail`, `connectAccountPassword`, `welcomeShowPassword`, `welcomeEmailError`,
+  `welcomePasswordError`, `connectSignIn`, `welcomeForgot`, `welcomeCreate`, `welcomeDifferent`,
+  `serverRow:home:N`, `serverRow:account:N`, `serverLookAgain`, `serverAddress`,
+  `serverAddressError`, `serverContinue`, `serverMore`, `serverReach`, `onlineAddress`,
+  `onlineEmail`, `onlinePassword`, `onlineSignIn`, `onlineCreate`, `onlineError`, `createEmail`,
+  `createPassword`, `createSubmit`, `createAlready`, `createSignInInstead`, `resetEmail`,
+  `resetCode`, `resetNewPassword`, `resetContinue`, `resetSave`, `resetHaveCode`; the timer
+  `accountAuthGiveUp`. The page exposes `store`, `text` and `card`.
+
+Tests are `tests/qml/tst_GlasshouseWelcome*.qml` and `tst_WelcomeStandIns.qml`; the frame's part,
+with the real page in the real frame, is in `tst_GlasshouseFrame.qml`. The stand-ins
+`tests/qml/support/WelcomeClient.qml`, `WelcomeSession.qml`, `WelcomeDiscovery.qml` and
+`WelcomeOnline.qml` are written from the real C++: the two new signals come a turn later, a list
+from the C++ is read by `count` and `get(i)` and fails `Array.isArray`, and a change of address
+drops what is under way in the client's order.
+
+### The sign-in's C++, corrected in both looks
+
+Additions to `ApiClient` beside the old calls, which the classic page still uses unchanged, and two
+corrections that reach the classic look too. Their tests are in `tests/AuthTransportTests.cpp`
+(registered as `a13-auth-transport`).
+
+- **Numbered account requests.** `signIn`, `createAccount`, `askPasswordReset` and
+  `finishPasswordReset` send what `login`, `signup`, `startPasswordReset` and
+  `completePasswordReset` send, by the same code and with the same old signals, and return a
+  number, never 0, from one counter. Exactly one `accountRequestFinished(id, ok, detail)` comes for
+  each number, a turn later and after the old signals, also when the request is dropped. `detail`
+  holds `kind`, `stage`, `status`, `code`, `message` (for the record only), `answered`, `readable`
+  and `cancelled`, and for a reset's start that worked `resetCode` and `expiresAt`. The reset code
+  is never logged.
+- **A check of an address.** `checkServer(address)` asks `GET <address>/health` with no sign-in,
+  no redirects and a limit of 8 seconds, outside the app's own requests; several may be out at
+  once. `serverChecked(id, result)` gives `address`, `answered`, `status`, `isElixir`, `name` (the
+  server's `mdns.name`), `error` and `timedOut`.
+- **A password reset that worked is no longer told as failed.** `completePasswordReset` takes the
+  server's plain "ok", so `passwordResetCompleted` comes.
+- **A server that is off no longer makes the app forget the sign-in.** A renewal of the sign-in
+  that the server refuses (400, 401, 403) ends it as before. Any other failure (no answer, a 5xx,
+  an answer that cannot be read) keeps the kept sign-in, tells no `authExpired`, and sets
+  `signInKeptUnanswered`; the next renewal that succeeds tells `sessionRestored`, so both frames
+  open the app as after a restore. Each of a renewal's two requests (`POST /api/v1/auth/refresh`,
+  then `GET /api/v1/auth/session`) has 20 seconds; then it ends as nothing answered, so a server
+  that takes the connection and says nothing is treated as one that is off. No other request has
+  that limit. The new frame's 8-second wait for the stored sign-in of a newly chosen server no
+  longer signs out while that renewal is still out or got no answer.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar
