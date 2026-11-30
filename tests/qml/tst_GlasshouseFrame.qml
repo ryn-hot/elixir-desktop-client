@@ -49,7 +49,31 @@ TestCase {
         // what the frame's keeper of episode names listens for
         signal requestFinished(double ticket, bool ok, var result)
         signal episodeNamesReceived(string seasonId, var episodes)
-        function fetchLibrary() { libraryFetches += 1 }
+        function fetchLibrary() { libraryFetches += 1; askedUnsigned() }
+        property int nameFetches: 0
+        function fetchEpisodeNames(seasonId) { nameFetches += 1; askedUnsigned() }
+        // Asks for the library or for episode names made with nobody signed in. Such an ask goes
+        // to the server with no sign-in, and the server refuses it. With refuseUnsigned on, the
+        // refusal comes back a moment later as the client read every refusal before it was
+        // corrected: as the server's sign-out. The real client no longer does that (a refusal of a
+        // request that carried no sign-in is now only that request's failure), but this stand-in
+        // keeps the old reading on purpose, so that these tests go on holding the frame's own
+        // order: an unsigned ask they let through would show here as a note on the sign-in card.
+        property int unsignedAsks: 0
+        property bool refuseUnsigned: false
+        function askedUnsigned() {
+            if (authToken !== "") {
+                return
+            }
+            unsignedAsks += 1
+            if (refuseUnsigned && !refusal.running) {
+                refusal.start()
+            }
+        }
+        property Timer refusal: Timer {
+            interval: 20
+            onTriggered: apiClient.authExpired("This device was signed out.")
+        }
         property int lastLimit: 0
         function fetchMediaAcquisition(limit) { acquisitionFetches += 1; lastLimit = limit === undefined ? 12 : limit }
         // What the rebuilt Downloads page reads and calls besides.
@@ -221,6 +245,9 @@ TestCase {
         apiClient.mediaAcquisitionItems = []
         apiClient.acquisitionReviewReleases = []
         apiClient.libraryFetches = 0
+        apiClient.nameFetches = 0
+        apiClient.unsignedAsks = 0
+        apiClient.refuseUnsigned = false
         apiClient.acquisitionFetches = 0
         apiClient.lastLimit = 0
         apiClient.mediaAcquisitionStatus = ({})
@@ -1632,6 +1659,239 @@ TestCase {
         compare(frame.current, "home")
         compare(Object.keys(frame.stacks).length, 1)
         verify(!frame.resetWaiting)
+    }
+
+    // ---- the rebuilt Home kept in its place while the frame throws its pages away ----
+
+    // A library whose Continue watching row holds a series and an anime, each stopped in an
+    // episode of a season of its own, so a Home in sight asks the frame's keeper for two seasons.
+    function libraryInProgress() {
+        var items = serverItems(10)
+        var stopped = [{ at: 2, episode: "ep-24", season: "season-2" }, { at: 4, episode: "ep-31", season: "season-3" }]
+        for (var i = 0; i < stopped.length; ++i) {
+            var item = items[stopped[i].at]
+            item.progress = 0.5
+            item.playback_state = {
+                resume_seconds: 1380, duration_seconds: 2760, watched: false,
+                last_played_at: "2026-11-20 2" + i + ":00:00",
+                item_type: "episode", item_id: stopped[i].episode, season_id: stopped[i].season
+            }
+        }
+        return items
+    }
+
+    // A frame on the rebuilt Home, its list in and the names of both seasons known. `settings`
+    // is the Settings page it opens: the rebuilt one unless a test names another.
+    function frameWithRebuiltHome(settings) {
+        libraryModel.setItems(libraryInProgress())
+        var pages = Object.assign({}, standIns, { "library": "HomePage.qml", "settings": settings || rebuiltSettingsPage })
+        var frame = makeFrame(pages)
+        frame.navigationStack.replace(frame.pageSource("library"), { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        var home = frame.topItem
+        verify(home.names === frame.episodeNames)
+        verify(home.fetchTicket !== 0)
+        apiClient.requestFinished(home.fetchTicket, true, { ok: true, cancelled: false, failures: [] })
+        waitForRendering(frame)
+        tryCompare(apiClient, "nameFetches", 2)             // its cards asked the frame's keeper, one season each
+        var tickets = frame.episodeNames.tickets
+        for (var ticket in tickets) {
+            var season = tickets[ticket]
+            apiClient.episodeNamesReceived(season, [{ id: season === "season-2" ? "ep-24" : "ep-31", season: 2, episode: 4, absolute: 0, title: "Low Tide" }])
+            apiClient.requestFinished(Number(ticket), true, { ok: true, cancelled: false, failures: [] })
+        }
+        verify(frame.episodeNames.settled("ep-24"))
+        verify(frame.episodeNames.settled("ep-31"))
+        return frame
+    }
+
+    // Lets every timer of no length and every call put off to a later turn run.
+    function letItRun() {
+        wait(60)
+    }
+
+    // "Sign out" in the rebuilt Settings, with Home kept behind it: once the sign-in is gone the
+    // frame asks nothing (no library, no episode names) and the sign-in page has no note. The
+    // client is stood in as it read a refusal before: an unsigned ask would come back as the
+    // server's sign-out, and the card would say "You were signed out".
+    function test_a_sign_out_from_the_rebuilt_settings_asks_nothing_of_the_kept_home() {
+        var frame = frameWithRebuiltHome()
+        var home = frame.topItem
+        frame.open("settings")
+        settle(frame)
+        compare(frame.topName, "settingsPage")
+        verify(!home.visible)
+        letItRun()
+        // The kept Home's place, watched by itself: whatever the pages inside it do or do not
+        // ask, the frame must never bring that place back into sight once the sign-in is gone.
+        var place = frame.stacks["home"]
+        verify(place !== undefined && !place.visible)
+        var shownUnsigned = []
+        place.visibleChanged.connect(function() {
+            if (place.visible && apiClient.authToken === "") {
+                shownUnsigned.push("shown with current " + frame.current)
+            }
+        })
+        var library = apiClient.libraryFetches
+        var names = apiClient.nameFetches
+        apiClient.refuseUnsigned = true
+        apiClient.authToken = ""                            // the client forgets the sign-in at once
+        tryCompare(frame, "topName", "connectView")
+        letItRun()
+        compare(shownUnsigned, [], "the kept Home's place was shown again with nobody signed in")
+        compare(apiClient.unsignedAsks, 0, "something was asked with nobody signed in")
+        compare(apiClient.libraryFetches, library)
+        compare(apiClient.nameFetches, names)
+        compare(frame.authNoticeKind, "")
+        compare(frame.topItem.notice, "")
+        compare(frame.topItem.noticeKind, "")
+        compare(Object.keys(frame.stacks).length, 1)
+        verify(!frame.episodeNames.known("ep-24"))          // nothing of the old sign-in is kept
+    }
+
+    // The server ended the sign-in while Settings was open over the kept Home: the note is the
+    // server's, said once, and the old Home asks nothing as its pages go.
+    function test_a_sign_in_the_server_ended_asks_nothing_of_the_kept_home() {
+        var frame = frameWithRebuiltHome()
+        frame.open("settings")
+        settle(frame)
+        letItRun()
+        var library = apiClient.libraryFetches
+        var names = apiClient.nameFetches
+        apiClient.refuseUnsigned = true
+        apiClient.authToken = ""                            // as the client does: forgets, then says why
+        apiClient.authExpired("Your session ended.")
+        tryCompare(frame, "topName", "connectView")
+        var signIn = frame.topItem
+        letItRun()
+        compare(apiClient.unsignedAsks, 0, "something was asked with nobody signed in")
+        compare(apiClient.libraryFetches, library)
+        compare(apiClient.nameFetches, names)
+        verify(frame.topItem === signIn, "the sign-in page was built twice")
+        compare(frame.topItem.notice, "Your session ended.")
+        compare(frame.topItem.noticeKind, "signedOut")
+        compare(sessionManager.authCleared, 1)
+    }
+
+    // Another server chosen in the rebuilt Settings, whose kept sign-in comes back: that server's
+    // pages from the start. The old Home, of the server left, asks nothing of the new sign-in.
+    function test_a_sign_in_that_comes_back_elsewhere_asks_nothing_of_the_old_home() {
+        var frame = frameWithRebuiltHome()
+        frame.open("settings")
+        settle(frame)
+        letItRun()
+        apiClient.hasRefreshToken = true
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)
+        verify(frame.resetWaiting)
+        var library = apiClient.libraryFetches
+        var names = apiClient.nameFetches
+        apiClient.authToken = "token-there"                 // the kept sign-in came back
+        tryCompare(frame, "topName", "marketplaceSetupView")
+        letItRun()
+        compare(apiClient.libraryFetches, library, "the old Home asked for the library")
+        compare(apiClient.nameFetches, names, "the old Home asked for episode names")
+        compare(apiClient.unsignedAsks, 0)
+        compare(Object.keys(frame.stacks).length, 1)
+        apiClient.hasRefreshToken = false
+        apiClient.baseUrl = "http://192.168.1.20:44301"
+    }
+
+    // A session restored while Settings is open over the kept Home: the setup check again, and
+    // the old Home asks nothing as it goes.
+    function test_a_restored_session_asks_nothing_of_the_old_home() {
+        var frame = frameWithRebuiltHome()
+        frame.open("settings")
+        settle(frame)
+        letItRun()
+        var library = apiClient.libraryFetches
+        var names = apiClient.nameFetches
+        apiClient.sessionRestored()
+        tryCompare(frame, "topName", "marketplaceSetupView")
+        letItRun()
+        compare(apiClient.libraryFetches, library, "the old Home asked for the library")
+        compare(apiClient.nameFetches, names, "the old Home asked for episode names")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    // Signed out inside the classic Settings page: the pages go when the person leaves it. The
+    // old Home asks nothing then either.
+    function test_leaving_the_classic_settings_signed_out_asks_nothing_of_the_kept_home() {
+        var frame = frameWithRebuiltHome(settingsPage)
+        frame.open("settings")
+        settle(frame)
+        compare(frame.topName, "settingsView")
+        letItRun()
+        apiClient.refuseUnsigned = true
+        apiClient.authToken = ""
+        letItRun()
+        mouseClick(child(frame, "navigation_live"))         // leaving
+        tryCompare(frame, "topName", "connectView")
+        letItRun()
+        compare(apiClient.unsignedAsks, 0, "something was asked with nobody signed in")
+        compare(frame.topItem.noticeKind, "")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    // ---- what stays, with the rebuilt Home kept ----
+
+    // A kept Home asks for the library again when it is shown after a title's page or after
+    // another place, inside its own ticket.
+    function test_the_kept_rebuilt_home_asks_again_when_shown() {
+        var frame = frameWithRebuiltHome()
+        var home = frame.topItem
+        var library = apiClient.libraryFetches
+        frame.navigationStack.push(detailsPage, { stackView: frame.navigationStack }, StackView.Immediate)
+        verify(!home.visible)
+        frame.navigationStack.pop(StackView.Immediate)
+        tryVerify(function() { return home.visible })
+        compare(apiClient.libraryFetches, library + 1)      // back from a title's page
+        apiClient.requestFinished(home.fetchTicket, true, { ok: true, cancelled: false, failures: [] })
+        frame.open("settings")
+        settle(frame)
+        verify(!home.visible)
+        frame.open("home")
+        tryVerify(function() { return frame.topItem === home && home.visible })
+        compare(apiClient.libraryFetches, library + 2)      // back from another place
+        verify(home.fetchTicket !== 0)
+        apiClient.requestFinished(home.fetchTicket, true, { ok: true, cancelled: false, failures: [] })
+    }
+
+    // Signed out inside the classic Settings page, the person stays there until leaving it.
+    function test_signed_out_inside_the_classic_settings_over_the_rebuilt_home_you_stay() {
+        var frame = frameWithRebuiltHome(settingsPage)
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        apiClient.authToken = ""
+        letItRun()
+        verify(frame.topItem === settings, "Settings was closed under the person's hands")
+        compare(Object.keys(frame.stacks).length, 2)
+        verify(frame.resetWaiting)
+        mouseClick(child(frame, "navigation_home"))         // leaving
+        tryCompare(frame, "topName", "connectView")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    // A change of server from the rebuilt Settings, with a sign-in kept for that server, still
+    // signs in there, with the rebuilt Home kept behind it.
+    function test_a_change_of_server_with_a_kept_sign_in_over_the_rebuilt_home_still_signs_in() {
+        var frame = frameWithRebuiltHome()
+        frame.open("settings")
+        settle(frame)
+        apiClient.hasRefreshToken = true
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)               // the kept sign-in is asked for
+        compare(frame.topName, "settingsPage")              // and no sign-in page meanwhile
+        apiClient.authToken = "token-there"
+        tryCompare(frame, "topName", "marketplaceSetupView")
+        compare(Object.keys(frame.stacks).length, 1)
+        compare(frame.pagesServer, "http://192.168.1.99:44301")
+        verify(!frame.resetWaiting)
+        apiClient.hasRefreshToken = false
+        apiClient.baseUrl = "http://192.168.1.20:44301"
     }
 
     function test_switching_to_a_server_with_a_stored_sign_in_goes_straight_to_its_pages() {

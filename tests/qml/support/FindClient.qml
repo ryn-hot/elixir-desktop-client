@@ -91,13 +91,20 @@ import QtQuick
 // "Signed out." (or "Server changed.") on the shared signals, as the real ones do, instead of
 // only being dropped.
 //
-// A sign-in that runs out (a failure with status 401, dispatchRequest 6420-6447):
-//   - with hasRefreshToken false, the sign-in is forgotten and authExpired is sent BEFORE the
-//     request's own failure. Every other request stays out and can still be answered.
-//   - with hasRefreshToken true, the request waits for a renewed sign-in: nothing is said, it
-//     stays out, refreshInFlight goes up. Then renewed(token) sends it again (answer it as
-//     usual), or renewalFails(words) fails every waiting request under its own ticket with code
-//     auth_refresh_failed, after the sign-in is forgotten, then sends authExpired.
+// A sign-in that runs out (a failure with status 401, as the real client's dispatchRequest
+// takes it). Each request notes when it is sent whether it carried a sign-in:
+//   - with hasRefreshToken true, a request not yet sent again waits for a renewed sign-in,
+//     whether it carried one or not: nothing is said, it stays out, refreshInFlight goes up.
+//     Then renewed(token) sends it again, now carrying the renewed sign-in (answer it as usual;
+//     a 401 to that sending is judged as below), or renewalFails(words) fails every waiting
+//     request under its own ticket with code auth_refresh_failed, after the sign-in is
+//     forgotten, then sends authExpired.
+//   - otherwise, sent with a sign-in, the server ended that sign-in: it is forgotten and
+//     authExpired is sent BEFORE the request's own failure, even if the sign-in was let go by
+//     hand since. Every other request stays out and can still be answered.
+//   - otherwise, sent with no sign-in (asked for after a sign-out), its 401 is only its own
+//     ordinary failure: nothing is forgotten and no authExpired is sent, even if a sign-in came
+//     since.
 //
 // What the real client does that the helpers above do not need:
 //   - With no server address a request fails at once, inside the call (baseUrl "").
@@ -352,12 +359,14 @@ DownloadsClient {
             outsideTickets += 1
         }
     }
-    // sendRequest and submitRequest (ApiClient.cpp:6278-6336): adopt the ticket in force, then
-    // with no server address fail at once (6321-6326).
+    // sendRequest and submitRequest: adopt the ticket in force, then with no server address fail
+    // at once. Like the real client when it sends (dispatchRequest), the request notes
+    // whether it went out carrying a sign-in (sentWithSignIn); only then does a 401 end it.
     function send(kind, method, path, body, extra) {
         lastRequestId += 1
         var request = { id: lastRequestId, kind: kind, method: method, path: path, body: body,
-                        ticket: 0, followUp: false, done: false, key: "", renewing: false, retried: false }
+                        ticket: 0, followUp: false, done: false, key: "", renewing: false, retried: false,
+                        sentWithSignIn: authToken !== "" }
         for (var name in extra) {
             request[name] = extra[name]
         }
@@ -1173,9 +1182,11 @@ DownloadsClient {
         })
         return settle(request, false)
     }
-    // A failed answer. The detail is as parseApiErrorPayload builds it (229-288). A 401 is a
-    // sign-in that ran out (6420-6447): with a refresh token the request waits for a renewed
-    // sign-in and nothing is said; without one the sign-in is forgotten first.
+    // A failed answer. The detail is as parseApiErrorPayload builds it. A 401, as the
+    // real client takes it: with a refresh token, a request not yet sent again waits for a
+    // renewed sign-in and nothing is said. Otherwise, if the request went out carrying a sign-in,
+    // the server ended that sign-in: it is forgotten and authExpired is told before the request's
+    // own failure. A request that went out with no sign-in only fails, as any other would.
     function fail(request, words, detail) {
         if (request === null) {
             return 0
@@ -1205,7 +1216,7 @@ DownloadsClient {
                 error.fallback = copy(given.details.fallback)
             }
         }
-        if (status === 401 && !refreshInFlight) {
+        if (status === 401 && request.sentWithSignIn && !refreshInFlight) {
             forgetSignIn()
             authExpired(message)
         }
@@ -1233,17 +1244,21 @@ DownloadsClient {
         return failWith(request, words, { endpoint: request.path, code: "invalid_json", message: words })
     }
 
-    // ---- a sign-in that ran out and was renewed or not: ApiClient.cpp:6483-6602 ----
+    // ---- a sign-in that ran out and was renewed or not: the real client's renewal ----
     // The renewal worked: the new sign-in is taken and every waiting request is sent again. Each
-    // is out again under its own ticket; answer it as usual.
+    // is out again under its own ticket; answer it as usual. Sent again, each notes afresh that
+    // it now carries a sign-in, as the real client does at every sending.
     function renewed(token) {
         authToken = text(token).trim() !== "" ? text(token).trim() : authToken + "-renewed"
         refreshInFlight = false
         for (var i = 0; i < requests.length; ++i) {
+            if (requests[i].renewing && out.indexOf(requests[i].id) >= 0) {
+                requests[i].sentWithSignIn = authToken !== ""
+            }
             requests[i].renewing = false
         }
     }
-    // The renewal failed (finishRefreshFailure, 6574-6590): the sign-in is forgotten, then every
+    // The renewal failed (finishRefreshFailure): the sign-in is forgotten, then every
     // waiting request fails under its own ticket, then authExpired.
     function renewalFails(words) {
         var message = text(words).trim() !== "" ? text(words).trim() : "This device was signed out."

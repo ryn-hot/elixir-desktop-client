@@ -452,6 +452,14 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 60
         LABELS "client;qml")
+    add_test(
+        NAME glasshouse-episode-names-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_GlasshouseEpisodeNames.qml")
+    set_tests_properties(glasshouse-episode-names-qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+        TIMEOUT 60
+        LABELS "client;qml")
     # The Add-ons page and one add-on's page: their stand-in client, words, stores, parts and
     # pages, one file each, so a failure names its file. c10-qml runs them too.
     foreach(addons_test IN ITEMS

@@ -776,6 +776,60 @@ TestCase {
         compare(ended(third).cancelled, true)
     }
 
+    // A 401 to a request that went out with no sign-in says nothing about a sign-in: it fails as
+    // an ordinary request, nothing is forgotten and nobody is told the sign-in ended. What counts
+    // is the sign-in when the request was sent, not when it is answered.
+    function test_a_401_to_a_request_sent_with_no_sign_in_is_an_ordinary_failure() {
+        client.authToken = ""
+        var adding = client.beginRequestTicket()
+        client.addMediaToManager("tv", { title: "Lantern Bay" }, "", ({}))
+        client.endRequestTicket(adding)
+        log = []
+        compare(client.addFails("missing bearer token", undefined, { status: 401 }), adding)
+        compare(log, ["mediaAddLoading", "detailed ", "failed /api/v1/find/add missing bearer token"])
+        compare([client.homeRole, client.activeProfileName], ["owner", "Sam"], "nothing is forgotten")
+        client.turn()
+        compare(ended(adding).ok, false)
+        compare(ended(adding).failures, [{ endpoint: "/api/v1/find/add", message: "missing bearer token", followUp: false }])
+
+        // Sent unsigned, answered after a sign-in came: still only that request's failure.
+        client.addMediaToManager("tv", { title: "Lantern Bay" }, "", ({}))
+        client.authToken = "token-2"
+        log = []
+        client.addFails("missing bearer token", undefined, { status: 401 })
+        compare(log, ["mediaAddLoading", "detailed ", "failed /api/v1/find/add missing bearer token"])
+        compare(client.authToken, "token-2", "the new sign-in is kept")
+    }
+
+    // A request sent with a sign-in and refused 401 with no way to renew: the server ended the
+    // sign-in it carried. That holds even when the sign-in was let go by hand before the answer.
+    function test_a_401_to_a_request_sent_signed_in_still_signs_out() {
+        client.addMediaToManager("tv", { title: "Lantern Bay" }, "", ({}))
+        client.authToken = ""
+        log = []
+        client.addFails("revoked", undefined, { status: 401 })
+        compare(log, ["expired revoked", "mediaAddLoading", "detailed ", "failed /api/v1/find/add revoked"])
+        compare([client.homeRole, client.activeProfileName], ["", ""], "the sign-in is forgotten")
+    }
+
+    // The sign-in a request carried is noted again each time it is sent. Sent unsigned, then
+    // after a sign-in its 401 waits for a renewal and it is sent again carrying the renewed
+    // sign-in; refused again, that sending signs out.
+    function test_a_request_sent_again_after_a_renewal_is_judged_by_that_sending() {
+        client.authToken = ""
+        client.addMediaToManager("tv", { title: "Lantern Bay" }, "", ({}))
+        client.authToken = "token-1"
+        client.hasRefreshToken = true
+        log = []
+        compare(client.addFails("missing bearer token", undefined, { status: 401 }), 0)
+        compare(log, [])
+        client.renewed("token-2")
+        log = []
+        client.addFails("revoked", undefined, { status: 401 })
+        compare(log, ["authToken", "expired revoked", "mediaAddLoading", "detailed ", "failed /api/v1/find/add revoked"])
+        compare(client.authToken, "")
+    }
+
     // ---- more orders ----
 
     // 5148: two searches out, the newer answered first: the older one's late first half is

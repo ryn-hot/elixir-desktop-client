@@ -211,11 +211,14 @@ FindClient {
     // The request takes the ticket in force; then, before anything goes: the emptying of the
     // add-on slots, a profile being chosen or a sign-out under way turn it away with their words,
     // as does a missing server address. A request turned away counts under its ticket, its own
-    // failure handler runs, and it is not noted as sent.
+    // failure handler runs, and it is not noted as sent. A request that goes notes, as the real
+    // client does at each sending, whether it carried a sign-in (sentWithSignIn): FindClient's
+    // renewed() notes it again when it is sent again.
     function send(kind, method, path, body, extra) {
         lastRequestId += 1
         var request = { id: lastRequestId, kind: kind, method: method, path: path, body: body,
-                        ticket: 0, followUp: false, done: false, key: "", renewing: false, retried: false, hidden: [] }
+                        ticket: 0, followUp: false, done: false, key: "", renewing: false, retried: false, hidden: [],
+                        sentWithSignIn: authToken !== "" }
         for (var name in extra) {
             request[name] = extra[name]
         }
@@ -954,7 +957,9 @@ FindClient {
         }
     }
     // FindClient's, with the client's own words for the server's set-up refusal on the routes
-    // where it rewrites them (addAnswerWords, saysSetUpNeededPlainly).
+    // where it rewrites them (addAnswerWords, saysSetUpNeededPlainly). A 401 as FindClient takes
+    // it: a request that went out carrying a sign-in signs out (the slots emptied, the sign-in
+    // forgotten, then authExpired); one that went out with none only fails, as any other would.
     function fail(request, words, detail) {
         if (request === null) {
             return 0
@@ -989,7 +994,7 @@ FindClient {
             message = setUpSentence
             error.message = message
         }
-        if (status === 401 && !refreshInFlight) {
+        if (status === 401 && request.sentWithSignIn && !refreshInFlight) {
             forgetSignIn()
             authExpired(message)
         }

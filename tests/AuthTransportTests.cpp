@@ -4418,6 +4418,199 @@ private slots:
         QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
     }
 
+    // After the person's own sign-out nothing is held: no sign-in and no kept sign-in. A request
+    // asked for then goes out with no sign-in, and the server refuses it with 401. That refusal
+    // is about this request only, not the server ending a sign-in: it fails as an ordinary
+    // request, with the server's words, nobody is told the sign-in ended, and nothing is cleared
+    // a second time.
+    void a_401_for_a_request_sent_with_no_sign_in_is_an_ordinary_failure() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/logout") {
+                return HttpResponse{200, R"({"ok":true})", 0};
+            }
+            if (request.path == "/api/v1/library/items") {
+                return serverError(401, "unauthorized", "missing bearer token");
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+        client.signOutTellingServer(5000);
+        QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(!client.hasRefreshToken());
+
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy tokenChanged(&client, &ApiClient::authTokenChanged);
+        QSignalSpy sessionChanged(&client, &ApiClient::sessionStateChanged);
+        QSignalSpy settingsChanged(&client, &ApiClient::marketplaceSettingsChanged);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+
+        const quint64 ticket = client.beginRequestTicket();
+        client.fetchLibrary();
+        client.endRequestTicket(ticket);
+
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(server.countPath("/api/v1/library/items"), 1);
+        const HttpRequest *library = findRequest(server.requests(), "/api/v1/library/items");
+        QVERIFY(library);
+        QVERIFY(!library->headers.contains("authorization"));
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), QStringLiteral("/api/v1/library/items"));
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("missing bearer token"));
+        QCOMPARE(detailed.count(), 1);
+        QCOMPARE(detailed.first().at(1).toMap().value("status").toInt(), 401);
+        QCOMPARE(finished.first().at(1).toBool(), false);
+        QCOMPARE(tokenChanged.count(), 0);
+        QCOMPARE(sessionChanged.count(), 0);
+        QCOMPARE(settingsChanged.count(), 0);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 0);
+    }
+
+    // The same for a quiet request (the episode names of a season), asked for by a client that
+    // never held a sign-in: only its ticket hears of the failure, and nobody is signed out.
+    void a_401_for_a_quiet_request_sent_with_no_sign_in_is_an_ordinary_failure() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/library/seasons/season-1/episodes") {
+                return serverError(401, "unauthorized", "missing bearer token");
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy tokenChanged(&client, &ApiClient::authTokenChanged);
+        QSignalSpy sessionChanged(&client, &ApiClient::sessionStateChanged);
+        QSignalSpy settingsChanged(&client, &ApiClient::marketplaceSettingsChanged);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy names(&client, &ApiClient::episodeNamesReceived);
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+
+        const quint64 ticket = client.beginRequestTicket();
+        client.fetchEpisodeNames(QStringLiteral("season-1"));
+        client.endRequestTicket(ticket);
+
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(server.countPath("/api/v1/library/seasons/season-1/episodes"), 1);
+        const HttpRequest *episodes =
+            findRequest(server.requests(), "/api/v1/library/seasons/season-1/episodes");
+        QVERIFY(episodes);
+        QVERIFY(!episodes->headers.contains("authorization"));
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(finished.first().at(1).toBool(), false);
+        QCOMPARE(finished.first().at(2).toMap().value("failed").toInt(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(names.count(), 0);
+        QCOMPARE(tokenChanged.count(), 0);
+        QCOMPARE(sessionChanged.count(), 0);
+        QCOMPARE(settingsChanged.count(), 0);
+    }
+
+    // A request that carried a sign-in, refused 401 with no kept sign-in to renew it by: the
+    // server ended the sign-in. It is cleared and the client says so.
+    void a_401_for_a_request_sent_with_a_sign_in_and_nothing_to_renew_signs_out() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path == "/api/v1/library/items") {
+                return serverError(401, "unauthorized", "device revoked");
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy tokenChanged(&client, &ApiClient::authTokenChanged);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+
+        client.fetchLibrary();
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(expired.first().at(0).toString(), QStringLiteral("device revoked"));
+        QCOMPARE(findRequest(server.requests(), "/api/v1/library/items")->headers.value("authorization"),
+                 QByteArray("Bearer access-1"));
+        QVERIFY(client.authToken().isEmpty());
+        QCOMPARE(tokenChanged.count(), 1);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 0);
+    }
+
+    // Whether a request carried a sign-in is noted afresh each time it is sent, not once when it
+    // is asked for. Here a request goes out with no sign-in and nothing kept to renew one by, so
+    // it is sent at once and unsigned. While it is out the person signs in. Its 401 then finds a
+    // kept sign-in and waits for a renewal; the renewal and the check of the account session
+    // succeed, and the request is sent again, now carrying the renewed sign-in. That sending is
+    // refused too, so the server has ended a sign-in the request really carried: it is cleared
+    // and the client says so, once.
+    void a_request_sent_unsigned_then_again_signed_in_is_judged_by_its_last_sending() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        int libraryAsked = 0;
+        server.setHandler([&libraryAsked](const HttpRequest &request) {
+            if (request.path == "/api/v1/library/items") {
+                ++libraryAsked;
+                // The first sending is held open long enough for the sign-in to arrive.
+                return serverError(401, "unauthorized", "revoked", libraryAsked == 1 ? 1500 : 0);
+            }
+            if (request.path == "/api/v1/auth/refresh") {
+                return HttpResponse{200, jsonBody(tokenResponse("access-2", "refresh-2")), 0};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return HttpResponse{200, jsonBody(sessionResponse()), 0};
+            }
+            return HttpResponse{404, R"({"message":"not found"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+
+        client.fetchLibrary();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/library/items"), 1, 5000);
+        QVERIFY(!findRequest(server.requests(), "/api/v1/library/items")->headers.contains("authorization"));
+
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(expired.first().at(0).toString(), QStringLiteral("revoked"));
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 1);
+        QCOMPARE(server.countPath("/api/v1/auth/session"), 1);
+        QCOMPARE(server.countPath("/api/v1/library/items"), 2);
+        QList<QByteArray> libraryHeaders;
+        for (const HttpRequest &request : server.requests()) {
+            if (request.path == "/api/v1/library/items") {
+                libraryHeaders.append(request.headers.value("authorization"));
+            }
+        }
+        QCOMPARE(libraryHeaders, (QList<QByteArray>{QByteArray(), QByteArray("Bearer access-2")}));
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(client.refreshToken().isEmpty());
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), QStringLiteral("/api/v1/library/items"));
+        // Nothing more is said once the request has failed.
+        QTest::qWait(100);
+        QCOMPARE(expired.count(), 1);
+        QCOMPARE(failed.count(), 1);
+    }
+
     // A renewal answered "too many tries" was not turned down: the sign-in is kept.
     void a_renewal_answered_429_keeps_the_sign_in() {
         auto store = std::make_shared<MemoryCredentialStore>();

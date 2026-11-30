@@ -150,7 +150,13 @@ Item {
         }
     }
     // Asks for the library. One request at a time; its answer, good or bad, comes back to this page alone.
+    // With nobody signed in nothing is asked and no ticket is taken; the page counts as not yet
+    // shown again, so it asks the next time it comes into sight under a sign-in.
     function refresh() {
+        if (String(apiClient.authToken || "") === "") {
+            wasHidden = true
+            return
+        }
         if (fetchTicket !== 0) {
             fetchAgain = true               // the answer on its way may be from before what prompted this
             return

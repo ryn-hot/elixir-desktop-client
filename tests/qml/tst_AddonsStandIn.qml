@@ -1077,6 +1077,52 @@ TestCase {
                "the slots are emptied before the sign-in goes")
     }
 
+    // A 401 to a request that went out with no sign-in is that request's own failure: nothing is
+    // forgotten, no add-on slot is emptied, nobody is told the sign-in ended. What counts is the
+    // sign-in when the request was sent, so a sign-in that came before the answer is kept.
+    function test_a_401_to_a_request_sent_with_no_sign_in_is_an_ordinary_failure() {
+        make()
+        var expired = []
+        client.authExpired.connect(function(message) { expired.push(message) })
+        client.forgetSignIn()
+        var asking = under(function() { client.fetchExtensionStatusSummary() })
+        log = []
+        client.statusFails("missing bearer token", undefined, { status: 401, code: "unauthorized" })
+        compare(log, ["detailed /api/v1/extensions/status-summary unauthorized 401",
+                      "failed /api/v1/extensions/status-summary missing bearer token"])
+        compare(expired, [])
+        client.turn()
+        compare(resultOf(asking).ok, false)
+
+        client.fetchExtensionStatusSummary()
+        client.authToken = "token-2"
+        client.setAddOns({ extensionsStatusItems: client.sampleStatus().items })
+        log = []
+        client.statusFails("missing bearer token", undefined, { status: 401, code: "unauthorized" })
+        compare(log, ["detailed /api/v1/extensions/status-summary unauthorized 401",
+                      "failed /api/v1/extensions/status-summary missing bearer token"])
+        compare(expired, [])
+        compare(client.authToken, "token-2", "the new sign-in is kept")
+        verify(client.extensionsStatusItems.length > 0, "no slot is emptied")
+    }
+
+    // A request that carried a sign-in, refused 401 with no way to renew: the server ended that
+    // sign-in. The slots are emptied, then the sign-in goes, then authExpired, then the failure.
+    function test_a_401_to_a_request_sent_signed_in_still_signs_out() {
+        make()
+        var expired = []
+        client.authExpired.connect(function(message) { expired.push(message); testCase.log.push("expired") })
+        client.setAddOns({ extensionsStatusItems: client.sampleStatus().items })
+        client.fetchExtensionStatusSummary()
+        log = []
+        client.statusFails("revoked", undefined, { status: 401, code: "unauthorized" })
+        compare(client.authToken, "")
+        compare(expired, ["revoked"])
+        compare(since("extensionsStatusSummaryChanged"), ["extensionsStatusSummaryChanged", "authTokenChanged", "expired",
+                                                          "detailed /api/v1/extensions/status-summary unauthorized 401",
+                                                          "failed /api/v1/extensions/status-summary revoked"])
+    }
+
     // installExtensionSource: refused before sending with neither an address nor a file; else a
     // POST with what was given, and on its answer the catalogue, the copies and the status, read
     // by the client under the same ticket.

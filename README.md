@@ -354,6 +354,16 @@ the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
   list?" when it cleans a failure of secrets: in Qt 6 a text also converts to a list, so every word
   reached the screen letter by letter and the main line fell back to "Playback failed.". Now the
   main line is the server's own message.
+- **Only a refusal of a request that carried a sign-in signs anybody out.** The client notes,
+  each time it sends a request, whether a sign-in went with it. A 401 forgets the sign-in and
+  tells `authExpired` only then. A request asked for when nobody is signed in and refused by the
+  server fails like any other request: it says nothing about a sign-in. Before, such a refusal
+  put "You were signed out." on the sign-in page after a person's own sign-out. The same holds
+  in both looks, and the test stand-ins follow it.
+- **A reset of the new look's frame shows no old page again.** `Frame.resetAll` hides every old
+  place before it changes which place is in sight, so a page kept from before (Home, most often)
+  is never shown for an instant and asks for nothing. The Home page and the frame's keeper of
+  episode names also ask for nothing while nobody is signed in.
 - **Nobody is signed out by a playback that ended.** The server answers a seek, a heartbeat or a
   progress report with 401 "invalid session" when it no longer holds the playback. Refused again
   with a sign-in that was just renewed, that now means the playback ended: the client sends

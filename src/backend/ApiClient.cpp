@@ -6308,7 +6308,8 @@ void ApiClient::dispatchRequest(PendingRequest request) {
     if (!locale.trimmed().isEmpty()) {
         networkRequest.setRawHeader("Accept-Language", locale.toUtf8());
     }
-    if (request.attachAuthorization && !m_authToken.isEmpty()) {
+    request.sentWithSignIn = request.attachAuthorization && !m_authToken.isEmpty();
+    if (request.sentWithSignIn) {
         networkRequest.setRawHeader("Authorization", QByteArray("Bearer ") + m_authToken.toUtf8());
     }
 
@@ -6429,7 +6430,11 @@ void ApiClient::dispatchRequest(PendingRequest request) {
                     emitRequestError(request, errorDetail, detail);
                     return;
                 }
-                if (status == 401 && request.attachAuthorization && !m_refreshInFlight) {
+                // The server ended the sign-in this request carried. A request that went out with
+                // no sign-in (asked for after a sign-out) proves nothing about a sign-in: its
+                // refusal is an ordinary failure of that request.
+                if (status == 401 && request.attachAuthorization && request.sentWithSignIn
+                    && !m_refreshInFlight) {
                     clearAuthenticationState(true);
                     emit authExpired(
                         detail.isEmpty() ? QStringLiteral("This device was signed out.") : detail);

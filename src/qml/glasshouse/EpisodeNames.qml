@@ -61,10 +61,15 @@ Item {
         wanted[episodeId] = { season: seasonId, list: list }
         soon.start()
     }
+    // With nobody signed in nothing is sent, and what was wanted is dropped: a page in sight
+    // wants it again when it is given a list under a sign-in.
     function ask() {
         var now = wanted
         wanted = ({})
         soon.stop()
+        if (String(apiClient.authToken || "") === "") {
+            return
+        }
         for (var episodeId in now) {
             var seasonId = now[episodeId].season
             if (settled(episodeId)) {

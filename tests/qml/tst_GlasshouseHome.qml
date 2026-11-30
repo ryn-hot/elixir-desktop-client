@@ -1204,6 +1204,62 @@ TestCase {
         compare(apiClient.outsideTickets, 0)
     }
 
+    // With nobody signed in the page asks for nothing: made, refreshed, or shown again. It takes
+    // no ticket for it either, so nothing is waited for. Signed in, it asks the next time it is
+    // shown.
+    function test_with_nobody_signed_in_the_page_asks_for_nothing() {
+        libraryModel.setItems(library())
+        apiClient.authToken = ""
+        var stack = createTemporaryObject(stackComponent, host)
+        var tickets = apiClient.lastTicket
+        var page = stack.push(homeComponent, { stackView: stack, detailsPage: detailsStandIn }, StackView.Immediate)
+        verify(page !== null)
+        compare(apiClient.libraryFetches, 0, "the library was asked for with nobody signed in")
+        compare(page.fetchTicket, 0)
+        compare(apiClient.lastTicket, tickets)              // no ticket was taken
+        page.refresh()
+        compare(apiClient.libraryFetches, 0)
+        compare(page.fetchTicket, 0)
+        compare(apiClient.lastTicket, tickets)
+        verify(!page.loading)
+
+        stack.push(detailsStandIn, { mediaId: "item-0", stackView: stack }, StackView.Immediate)
+        verify(!page.visible)
+        stack.pop(StackView.Immediate)
+        verify(page.visible)
+        compare(apiClient.libraryFetches, 0)                // shown again, still nobody signed in
+
+        apiClient.authToken = "token"
+        compare(apiClient.libraryFetches, 0)                // a sign-in alone asks nothing of a page in sight
+        stack.push(detailsStandIn, { mediaId: "item-0", stackView: stack }, StackView.Immediate)
+        stack.pop(StackView.Immediate)
+        compare(apiClient.libraryFetches, 1)                // shown signed in: it asks, inside its ticket
+        verify(page.fetchTicket !== 0)
+        compare(apiClient.fetchTicket, page.fetchTicket)
+        compare(apiClient.outsideTickets, 0)
+        apiClient.answer(page.fetchTicket)
+    }
+
+    // Signed out while it is out of sight: shown again, it asks nothing, and asks once it is
+    // shown signed in.
+    function test_signed_out_behind_a_title_the_page_asks_when_next_shown_signed_in() {
+        var page = makePage()
+        var stack = page.stackView
+        stack.push(detailsStandIn, { mediaId: "item-0", stackView: stack }, StackView.Immediate)
+        var fetches = apiClient.libraryFetches
+        apiClient.authToken = ""
+        stack.pop(StackView.Immediate)
+        verify(page.visible)
+        compare(apiClient.libraryFetches, fetches, "the library was asked for with nobody signed in")
+        compare(page.fetchTicket, 0)
+        apiClient.authToken = "token"
+        stack.push(detailsStandIn, { mediaId: "item-0", stackView: stack }, StackView.Immediate)
+        stack.pop(StackView.Immediate)
+        compare(apiClient.libraryFetches, fetches + 1)
+        verify(page.fetchTicket !== 0)
+        apiClient.answer(page.fetchTicket)
+    }
+
     function test_a_request_that_never_answers_does_not_hold_the_page() {
         libraryModel.setItems([])
         var stack = createTemporaryObject(stackComponent, host)

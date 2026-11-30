@@ -734,6 +734,10 @@ private:
         ErrorHandler onError;
         bool allowNonJson = false;
         bool attachAuthorization = true;
+        // Whether this sending really carried a sign-in. Set each time the request is sent, so a
+        // request sent again after a renewal records the sending that was answered. Only the
+        // refusal of a request that carried a sign-in means the server ended that sign-in.
+        bool sentWithSignIn = false;
         int retryCount = 0;
         quint64 generation = 0;
         quint64 ticket = 0;

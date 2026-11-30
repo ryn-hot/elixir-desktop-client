@@ -219,20 +219,28 @@ Item {
     }
 
     // Throws every page away and starts again at Home: the sign-in page when signed out.
+    //
+    // Every old place is hidden first. Each is shown by `destination === current`, so setting
+    // current to "home" while the old Home still stood would show it again for an instant, and a
+    // page shown again asks for what it shows: with the sign-in just gone, or under a new one.
+    // Hiding a place ends that binding, so none of them comes back into sight.
+    // The keeper of episode names forgets after that, so nothing asked meanwhile is kept.
     function resetAll(gate) {
-        episodeNames.forget()
+        var old = stacks
+        for (var id in old) {
+            old[id].visible = false
+        }
         playing = ({})
         resetWaiting = false
         openWhenSignedIn = ""
         pagesServer = String(apiClient.baseUrl || "")
-        var old = stacks
         stacks = ({})
         cameFrom = []
         current = "home"
-        for (var id in old) {
-            old[id].visible = false
-            old[id].destroy()
+        for (var gone in old) {
+            old[gone].destroy()
         }
+        episodeNames.forget()
         ensureStack("home", gate === true)
     }
 
