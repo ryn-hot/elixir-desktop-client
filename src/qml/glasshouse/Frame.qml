@@ -7,7 +7,8 @@ import Elixir 1.0
 // the other.
 //
 // Home, the library pages, Settings, a title's page, Downloads, the review page, Find & Add, the
-// player and the sign-in page are rebuilt for this look; the rest are still classic. What differs is how you move between them:
+// player, the sign-in page, Add-ons and one add-on's page are rebuilt for this look; the rest are
+// still classic. What differs is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. The classic frame has
@@ -138,7 +139,8 @@ Item {
         "live": "../views/LiveView.qml",
         "find_media": "find/FindPage.qml",
         "acquisition": "downloads/DownloadsPage.qml",
-        "extensions": "../views/ExtensionsRouteView.qml",
+        "extensions": "addons/AddonsPage.qml",
+        "addon": "addons/AddonPage.qml",
         "settings": "settings/SettingsPage.qml",
         "player": "player/PlayerPage.qml"
     })
@@ -517,6 +519,58 @@ Item {
     function openAcquisition() {
         open("acquisition")
         markCurrentAcquisitionSeen()
+    }
+
+    // One add-on's page, opened in the Add-ons place wherever it was asked for: the list first, the
+    // add-on's page over it, so Back leads to the list and a second Back to where the person was.
+    // Pages inside the Add-ons place may push on their own stack instead.
+    function openAddon(extensionId) {
+        var id = String(extensionId === undefined || extensionId === null ? "" : extensionId).trim()
+        if (id === "") {
+            return
+        }
+        if (apiClient.authToken === "") {
+            open("extensions")              // the sign-in page, or the wait for a kept sign-in
+            return
+        }
+        var kept = stacks["extensions"]
+        var top = kept ? kept.currentItem : null
+        if (kept && kept.depth === 3 && top !== null && String(top.objectName) === "extensionControlView"
+                && String(top.extensionId) === id) {
+            // That add-on's page is already over the list: show it as it was left.
+            if (current !== "extensions") {
+                open("extensions")
+            }
+            return
+        }
+        var properties = { stackView: null, extensionId: id }
+        if (current === "extensions" && kept) {
+            // In sight. Pages over the list are swapped for the add-on's page in one step, so the
+            // list never comes on top on the way and reads nothing; over the list itself the page
+            // slides in as any page does.
+            properties.stackView = kept
+            if (kept.depth > 2) {
+                kept.replace(kept.get(2, StackView.DontLoad), pageSource("addon"), properties, StackView.Immediate)
+            } else {
+                kept.push(pageSource("addon"), properties)
+            }
+            return
+        }
+        if (topName === ownPage["extensions"]) {
+            // The list of add-ons is on top here, opened from this place: open() stays, so nothing
+            // is put out of sight either.
+            return
+        }
+        // Out of sight. The place is made, or brought back to its list, and the add-on's page is
+        // put over the list while the place is still hidden; only then does it come into sight.
+        // The list is never shown on the way, so only the add-on's page reads.
+        var stack = ensureStack("extensions")
+        properties.stackView = stack
+        if (stack.depth > 2) {
+            stack.pop(stack.get(1, StackView.DontLoad), StackView.Immediate)
+        }
+        stack.push(pageSource("addon"), properties, StackView.Immediate)
+        open("extensions")
     }
 
     function showPlayer() {

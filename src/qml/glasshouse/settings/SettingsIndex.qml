@@ -567,7 +567,7 @@ QtObject {
             "section": "add-ons",
             "title": "Manage add-ons…",
             "help": "Install, set up and remove add-ons.",
-            "who": "admin",
+            "who": "owner",
             "was": "Open advanced extension settings",
             "ids": [
                 "SET-123"

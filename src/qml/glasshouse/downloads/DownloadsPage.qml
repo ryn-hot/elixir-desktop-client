@@ -36,7 +36,6 @@ Item {
     property var reviewPage: Qt.resolvedUrl("ReviewPage.qml")
     property var detailsPage: stackView && stackView.detailsPage !== undefined ? stackView.detailsPage
                                                                               : Qt.resolvedUrl("../details/DetailsPage.qml")
-    property var addonPage: Qt.resolvedUrl("../../views/ExtensionControlView.qml")
     // How long a press is waited for. A test shortens it.
     property int askLimit: 60000
 
@@ -371,7 +370,8 @@ Item {
         return ask.run(function() { sender.run(id, actionId) })
     }
 
-    // What a row asks to open, on this page's own stack.
+    // What a row asks to open: a review or a title on this page's own stack; an add-on's page in
+    // the Add-ons place, through the frame, so that Back from it leads to the list of add-ons.
     function openWhat(going) {
         if (!stackView || going === null) {
             return
@@ -382,7 +382,9 @@ Item {
         } else if (going.kind === "details") {
             stackView.push(detailsPage, { mediaId: String(going.mediaId), stackView: stackView })
         } else if (going.kind === "addon") {
-            stackView.push(addonPage, { stackView: stackView, extensionId: String(going.extensionId) })
+            if (frame !== null && typeof frame.openAddon === "function") {
+                frame.openAddon(String(going.extensionId))
+            }
         }
     }
     // The review line: the review page, with nothing chosen first.

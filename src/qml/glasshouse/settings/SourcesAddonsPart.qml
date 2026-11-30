@@ -1,8 +1,8 @@
 import QtQuick
 import ".."
 
-// The add-ons and the sources of the Add-ons & sources group: the classic add-ons manager, a
-// look for new add-ons, and the list of sources with a switch for each.
+// The add-ons and the sources of the Add-ons & sources group: the way to the Add-ons place (the
+// server's owner's), a look for new add-ons, and the list of sources with a switch for each.
 //
 // An add-on is a thing you install; a source is a place inside it that finds titles. The
 // sources come from the same answer the page asks for its own list, so they are often there
@@ -16,8 +16,11 @@ SettingsPart {
     id: root
     readonly property Item store: page !== null ? page.sources : null
     readonly property bool ready: store !== null && store.loaded
-    // Today's add-ons manager, kept as it is until add-ons are rebuilt.
-    property url managerPage: Qt.resolvedUrl("../../views/AdvancedExtensionsView.qml")
+    // The frame of the page's stack, which opens the Add-ons place: the add-ons are looked after
+    // there, not on a page over Settings.
+    readonly property var frame: page !== null && page.stackView && page.stackView.frame !== undefined
+                                 && page.stackView.frame !== null && typeof page.stackView.frame.open === "function"
+                                 ? page.stackView.frame : null
     // The store is read through the pane here: the first time the part comes into sight,
     // `showing` turns true before `page` has caught up with the pane.
     onShown: {
@@ -61,8 +64,8 @@ SettingsPart {
             Btn {
                 objectName: "manageAddOns"
                 text: "Open…"
-                enabled: root.page !== null && root.page.stackView !== null && root.page.stackView !== undefined
-                onClicked: root.page.stackView.push(root.managerPage, { stackView: root.page.stackView })
+                enabled: root.frame !== null
+                onClicked: root.frame.open("extensions")
             }
         }
         Setting {

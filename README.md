@@ -65,7 +65,8 @@ Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
 `EpisodeNames` beside it.
 The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads, the
-review of downloads, Find & Add, the video player and the sign-in page are rebuilt too (below). Every other page is still the classic
+review of downloads, Find & Add, the video player, the sign-in page, Add-ons and one add-on's
+page are rebuilt too (below). Every other page is still the classic
 one in both looks. A rebuilt page asks for its data inside a request
 ticket, keeps its cards and its place when the data arrives again, and builds only the cards
 near the window.
@@ -109,9 +110,10 @@ groups on the left and the one that is open on the right. The classic look keeps
   `apiClient.signOutTellingServer()` forgets the sign-in, drops what is under way (a renewal of
   the sign-in among it) and tells the server in the background with a time limit; the frame
   says so if the server could not be told.
-- **Kept as they are**, until their own screens are rebuilt: the add-ons manager and the Live TV
-  set-up page are pushed as the classic buttons push them, and the add-on store's connection and
-  the Live TV protection are the classic blocks, loaded only while their group is open.
+- **Kept as they are**, until their own screens are rebuilt: the Live TV set-up page is pushed as
+  the classic button pushes it, and the add-on store's connection and the Live TV protection are
+  the classic blocks, loaded only while their group is open. "Manage add-ons…" is shown to the
+  person who runs the server only, and opens the rebuilt Add-ons place (`frame.open("extensions")`).
 
 To add a row: add it to `SettingsIndex.qml`, write the `Setting` in its group or part, and give
 it a test (`tests/qml/tst_GlasshouseSettings*.qml`; `tests/qml/support/` has stand-ins for the
@@ -539,6 +541,157 @@ corrections that reach the classic look too. Their tests are in `tests/AuthTrans
   "set-up needed" answer (409) is given in one plain line instead of the server's text on the
   add-on routes, network protection's routes, an add-on's set-up retried and the library's delete
   and restore routes; the shop's own pages keep the words they had.
+
+### The rebuilt Add-ons page and one add-on's page
+
+In the new look the Add-ons place is `src/qml/glasshouse/addons/AddonsPage.qml`, and one add-on's
+page (also a set's page) is `AddonPage.qml` beside it. They keep the classic pages' names for the
+frame and the tools (`objectName: "extensionsView"` and `"extensionControlView"`), so the sidebar
+lights "Add-ons" for both and the toolbar says "Add-ons". The classic look keeps
+`views/ExtensionsView.qml`, `views/ExtensionControlView.qml` and the rest, untouched, and the
+classic Live TV page still opens the classic add-on page.
+
+- **Where they open.** The frame's "extensions" page is `addons/AddonsPage.qml`, handed
+  `stackView` and `openLiveRequested`. `frame.openAddon(extensionId)` opens one add-on's page in
+  the Add-ons place wherever it was asked for: the list first, the add-on's page over it (handed
+  `stackView` and `extensionId`), so Back leads to the list and a second Back to where the person
+  was. The same add-on's page already over the list is shown as it was left; signed out it is the
+  same as opening Add-ons; an empty id does nothing. From another place the add-on's page is built
+  over the list while the Add-ons place is still hidden (anything else above the list is taken
+  away first, at once), and only then does the place come into sight, so the list is never shown
+  and only the add-on's page reads the status. With the place in sight, pages above the list are
+  replaced by the add-on's page in one step. Inside the Add-ons place a card pushes the add-on's page on its own stack, and a set's
+  page pushes a part's page on its own stack, so Back from a part leads to the set. Downloads'
+  "Open the add-on…" calls `openAddon`. A test or a capture plan finds the Add-ons page as the
+  first page of the Add-ons stack (`get(1)`), never by its name alone: the classic page that "Get
+  more add-ons" opens carries the same name.
+- **Kept one click away, as they are**, until their own screens are rebuilt: "Get more add-ons"
+  opens the classic Add-ons page (`views/ExtensionsRouteView.qml`, with what can be installed and
+  the way to the classic store), and "For fixing problems" and "Details for fixing problems" open
+  the classic expert page (`views/AdvancedExtensionsView.qml`), each on the Add-ons stack with
+  Back. So does the "For fixing problems" button of "What's wrong" for an add-on whose copies are
+  all turned off; it sends nothing.
+- **The files.** `AddonsText` makes every word of both pages and is the one place that turns a
+  state or an answer of the server into plain words (`statusOf`, `sentenceOf`, `canTurnOff`,
+  `canTurnOn`, `iconOf`, `whatsWrongOf`, `pressFailed`, `summary`, `keySheet` and the rest); it
+  keeps nothing and reads no client. `AddonsStore` is the list's logic; `AddonStore` and
+  `KeysStore` are one add-on's page and its saved keys. The list's parts are `AddonCard`,
+  `AddonsSummary`, `AddonsBanner` (the add-on engine while it is unwell) with `EngineSheet`,
+  `AddonsPanel` (the calm panel for someone the server refuses, the orange one for a server whose
+  owner is not yet known to it, and "Nothing from the add-on store yet.") and `AddonsFootRow`. The
+  add-on page's parts are `AddonHeader`, `WhatsWrong`, `AddonSection` (one of the server's
+  sections), `AccountGroup` (an account's fields, and the wait while it is connected in the
+  browser), `AddonDetails` (closed: version, kind, where it came from, its copies, the server's
+  inner sections), the rows `FieldRow`, `ValueRow`, `EntityRow` (a list row, a saved key, an
+  extra, the empty row), `PartRow` and `NoticeLine`, the line under a control `ActionLine`, and
+  the sheets `KeySheet` (with `KeyField`) and `PromptSheet`. A More menu is the kit's `MoreMenu`.
+- **What the list's store promises.** The cards are a `KeyedListModel` keyed by the add-on's id,
+  ordered by name, one card for a set; an answer changes cards in place and builds none anew. The
+  status is asked for when the page comes into sight, then every 5 seconds while it stays in
+  sight, one request at a time, and once each time it comes back; the 5-second clock starts again
+  whenever a status read ends. The catalogue follows only a status read that ended well; after a
+  catalogue read failed or was given up on, it is asked again at the next good read that came
+  from coming into sight or from "Check again", and from the clock no sooner than 30 seconds
+  after the failed ask. "Check again" while a read is out takes that read as its own. Nothing is
+  asked out of sight (`active` is `visible` and signed in). A press on a card is its own request
+  ticket. A press of the card's own button is busy on that button, then shows the done tick or
+  goes back; a press from More shows "Turning off" or "Turning on" as the card's status and no
+  tick. The reason is in red on that card alone, and a card whose add-on is not working has its
+  line in red with the mark. A card's sentence takes the room its button leaves, wraps to two
+  lines and is cut after the second (whole in its tooltip). A failed read keeps the last answer
+  and says "May be out of date" once. Refused as not the owner: the calm panel and no more
+  asking; refused until the server is set up: the orange panel with "Check again". "Turn off"
+  asks nothing; "Remove…" asks first, and an add-on from the store is removed through the
+  store's own call. A removed card stays "Removing" until its ticket ends and is then gone at
+  once (the client's removal signal); a status answer that still lists it right afterwards does
+  not bring it back, only one two answers later does (it was installed again). A failed removal
+  comes back with its reason. When a card that holds the keyboard goes, the keyboard goes to the
+  next card, else the one before, else "Get more add-ons". A reset of the add-on engine asks
+  first; then the page checks again on its own clock and gives up after 90 seconds with what the
+  server last said; once the engine works the sheet offers only "Close". A change of person or
+  profile starts the store anew, and so does a sign-in that comes back after a sign-out. The
+  emptying of the client's lists at a sign-out is seen whichever of its signals comes first.
+- **What one add-on's stores promise.** The page is drawn from the server's page for the add-on;
+  the store keeps its own copy, and takes the client's one shared slot only for its own add-on
+  and only when no newer request is out. Each section owns keyed lists of its fields, rows,
+  notices and buttons, so a row keeps its object, what was typed and the keyboard through an
+  answer. Every save and button is its own ticket under the pressed control's `Ask`; one write at
+  a time; a switch or a choice shows the new value only once the server has taken it. After a
+  write the page takes the answer it got and reads the status once; it reads again every 2.5
+  seconds only while the server's page says work is going on and the page is in sight, and
+  every 1.5 seconds while an account set-up in the browser is waited for ("Cancel" ends it; a
+  second "Connect" is not live meanwhile, and the connect press shows no done tick). The store
+  also hears the end of its write by the ticket itself, a turn after the client's
+  `requestFinished`: when the answer removed the pressed control's row (a key removed from its
+  own row), and its `Ask` with it, the page still ends the write and reads the status once. A
+  write, the set-up check and the status read each have a time limit of their own. While a write
+  is out, or the add-on is gone (removed from here, or no longer in the status), `locked` keeps
+  every write control off; a gone add-on shows no old status word and its page is not read
+  again, and a first load or a "Check again" that finds it gone says so in place of a failure. A
+  button that needs keys asks only for the missing ones, stores them, then runs. A removal pops
+  the page only when it is on top. `KeysStore` filters the saved keys itself by the add-on's
+  copies. A sign-out, or the store starting anew, sends `forgetTyped()`: the page closes its
+  sheets and every typed key is emptied.
+- **Keys.** One field for every key, password and file (`KeyField`): dots, the eye, emptied the
+  moment it is saved (undo cannot bring it back), never shown again; the eye closes when the
+  field loses the keyboard, leaves sight, or the sheet closes. The sheet's Save is live only when
+  every field holds something other than spaces. A value is never written to a log, a toast or
+  the console, and the stand-in client hides it in its notes.
+- **Names a test or a capture plan presses** (the full lists are at the top of each file):
+  `extensionsView`, `addonsScroller`, `addonsGrid`, `addonsHeadline`, `addonsDetail`,
+  `addonsStale`, `addonsGetMore`, `addonsCheckAgain`, `addonsLoad`, `addonsBanner`,
+  `addonsChecking`, `addonsCheckingRing`, `addonsBannerButton`, `addonsPanel`, `addonsPanelButton`, `addonsNothingFromStore`,
+  `addonsGetAddOns`, `addonsFixing`, `addonsQuestion`, `addonsEngineSheet`, `addonsEngineReset`,
+  `addonCard:<id>`, `addonStatus:<id>`, `addonSentence:<id>`, `addonAction:<id>`,
+  `addonMore:<id>`; the timers `addonsClock`, `addonsEngineFollow`, `addonsPressWatch`,
+  `addonsResetWatch`. On one add-on's page: `extensionControlView`, `addonScroller`,
+  `addonLoading`, `addonLoadFailed`, `addonTryAgain`, `addonGone`, `addonHeader`,
+  `addonHeaderAction:<id>`, `addonMore`, `addonWhatsWrong`, `addonWhatsWrongAction`,
+  `addonSection:<id>`, `addonField:<id>`, `addonToggle:<id>`, `addonSelect:<id>`,
+  `addonEntity:<section>:<id>`, `addonNotice:<section>:<code>`, `addonParts`, `addonPart:<id>`,
+  `addonExtras`, `addonExtra:<id>`, `addonKeys`, `addonKey:<id>`, `addonKeyReplace:<id>`,
+  `addonKeyRemove:<id>`, `addonRightNow`, `addonDetails`, `addonDetailsToggle`,
+  `addonFixingProblems`, `keySheet`, `keySheetField:<key>`, `keySheetSave`, `promptSheet`,
+  `promptField:<id>`, `promptSubmit`, `confirmSheet`; the timers `addonWorkTimer`,
+  `addonSetupTimer` and `addonSetupDoneTimer`. Both pages expose `store` and `text`; the add-on page also `keys`.
+
+Tests are `tests/qml/tst_GlasshouseAddons*.qml`, `tst_GlasshouseAddon*.qml` and
+`tst_GlasshouseKeysStore.qml`, each also registered on its own (`ctest -L addons`, which takes in
+`tst_AddonsStandIn.qml` too); `tst_GlasshouseAddons.qml` also puts both real pages in the real
+frame, checks that every file of the folder loads from the app's resources, and counts one
+status read for an add-on opened in the real frame by every road. The frame's part is in
+`tst_GlasshouseFrame.qml`. The one stand-in client is `tests/qml/support/AddonsClient.qml`,
+written from the corrected C++ (lists that fail `Array.isArray`, fresh reads, lost writes, kept
+values that are live; the emptying at a sign-out, every slot emptied first and then the signals
+in the C++'s order; an old status answer thrown away), pinned by `tst_AddonsStandIn.qml`. The
+whole QML run (`c10-qml`) has 20 minutes.
+
+### The add-on pages' C++, corrected in both looks
+
+Two additions to `ApiClient`, and three corrections that reach the classic look too. Their tests
+are in `tests/AuthTransportTests.cpp` (registered as `a13-auth-transport`).
+
+- **A saved key replaced or removed.** `updateSecret(secretId, value)` sends
+  `PATCH /api/v1/extensions/secrets/<id>` with `{"value": ...}` (the value exactly as given), and
+  `deleteSecret(secretId)` sends `DELETE` to the same address. An empty id, or an empty value, is
+  refused before sending with "Secret id is required." or "Secret value is required.". On an
+  answer that worked, each reads the whole list of saved keys again under the same request
+  ticket. They have no signal of their own; a refusal comes on the usual failure signals. Only
+  the body's key names reach the log, never the value.
+- **Emptied at a sign-out and a change of server or profile.** The add-on lists, the status of
+  each, the last add-on's page, plans and runs and the names of saved keys are emptied, and their
+  change signals sent (only where a slot held something), before the sign-in's own change is
+  told. A request asked for from inside one of those signals is turned away and not sent. So is
+  one asked for while the requests still out are being cut off and failed (from a failed
+  request's error handler or a `requestFailed` listener): it ends at once with the road's own
+  words ("Signed out.", "Server changed." or "Profile changed."), goes to no server and starts no
+  renewal of the sign-in.
+- **An older status answer is thrown away.** Each status read takes a number from a counter that
+  only grows; an answer older than the newest one kept changes nothing and still ends its ticket
+  well. A failed answer never moves the mark.
+- **A removal from the add-on store is given time.** It has 5 minutes
+  (`marketplaceRemovalTimeLimitMs()`) in place of the 15 seconds every other store call keeps;
+  when it runs out it ends as nothing answered ("No answer in time.", code `timed_out`).
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar

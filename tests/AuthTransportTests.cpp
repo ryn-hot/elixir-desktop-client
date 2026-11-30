@@ -476,6 +476,152 @@ QStringList *recordAccountSignals(ApiClient &client) {
     QObject::connect(&client, &QObject::destroyed, [names]() { delete names; });
     return names;
 }
+
+// ---- for the add-on pages' calls ----
+
+const QString kKeyId = QStringLiteral("7a33ede5-ca9e-5aa3-b803-1802d2ef34e1");
+const QByteArray kKeyPath = "/api/v1/extensions/secrets/7a33ede5-ca9e-5aa3-b803-1802d2ef34e1";
+const QByteArray kStatusPath = "/api/v1/extensions/status-summary";
+const QByteArray kProfilePath = "/api/v1/extensions/downloaders/profile";
+const QString kAddOnId = QStringLiteral("example.addon");
+
+QByteArray jsonBody(const QJsonArray &list) {
+    return QJsonDocument(list).toJson(QJsonDocument::Compact);
+}
+
+// The record of a saved key as the server sends it: never its value.
+QJsonObject savedKey(const QString &id, const QString &key) {
+    return {{"secretId", id}, {"scope", "instance"}, {"scopeId", "instance-1"}, {"key", key},
+            {"createdAt", "2026-11-30T10:00:00Z"}, {"rotatable", false}};
+}
+
+// The status summary whose one add-on says `state`.
+QByteArray statusAnswer(const QString &state) {
+    return jsonBody(QJsonObject{
+        {"items", QJsonArray{QJsonObject{{"extensionId", kAddOnId}, {"state", state}}}},
+        {"needsAttentionCount", 1},
+        {"dockerRuntime", QJsonObject{{"state", "ready"}}},
+    });
+}
+
+// One answer for every add-on read, so that every add-on slot of the client can be filled. The
+// page of `example.addon.slow` and the removal of `example.addon` are held a while, so that the
+// client is busy with them when a test signs out.
+HttpResponse addOnSlotsAnswer(const HttpRequest &request) {
+    const QByteArray &path = request.path;
+    if (path == "/api/v1/extensions/catalog") {
+        return {200, jsonBody(QJsonObject{
+            {"installed", QJsonArray{QJsonObject{{"extension_id", kAddOnId}, {"name", "Example"}}}},
+            {"available", QJsonArray{QJsonObject{{"extension_id", "example.more"}}}},
+            {"core_extensions", QJsonArray{}},
+            {"last_refreshed_at", "2026-11-30T09:00:00Z"},
+            {"last_refresh_success_at", "2026-11-30T09:00:01Z"},
+        }), 0};
+    }
+    if (path == "/api/v1/extensions/instances") {
+        return {200, jsonBody(QJsonArray{QJsonObject{{"instance_id", "instance-1"}, {"extension_id", kAddOnId}}}), 0};
+    }
+    if (path == "/api/v1/extensions/secrets") {
+        return {200, jsonBody(QJsonArray{savedKey(kKeyId, "api_key")}), 0};
+    }
+    if (path == "/api/v1/extensions/blueprints/apply") {
+        return {200, jsonBody(QJsonObject{{"plan_id", "plan-1"}, {"conflicts", QJsonArray{QJsonObject{{"kind", "port"}}}}}), 0};
+    }
+    if (path == "/api/v1/extensions/runs/run-1") {
+        return {200, jsonBody(QJsonObject{
+            {"run", QJsonObject{{"run_id", "run-1"}, {"status", "running"}}},
+            {"steps", QJsonArray{QJsonObject{{"step", "pull"}}}},
+        }), 0};
+    }
+    if (path == "/api/v1/extensions/runs?limit=20") {
+        return {200, jsonBody(QJsonArray{QJsonObject{{"run_id", "run-1"}}}), 0};
+    }
+    if (path == "/api/v1/extensions/reconcile/latest") {
+        return {200, jsonBody(QJsonObject{{"run", QJsonObject{{"run_id", "reconcile-1"}}}}), 0};
+    }
+    if (path == "/api/v1/extensions/desired-blueprints") {
+        return {200, jsonBody(QJsonArray{QJsonObject{{"blueprint_id", "bp-1"}}}), 0};
+    }
+    if (path == kStatusPath) {
+        return {200, statusAnswer(QStringLiteral("ready")), 0};
+    }
+    if (path == "/api/v1/extensions/example.addon/control-surface") {
+        return {200, jsonBody(QJsonObject{{"extensionId", kAddOnId}, {"sections", QJsonArray{}}}), 0};
+    }
+    if (path == "/api/v1/extensions/example.addon.slow/control-surface") {
+        return {200, jsonBody(QJsonObject{{"extensionId", "example.addon.slow"}, {"sections", QJsonArray{}}}), 400};
+    }
+    if (path == "/api/v1/extensions/example.addon/uninstall") {
+        return {200, R"({"deleted":true})", 400};
+    }
+    if (path == kProfilePath) {
+        return {200, jsonBody(QJsonObject{
+            {"profile", "balanced"}, {"defaultProfile", "balanced"}, {"source", "default"},
+            {"updatedAt", "2026-11-30T09:30:00Z"}, {"pendingUpdateCount", 0},
+            {"profiles", QJsonArray{QJsonObject{{"id", "balanced"}}}}, {"downloaders", QJsonArray{}},
+        }), 0};
+    }
+    if (path == "/api/v1/auth/logout") {
+        return {200, "{}", 0};
+    }
+    if (path == QByteArray("/api/v1/profiles/") + kSecondProfileId.toUtf8() + "/select") {
+        return {200, jsonBody(sessionResponse(kSecondProfileId, "Guest", 2)), 0};
+    }
+    return {404, R"({"code":"not_found","message":"not found"})", 0};
+}
+
+// Asks for every add-on read and waits until every add-on slot holds something.
+bool fillEveryAddOnSlot(ApiClient &client) {
+    client.fetchExtensionsCatalog();
+    client.fetchExtensionInstances();
+    client.fetchInstanceSecrets();
+    client.applyBlueprintPlan(QStringLiteral("bp-1"), QString());
+    client.fetchExtensionRunDetail(QStringLiteral("run-1"));
+    client.fetchExtensionRuns();
+    client.fetchLatestReconcileRun();
+    client.fetchDesiredBlueprints();
+    client.fetchExtensionStatusSummary();
+    client.fetchExtensionControlSurface(kAddOnId);
+    return QTest::qWaitFor([&client]() {
+        return !client.extensionsInstalled().isEmpty() && !client.extensionsAvailable().isEmpty()
+            && !client.extensionsInstances().isEmpty() && !client.extensionsSecrets().isEmpty()
+            && !client.extensionsPlan().isEmpty() && !client.extensionsPlanId().isEmpty()
+            && !client.extensionsRun().isEmpty() && !client.extensionsRunSteps().isEmpty()
+            && !client.extensionsRuns().isEmpty() && !client.extensionsReconcileRun().isEmpty()
+            && !client.extensionsDesiredBlueprints().isEmpty() && !client.extensionsStatusItems().isEmpty()
+            && !client.extensionControlSurface().isEmpty() && !client.extensionControlLoading();
+    }, 5000);
+}
+
+// The names of the add-on signals and of authTokenChanged, in the order they came.
+QStringList *recordAddOnSignals(ApiClient &client) {
+    auto *names = new QStringList;
+    const auto note = [&client, names](auto signal, const char *name) {
+        QObject::connect(&client, signal, &client, [names, name]() { names->append(QString::fromLatin1(name)); });
+    };
+    note(&ApiClient::extensionsCatalogChanged, "extensionsCatalogChanged");
+    note(&ApiClient::extensionsInstancesChanged, "extensionsInstancesChanged");
+    note(&ApiClient::extensionsSecretsChanged, "extensionsSecretsChanged");
+    note(&ApiClient::extensionsPlanChanged, "extensionsPlanChanged");
+    note(&ApiClient::extensionsRunChanged, "extensionsRunChanged");
+    note(&ApiClient::extensionsRunsChanged, "extensionsRunsChanged");
+    note(&ApiClient::extensionsReconcileRunChanged, "extensionsReconcileRunChanged");
+    note(&ApiClient::extensionsDesiredBlueprintsChanged, "extensionsDesiredBlueprintsChanged");
+    note(&ApiClient::extensionsStatusSummaryChanged, "extensionsStatusSummaryChanged");
+    note(&ApiClient::extensionControlSurfaceChanged, "extensionControlSurfaceChanged");
+    note(&ApiClient::extensionControlLoadingChanged, "extensionControlLoadingChanged");
+    note(&ApiClient::extensionUninstallingChanged, "extensionUninstallingChanged");
+    note(&ApiClient::authTokenChanged, "authTokenChanged");
+    QObject::connect(&client, &QObject::destroyed, [names]() { delete names; });
+    return names;
+}
+
+const QStringList kAddOnSlotSignals{
+    "extensionsCatalogChanged", "extensionsInstancesChanged", "extensionsSecretsChanged",
+    "extensionsPlanChanged", "extensionsRunChanged", "extensionsRunsChanged",
+    "extensionsReconcileRunChanged", "extensionsDesiredBlueprintsChanged",
+    "extensionsStatusSummaryChanged", "extensionControlSurfaceChanged",
+};
 } // namespace
 
 class AuthTransportTests final : public QObject {
@@ -4312,6 +4458,8 @@ private slots:
         QTest::newRow("network protection's status") << QStringLiteral("protectionStatus") << true;
         QTest::newRow("a library item's details") << QStringLiteral("details") << false;
         QTest::newRow("the shop's own uninstall") << QStringLiteral("shopUninstall") << false;
+        QTest::newRow("a saved key replaced") << QStringLiteral("updateSecret") << true;
+        QTest::newRow("a saved key removed") << QStringLiteral("deleteSecret") << true;
     }
     void the_shops_set_up_needed_answer_is_said_plainly() {
         QFETCH(QString, call);
@@ -4339,6 +4487,8 @@ private slots:
         else if (call == "retrySetup") client.retryExtensionSetup(QStringLiteral("extension-1"));
         else if (call == "protectionStatus") client.fetchNetworkProtectionStatus();
         else if (call == "details") client.fetchMediaDetails(QStringLiteral("item-1"));
+        else if (call == "updateSecret") client.updateSecret(kKeyId, QStringLiteral("new-value"));
+        else if (call == "deleteSecret") client.deleteSecret(kKeyId);
         else client.uninstallMarketplaceExtension(QStringLiteral("extension-1"));
         QTRY_VERIFY_WITH_TIMEOUT(detailed.count() >= 1, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(failed.count() >= 1, 5000);
@@ -4368,7 +4518,792 @@ private slots:
         QCOMPARE(signupSaid().constFirst(), QStringLiteral("email already registered"));
     }
 
+    // ---- the add-on pages' calls: a saved key replaced or removed ----
+
+    void a_saved_key_is_replaced_and_the_keys_are_read_again() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == kKeyPath && request.method == "PATCH") {
+                return {200, jsonBody(savedKey(kKeyId, "api_key")), 0};
+            }
+            if (request.path == "/api/v1/extensions/secrets" && request.method == "GET") {
+                return {200, jsonBody(QJsonArray{savedKey(kKeyId, "api_key")}), 0};
+            }
+            return {404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        const quint64 ticket = client.beginRequestTicket();
+        client.updateSecret(kKeyId, QStringLiteral("new-value"));
+        client.endRequestTicket(ticket);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.first().at(0).toULongLong(), ticket);
+        const QVariantMap result = finished.first().at(2).toMap();
+        QCOMPARE(result.value("ok").toBool(), true);
+        QCOMPARE(result.value("requests").toInt(), 2);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(server.requests().size(), 2);
+        QCOMPARE(server.requests().at(0).method, QByteArray("PATCH"));
+        QCOMPARE(server.requests().at(0).path, kKeyPath);
+        QCOMPARE(QJsonDocument::fromJson(server.requests().at(0).body).object(),
+                 (QJsonObject{{"value", "new-value"}}));
+        QCOMPARE(server.requests().at(0).headers.value("authorization"), QByteArray("Bearer owner-access"));
+        QCOMPARE(server.requests().at(1).method, QByteArray("GET"));
+        QCOMPARE(server.requests().at(1).path, QByteArray("/api/v1/extensions/secrets"));
+        QCOMPARE(client.extensionsSecrets().size(), 1);
+    }
+
+    void a_saved_key_is_removed_and_the_keys_are_read_again() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == kKeyPath && request.method == "DELETE") {
+                return {200, R"({"status":"deleted"})", 0};
+            }
+            if (request.path == "/api/v1/extensions/secrets" && request.method == "GET") {
+                return {200, jsonBody(QJsonArray{savedKey(QStringLiteral("other-key"), "username")}), 0};
+            }
+            return {404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy keys(&client, &ApiClient::extensionsSecretsChanged);
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        const quint64 ticket = client.beginRequestTicket();
+        client.deleteSecret(kKeyId);
+        client.endRequestTicket(ticket);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.first().at(2).toMap().value("ok").toBool(), true);
+        QCOMPARE(finished.first().at(2).toMap().value("requests").toInt(), 2);
+        QCOMPARE(server.requests().size(), 2);
+        QCOMPARE(server.requests().at(0).method, QByteArray("DELETE"));
+        QCOMPARE(server.requests().at(0).path, kKeyPath);
+        QCOMPARE(server.requests().at(1).path, QByteArray("/api/v1/extensions/secrets"));
+        QCOMPARE(keys.count(), 1);
+        QCOMPARE(client.extensionsSecrets().size(), 1);
+        QCOMPARE(client.extensionsSecrets().first().toMap().value("secretId").toString(), QStringLiteral("other-key"));
+    }
+
+    // The key was replaced, but the keys could not be read again: the ticket ends not ok, with
+    // its one failure marked as a follow-up, so a page can say "saved" and still read again.
+    void a_refused_key_read_after_a_saved_key_counts_as_a_follow_up() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == kKeyPath && request.method == "PATCH") {
+                return {200, jsonBody(savedKey(kKeyId, "api_key")), 0};
+            }
+            if (request.path == "/api/v1/extensions/secrets" && request.method == "GET") {
+                return {500, R"({"code":"internal","message":"keys could not be read"})", 0};
+            }
+            return {404, R"({"code":"not_found","message":"not found"})", 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        const quint64 ticket = client.beginRequestTicket();
+        client.updateSecret(kKeyId, QStringLiteral("new-value"));
+        client.endRequestTicket(ticket);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.first().at(0).toULongLong(), ticket);
+        QCOMPARE(finished.first().at(1).toBool(), false);
+        const QVariantMap result = finished.first().at(2).toMap();
+        QCOMPARE(result.value("ok").toBool(), false);
+        QCOMPARE(result.value("requests").toInt(), 2);
+        QCOMPARE(result.value("failed").toInt(), 1);
+        const QVariantMap failure = result.value("failures").toList().first().toMap();
+        QCOMPARE(failure.value("followUp").toBool(), true);
+        QCOMPARE(failure.value("endpoint").toString(), QStringLiteral("/api/v1/extensions/secrets"));
+        QCOMPARE(server.countPath(kKeyPath), 1);
+    }
+
+    void a_key_value_is_never_written_to_the_log() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == kKeyPath) {
+                return {200, jsonBody(savedKey(kKeyId, "api_key")), 0};
+            }
+            return {200, jsonBody(QJsonArray{savedKey(kKeyId, "api_key")}), 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        const QString value = QStringLiteral("pv-7c1f-never-logged");
+        LogCapture log;
+        client.updateSecret(kKeyId, value);
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/extensions/secrets"), 1, 5000);
+        QTest::qWait(50);
+        QVERIFY(log.contains(QStringLiteral("keys QList(\"value\")")));
+        QVERIFY(!log.contains(value));
+        QCOMPARE(QJsonDocument::fromJson(findRequest(server.requests(), kKeyPath)->body).object().value("value").toString(), value);
+    }
+
+    void a_key_without_an_id_or_a_value_is_not_sent() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        const QString label = QStringLiteral("/api/v1/extensions/secrets/:id");
+        const QList<std::pair<std::function<void()>, QString>> calls{
+            {[&client]() { client.updateSecret(QStringLiteral("  "), QStringLiteral("value")); }, QStringLiteral("Secret id is required.")},
+            {[&client]() { client.deleteSecret(QString()); }, QStringLiteral("Secret id is required.")},
+            {[&client]() { client.updateSecret(kKeyId, QStringLiteral("   ")); }, QStringLiteral("Secret value is required.")},
+        };
+        for (const auto &call : calls) {
+            finished.clear();
+            const quint64 ticket = client.beginRequestTicket();
+            call.first();
+            client.endRequestTicket(ticket);
+            QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+            const QVariantMap result = finished.first().at(2).toMap();
+            QCOMPARE(result.value("ok").toBool(), false);
+            QCOMPARE(result.value("requests").toInt(), 0);
+            QCOMPARE(result.value("failed").toInt(), 1);
+            QCOMPARE(result.value("notSent").toBool(), false);
+            const QVariantMap failure = result.value("failures").toList().first().toMap();
+            QCOMPARE(failure.value("endpoint").toString(), label);
+            QCOMPARE(failure.value("message").toString(), call.second);
+        }
+        QTest::qWait(50);
+        QCOMPARE(server.requests().size(), 0);
+    }
+
+    void the_id_of_a_key_goes_into_the_address_percent_encoded() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == "/api/v1/extensions/secrets") {
+                return {200, "[]", 0};
+            }
+            return {200, R"({"status":"deleted"})", 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        client.updateSecret(QStringLiteral("a/b c"), QStringLiteral("value"));
+        client.deleteSecret(QStringLiteral(" a/b c "));
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/extensions/secrets"), 2, 5000);
+        QCOMPARE(server.countPath("/api/v1/extensions/secrets/a%2Fb%20c"), 2);
+    }
+
+    void a_refused_key_change_is_told_with_the_servers_words_and_reads_nothing() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == kKeyPath) {
+                return serverError(404, "not_found", "secret not found");
+            }
+            return {200, "[]", 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        client.updateSecret(kKeyId, QStringLiteral("new-value"));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        client.deleteSecret(kKeyId);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, 5000);
+        for (int index = 0; index < 2; ++index) {
+            QCOMPARE(detailed.at(index).at(0).toString(), QString::fromUtf8(kKeyPath));
+            QCOMPARE(detailed.at(index).at(1).toMap().value("status").toInt(), 404);
+            QCOMPARE(detailed.at(index).at(1).toMap().value("code").toString(), QStringLiteral("not_found"));
+            QCOMPARE(failed.at(index).at(0).toString(), QString::fromUtf8(kKeyPath));
+            QCOMPARE(failed.at(index).at(1).toString(), QStringLiteral("secret not found"));
+        }
+        QTest::qWait(50);
+        QCOMPARE(server.countPath("/api/v1/extensions/secrets"), 0);
+        QCOMPARE(expired.count(), 0);
+    }
+
+    void an_answer_that_is_not_an_object_reads_nothing() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) -> HttpResponse { return {200, "[]", 0}; });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        client.updateSecret(kKeyId, QStringLiteral("new-value"));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        client.deleteSecret(kKeyId);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, 5000);
+        QCOMPARE(failed.at(0).at(0).toString(), QStringLiteral("/api/v1/extensions/secrets/:id"));
+        QCOMPARE(failed.at(0).at(1).toString(), QStringLiteral("Update secret response was not an object."));
+        QCOMPARE(failed.at(1).at(1).toString(), QStringLiteral("Delete secret response was not an object."));
+        QTest::qWait(50);
+        QCOMPARE(server.countPath("/api/v1/extensions/secrets"), 0);
+    }
+
+    void a_key_change_dropped_by_a_change_of_server_tells_its_ticket_cancelled() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == kKeyPath) {
+                return {200, jsonBody(savedKey(kKeyId, "api_key")), 300};
+            }
+            return {200, "[]", 0};
+        });
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        const quint64 ticket = client.beginRequestTicket();
+        client.updateSecret(kKeyId, QStringLiteral("new-value"));
+        client.endRequestTicket(ticket);
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath(kKeyPath), 1, 5000);
+        client.setBaseUrl(elsewhere.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        const QVariantMap result = finished.first().at(2).toMap();
+        QCOMPARE(result.value("ok").toBool(), false);
+        QCOMPARE(result.value("cancelled").toBool(), true);
+        QCOMPARE(result.value("requests").toInt(), 1);
+        QTest::qWait(400);
+        QCOMPARE(server.countPath("/api/v1/extensions/secrets"), 0);
+        QCOMPARE(elsewhere.requests().size(), 0);
+    }
+
+    // ---- the add-on slots emptied at a sign-out, a change of server or of profile ----
+
+    void the_add_on_slots_are_emptied_at_a_sign_out() {
+        checkTheAddOnSlotsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            QSignalSpy done(&client, &ApiClient::logoutCompleted);
+            client.logout();
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        }, true);
+    }
+
+    void the_add_on_slots_are_emptied_at_a_sign_out_that_tells_the_server() {
+        checkTheAddOnSlotsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+            client.signOutTellingServer(5000);
+            QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        }, true);
+    }
+
+    void the_add_on_slots_are_emptied_at_a_change_of_server() {
+        checkTheAddOnSlotsEmptiedBy([](ApiClient &client, FakeHttpServer &elsewhere) {
+            client.setBaseUrl(elsewhere.baseUrl());
+        }, true);
+    }
+
+    void the_add_on_slots_are_emptied_when_the_sign_in_is_forgotten() {
+        checkTheAddOnSlotsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            client.setAuthToken(QString());
+        }, false);
+    }
+
+    void the_add_on_slots_are_emptied_at_a_change_of_profile() {
+        checkTheAddOnSlotsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            QSignalSpy selected(&client, &ApiClient::profileSelected);
+            client.selectProfile(kSecondProfileId, QString());
+            QTRY_COMPARE_WITH_TIMEOUT(selected.count(), 1, 5000);
+        }, true);
+    }
+
+    void empty_add_on_slots_tell_nothing_at_a_sign_out() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(addOnSlotsAnswer);
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        QStringList *told = recordAddOnSignals(client);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QCOMPARE(*told, QStringList{QStringLiteral("authTokenChanged")});
+    }
+
+    void a_request_asked_for_while_the_add_on_slots_empty_is_not_sent() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(addOnSlotsAnswer);
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        // What the classic page for fixing problems does whenever the copies change.
+        QObject::connect(&client, &ApiClient::extensionsInstancesChanged, &client,
+                         [&client]() { client.fetchDownloaderProfile(); });
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+
+        client.fetchExtensionInstances();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath(kProfilePath), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!client.extensionsDownloaderProfile().isEmpty(), 5000);
+        client.setAuthToken(QString());
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), QString::fromUtf8(kProfilePath));
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("Signed out."));
+        QCOMPARE(detailed.first().at(1).toMap().value("code").toString(), QStringLiteral("auth_context_transition"));
+        QTest::qWait(200);
+        QCOMPARE(server.countPath(kProfilePath), 1);
+        QCOMPARE(expired.count(), 0);
+
+        // The same at a change of server: nothing reaches either server.
+        client.setAuthToken(QStringLiteral("access-2"));
+        client.fetchExtensionInstances();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath(kProfilePath), 2, 5000);
+        QTest::qWait(100);
+        failed.clear();
+        const int before = server.requests().size();
+        client.setBaseUrl(elsewhere.baseUrl());
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), QString::fromUtf8(kProfilePath));
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("Server changed."));
+        QTest::qWait(200);
+        QCOMPARE(server.requests().size(), before);
+        QCOMPARE(elsewhere.requests().size(), 0);
+        QCOMPARE(expired.count(), 0);
+    }
+
+    void a_request_asked_for_while_the_add_on_slots_empty_counts_under_its_ticket() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(addOnSlotsAnswer);
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        QVERIFY(fillEveryAddOnSlot(client));
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        quint64 ticket = 0;
+        QObject::connect(&client, &ApiClient::extensionsStatusSummaryChanged, &client, [&client, &ticket]() {
+            if (ticket == 0) {
+                ticket = client.beginRequestTicket();
+                client.fetchExtensionStatusSummary();
+                client.endRequestTicket(ticket);
+            }
+        });
+        const int before = server.countPath(kStatusPath);
+        client.setAuthToken(QString());
+        QVERIFY(ticket != 0);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        const QVariantMap result = finished.first().at(2).toMap();
+        QCOMPARE(result.value("requests").toInt(), 1);
+        QCOMPARE(result.value("failed").toInt(), 1);
+        QCOMPARE(result.value("failures").toList().first().toMap().value("message").toString(), QStringLiteral("Signed out."));
+        QCOMPARE(server.countPath(kStatusPath), before);
+    }
+
+    void the_times_of_the_last_look_and_the_downloader_profile_are_kept_at_a_sign_out() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(addOnSlotsAnswer);
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        QVERIFY(fillEveryAddOnSlot(client));
+        client.fetchDownloaderProfile();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.extensionsDownloaderProfile().isEmpty(), 5000);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QVERIFY(client.extensionsInstalled().isEmpty());
+        QCOMPARE(client.extensionsLastRefreshedAt(), QStringLiteral("2026-11-30T09:00:00Z"));
+        QCOMPARE(client.extensionsLastRefreshSuccessAt(), QStringLiteral("2026-11-30T09:00:01Z"));
+        QCOMPARE(client.extensionsDownloaderProfile(), QStringLiteral("balanced"));
+        QCOMPARE(client.extensionsDownloaderProfileOptions().size(), 1);
+    }
+
+    // ---- an older status answer after a newer one ----
+
+    void an_older_status_answer_after_a_newer_one_is_thrown_away() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QList<HttpResponse> answers{{200, statusAnswer("first"), 300}, {200, statusAnswer("second"), 0}};
+        int asked = 0;
+        server.setHandler([&](const HttpRequest &request) {
+            return request.path == kStatusPath ? answers.value(asked++) : addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy changed(&client, &ApiClient::extensionsStatusSummaryChanged);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(asked, 1, 5000);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, 5000);
+        QTest::qWait(500);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(client.extensionsStatusItems().first().toMap().value("state").toString(), QStringLiteral("second"));
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void an_older_status_answer_that_comes_first_is_kept_until_the_newer_one() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QList<HttpResponse> answers{{200, statusAnswer("first"), 100}, {200, statusAnswer("second"), 300}};
+        int asked = 0;
+        server.setHandler([&](const HttpRequest &request) {
+            return request.path == kStatusPath ? answers.value(asked++) : addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy changed(&client, &ApiClient::extensionsStatusSummaryChanged);
+        QStringList seen;
+        QObject::connect(&client, &ApiClient::extensionsStatusSummaryChanged, &client, [&client, &seen]() {
+            seen << client.extensionsStatusItems().first().toMap().value("state").toString();
+        });
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(asked, 1, 5000);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 2, 5000);
+        QCOMPARE(seen, (QStringList{"first", "second"}));
+        QTest::qWait(100);
+        QCOMPARE(changed.count(), 2);
+    }
+
+    void an_older_status_answer_is_kept_when_the_newer_one_fails() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QList<HttpResponse> answers{{200, statusAnswer("first"), 300}, serverError(500, "internal", "broken")};
+        int asked = 0;
+        server.setHandler([&](const HttpRequest &request) {
+            return request.path == kStatusPath ? answers.value(asked++) : addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy changed(&client, &ApiClient::extensionsStatusSummaryChanged);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(asked, 1, 5000);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, 5000);
+        QCOMPARE(client.extensionsStatusItems().first().toMap().value("state").toString(), QStringLiteral("first"));
+    }
+
+    void a_thrown_away_status_answer_still_ends_its_ticket_well() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QList<HttpResponse> answers{{200, statusAnswer("first"), 300}, {200, statusAnswer("second"), 0}};
+        int asked = 0;
+        server.setHandler([&](const HttpRequest &request) {
+            return request.path == kStatusPath ? answers.value(asked++) : addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        const quint64 ticket = client.beginRequestTicket();
+        client.fetchExtensionStatusSummary();
+        client.endRequestTicket(ticket);
+        QTRY_COMPARE_WITH_TIMEOUT(asked, 1, 5000);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        const QVariantMap result = finished.first().at(2).toMap();
+        QCOMPARE(result.value("ok").toBool(), true);
+        QCOMPARE(result.value("requests").toInt(), 1);
+        QCOMPARE(result.value("failed").toInt(), 0);
+        QCOMPARE(client.extensionsStatusItems().first().toMap().value("state").toString(), QStringLiteral("second"));
+    }
+
+    void the_status_read_after_a_press_counts_as_newer_than_a_slow_one() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QList<HttpResponse> answers{{200, statusAnswer("before the press"), 400}, {200, statusAnswer("after the press"), 0}};
+        int asked = 0;
+        server.setHandler([&](const HttpRequest &request) -> HttpResponse {
+            if (request.path == "/api/v1/extensions/example.addon/enable") {
+                return {200, R"({"enabled":true})", 0};
+            }
+            return request.path == kStatusPath ? answers.value(asked++) : addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy changed(&client, &ApiClient::extensionsStatusSummaryChanged);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(asked, 1, 5000);
+        client.enableExtension(kAddOnId);
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, 5000);
+        QCOMPARE(asked, 2);
+        QTest::qWait(500);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(client.extensionsStatusItems().first().toMap().value("state").toString(), QStringLiteral("after the press"));
+    }
+
+    // Holds the older rule that an answer to a request cut off by a sign-out is dropped by its
+    // generation: the slot is empty before and after, so the emptying itself is not what it holds.
+    void a_status_answer_out_at_a_sign_out_is_dropped_by_its_generation() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == kStatusPath) {
+                return {200, statusAnswer("late"), 300};
+            }
+            return addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy changed(&client, &ApiClient::extensionsStatusSummaryChanged);
+        client.fetchExtensionStatusSummary();
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath(kStatusPath), 1, 5000);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QTest::qWait(500);
+        QCOMPARE(changed.count(), 0);
+        QVERIFY(client.extensionsStatusItems().isEmpty());
+    }
+
+    void a_follow_up_asked_for_by_a_request_failed_in_a_cancel_is_turned_away_data() {
+        QTest::addColumn<QString>("road");
+        QTest::addColumn<QString>("words");
+        QTest::addColumn<bool>("checksTheRenewal");
+        QTest::newRow("logout") << QStringLiteral("logout") << QStringLiteral("Signed out.") << false;
+        QTest::newRow("signOutTellingServer") << QStringLiteral("signOutTellingServer") << QStringLiteral("Signed out.") << true;
+        QTest::newRow("setBaseUrl") << QStringLiteral("setBaseUrl") << QStringLiteral("Server changed.") << true;
+        QTest::newRow("selectProfile") << QStringLiteral("selectProfile") << QStringLiteral("Profile changed.") << false;
+    }
+
+    // A store removal waits for a renewal of the sign-in when the road is taken. Failing it runs
+    // its error handler inside the cancel, and that handler asks for the status again: the ask
+    // must be turned away with the road's own words, not sent to the server just left, and it
+    // must not start a renewal that would sign the person back in.
+    void a_follow_up_asked_for_by_a_request_failed_in_a_cancel_is_turned_away() {
+        QFETCH(QString, road);
+        QFETCH(QString, words);
+        QFETCH(bool, checksTheRenewal);
+        const auto answer = [](const HttpRequest &request) -> HttpResponse {
+            if (request.path == "/api/v1/auth/refresh") {
+                return {200, jsonBody(tokenResponse("access-2", "refresh-2")), 500};
+            }
+            if (request.path == "/api/v1/auth/session") {
+                return {200, jsonBody(sessionResponse()), 0};
+            }
+            if (request.path == "/api/v1/marketplace/installations/uninstall") {
+                return {200, R"({"status":"removed"})", 0};
+            }
+            return addOnSlotsAnswer(request);
+        };
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(answer);
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        elsewhere.setHandler(answer);
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setRefreshToken(QStringLiteral("refresh-1"));
+        client.setAccessTokenExpiresAt(QDateTime::currentDateTimeUtc().addSecs(-1).toString(Qt::ISODateWithMs));
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+
+        client.uninstallMarketplaceExtension(kAddOnId);
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/refresh"), 1, 5000);
+        QCOMPARE(server.countPath("/api/v1/marketplace/installations/uninstall"), 0);
+
+        if (road == QStringLiteral("logout")) {
+            client.logout();
+        } else if (road == QStringLiteral("signOutTellingServer")) {
+            client.signOutTellingServer(5000);
+        } else if (road == QStringLiteral("setBaseUrl")) {
+            client.setBaseUrl(elsewhere.baseUrl());
+        } else {
+            client.selectProfile(kSecondProfileId, QString());
+        }
+        QTest::qWait(800);
+
+        QCOMPARE(server.countPath(kStatusPath), 0);
+        QCOMPARE(elsewhere.countPath(kStatusPath), 0);
+        QVERIFY(client.extensionsStatusItems().isEmpty());
+        bool turnedAway = false;
+        for (const QList<QVariant> &said : std::as_const(failed)) {
+            if (said.at(0).toString() == QString::fromUtf8(kStatusPath) && said.at(1).toString() == words) {
+                turnedAway = true;
+            }
+        }
+        QVERIFY(turnedAway);
+        if (checksTheRenewal) {
+            QCOMPARE(server.countPath("/api/v1/auth/refresh"), 1);
+            QCOMPARE(elsewhere.countPath("/api/v1/auth/refresh"), 0);
+            QVERIFY(!client.refreshInFlight());
+            QVERIFY(client.authToken().isEmpty());
+        }
+    }
+
+    // ---- the store's removal of an add-on and its own limit ----
+
+    void the_store_limits_are_fifteen_seconds_and_five_minutes() {
+        ApiClient client;
+        QCOMPARE(client.marketplaceUsualTimeLimitMs(), 15000);
+        QCOMPARE(client.marketplaceRemovalTimeLimitMs(), 300000);
+    }
+
+    void the_store_removal_waits_past_the_usual_store_limit() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        bool removed = false;
+        server.setHandler([&removed](const HttpRequest &request) -> HttpResponse {
+            if (request.path == "/api/v1/marketplace/installations/uninstall") {
+                removed = true;
+                return {200, R"({"status":"uninstalled"})", 600};
+            }
+            if (request.path == "/api/v1/extensions/catalog") {
+                const QJsonArray installed = removed ? QJsonArray{}
+                    : QJsonArray{QJsonObject{{"extension_id", kAddOnId}, {"name", "Example"}}};
+                return {200, jsonBody(QJsonObject{{"installed", installed}, {"available", QJsonArray{}}, {"core_extensions", QJsonArray{}}}), 0};
+            }
+            return addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        client.setMarketplaceTimeLimitsForTests(200, 1500);
+        client.fetchExtensionsCatalog();
+        QTRY_COMPARE_WITH_TIMEOUT(client.extensionsInstalled().size(), 1, 5000);
+        QSignalSpy uninstalled(&client, &ApiClient::extensionUninstalled);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        client.uninstallMarketplaceExtension(kAddOnId);
+        QCOMPARE(client.extensionUninstallingIds(), QStringList{kAddOnId});
+        QTRY_COMPARE_WITH_TIMEOUT(uninstalled.count() + failed.count(), 1, 5000);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(uninstalled.first().at(0).toString(), kAddOnId);
+        QCOMPARE(uninstalled.first().at(1).toString(), QStringLiteral("Example"));
+        QVERIFY(client.extensionUninstallingIds().isEmpty());
+        QVERIFY(client.extensionsInstalled().isEmpty());
+    }
+
+    void the_store_removal_ends_at_its_own_limit_as_unanswered() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == "/api/v1/marketplace/installations/uninstall") {
+                return {200, R"({"status":"uninstalled"})", 3000};
+            }
+            return addOnSlotsAnswer(request);
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        client.setMarketplaceTimeLimitsForTests(200, 1500);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy uninstalled(&client, &ApiClient::extensionUninstalled);
+        QElapsedTimer waited;
+        waited.start();
+        client.uninstallMarketplaceExtension(kAddOnId);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QVERIFY(waited.elapsed() >= 1400);
+        QCOMPARE(detailed.first().at(0).toString(), QStringLiteral("/api/v1/marketplace/installations/uninstall"));
+        const QVariantMap error = detailed.first().at(1).toMap();
+        QCOMPARE(error.value("code").toString(), QStringLiteral("timed_out"));
+        QCOMPARE(error.value("status").toInt(), 0);
+        QCOMPARE(error.value("message").toString(), QStringLiteral("No answer in time."));
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("No answer in time."));
+        QVERIFY(client.extensionUninstallingIds().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath(kStatusPath), 1, 5000);
+        QCOMPARE(uninstalled.count(), 0);
+    }
+
+    void the_other_store_requests_keep_the_usual_limit() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) -> HttpResponse {
+            return {200, R"({"schema_version":1,"operation":null})", 600};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        client.setMarketplaceTimeLimitsForTests(200, 1500);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QElapsedTimer waited;
+        waited.start();
+        client.fetchCurrentMarketplaceInstallation();
+        QTRY_COMPARE_WITH_TIMEOUT(detailed.count(), 1, 5000);
+        QVERIFY(waited.elapsed() < 550);
+        QCOMPARE(detailed.first().at(0).toString(), QStringLiteral("/api/v1/marketplace/installations/current"));
+        QCOMPARE(detailed.first().at(1).toMap().value("status").toInt(), 0);
+        QVERIFY(detailed.first().at(1).toMap().value("code").toString() != QStringLiteral("timed_out"));
+    }
+
 private:
+    // Fills every add-on slot, leaves an add-on's page read and a removal out, takes `road`,
+    // and checks that every slot is then empty and told its change exactly once, before
+    // authTokenChanged. `cancels`: the road drops what is under way first, which clears the two
+    // busy marks before the slots.
+    void checkTheAddOnSlotsEmptiedBy(const std::function<void(ApiClient &, FakeHttpServer &)> &road, bool cancels) {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(addOnSlotsAnswer);
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QVERIFY(fillEveryAddOnSlot(client));
+        client.fetchExtensionControlSurface(QStringLiteral("example.addon.slow"));
+        client.uninstallExtension(kAddOnId);
+        QVERIFY(client.extensionControlLoading());
+        QCOMPARE(client.extensionUninstallingIds(), QStringList{kAddOnId});
+        const QStringList *told = recordAddOnSignals(client);
+
+        road(client, elsewhere);
+        if (QTest::currentTestFailed()) {
+            return;
+        }
+        const QStringList busy{QStringLiteral("extensionControlLoadingChanged"), QStringLiteral("extensionUninstallingChanged")};
+        const QStringList expected = cancels ? busy + kAddOnSlotSignals : kAddOnSlotSignals + busy;
+        QStringList addOnSignals = *told;
+        addOnSignals.removeAll(QStringLiteral("authTokenChanged"));
+        QCOMPARE(addOnSignals, expected);
+        const qsizetype tokenAt = told->indexOf(QStringLiteral("authTokenChanged"));
+        if (tokenAt >= 0) {
+            QCOMPARE(tokenAt, expected.size());
+        }
+        QVERIFY(client.extensionsInstalled().isEmpty());
+        QVERIFY(client.extensionsAvailable().isEmpty());
+        QVERIFY(client.extensionsCore().isEmpty());
+        QVERIFY(client.extensionsInstances().isEmpty());
+        QVERIFY(client.extensionsSecrets().isEmpty());
+        QVERIFY(client.extensionsPlan().isEmpty());
+        QVERIFY(client.extensionsPlanConflicts().isEmpty());
+        QVERIFY(client.extensionsPlanId().isEmpty());
+        QVERIFY(client.extensionsRun().isEmpty());
+        QVERIFY(client.extensionsRunSteps().isEmpty());
+        QVERIFY(client.extensionsRunId().isEmpty());
+        QVERIFY(client.extensionsRuns().isEmpty());
+        QVERIFY(client.extensionsReconcileRun().isEmpty());
+        QVERIFY(client.extensionsDesiredBlueprints().isEmpty());
+        QVERIFY(client.extensionsStatusItems().isEmpty());
+        QCOMPARE(client.extensionsNeedsAttentionCount(), 0);
+        QVERIFY(client.extensionsRuntimeStatus().isEmpty());
+        QVERIFY(client.extensionControlSurface().isEmpty());
+        QVERIFY(!client.extensionControlLoading());
+        QVERIFY(client.extensionUninstallingIds().isEmpty());
+        // Let the held answers come where nothing dropped them, before the client goes.
+        QTest::qWait(600);
+        if (cancels) {
+            // The held answers were cut off by the cancel and do not fill the slots again. A
+            // guard: it holds by the generation drop, so it passed before the turning away in the
+            // cancel too. The road with no cancel may be filled again, as decided.
+            QVERIFY(client.extensionsStatusItems().isEmpty());
+            QVERIFY(client.extensionControlSurface().isEmpty());
+            QVERIFY(client.extensionsInstalled().isEmpty());
+        }
+    }
+
     QTemporaryDir m_settingsDirectory;
 };
 

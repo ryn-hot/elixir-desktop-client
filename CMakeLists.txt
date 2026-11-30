@@ -452,6 +452,29 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 60
         LABELS "client;qml")
+    # The Add-ons page and one add-on's page: their stand-in client, words, stores, parts and
+    # pages, one file each, so a failure names its file. c10-qml runs them too.
+    foreach(addons_test IN ITEMS
+        AddonsStandIn
+        GlasshouseAddonsText
+        GlasshouseAddonsStore
+        GlasshouseAddonStore
+        GlasshouseKeysStore
+        GlasshouseAddonsParts
+        GlasshouseAddons
+        GlasshouseAddonParts
+        GlasshouseAddonPage)
+        string(REGEX REPLACE "([a-z])([A-Z])" "\\1-\\2" addons_test_name "${addons_test}")
+        string(TOLOWER "${addons_test_name}" addons_test_name)
+        add_test(
+            NAME ${addons_test_name}-qml
+            COMMAND elixir-client-qml-tests
+                -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_${addons_test}.qml")
+        set_tests_properties(${addons_test_name}-qml PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+            TIMEOUT 120
+            LABELS "client;qml;addons")
+    endforeach()
     add_test(
         NAME marketplace-packaged-native-qml
         COMMAND elixir-marketplace-real-server-tests packaged_views_have_no_authority_without_login)
@@ -481,8 +504,9 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 30)
     # c10-qml runs every QML test file in one go. That takes longer than the 30 seconds the
     # other tests are given, which went unnoticed while it stopped early on a QML warning. The
-    # rebuilt Settings screen added some twenty files to it (milestone 5).
-    set_tests_properties(c10-qml PROPERTIES TIMEOUT 600)
+    # rebuilt Settings screen added some twenty files to it, and the add-on pages nine more, so
+    # it is given twenty minutes: room for the add-on pages still to come.
+    set_tests_properties(c10-qml PROPERTIES TIMEOUT 1200)
     # The sign-in tests wait out several time limits on purpose (a renewal, a log-out that gets
     # no answer) and take about 30 seconds together.
     set_tests_properties(a13-auth-transport PROPERTIES TIMEOUT 120)

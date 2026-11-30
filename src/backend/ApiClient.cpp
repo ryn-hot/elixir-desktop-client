@@ -528,7 +528,11 @@ void ApiClient::setAuthToken(const QString &value) {
         return;
     }
     m_authToken = accepted;
-    if (accepted.isEmpty()) resetMarketplaceSettings();
+    if (accepted.isEmpty()) {
+        resetMarketplaceSettings();
+        // Before authTokenChanged, so that every page that hears of the sign-out reads empty lists.
+        clearExtensionsState(QStringLiteral("Signed out."));
+    }
     emit authTokenChanged();
 }
 
@@ -2052,22 +2056,28 @@ void ApiClient::uninstallMarketplaceExtension(const QString &extensionId) {
     }
     const QString displayName = installedExtensionDisplayName(m_extensionsInstalled, trimmed);
     setExtensionUninstalling(trimmed, true);
-    sendRequest(
-        "POST",
-        endpoint,
-        QJsonObject{{"extension_id", trimmed}},
-        [this, trimmed, displayName](const QJsonDocument &) {
-            removeInstalledExtension(trimmed);
-            setExtensionUninstalling(trimmed, false);
-            emit extensionUninstalled(trimmed, displayName);
-            fetchExtensionsCatalog();
-            fetchExtensionInstances();
-            fetchExtensionStatusSummary();
-        },
-        [this, trimmed](const QString &) {
-            setExtensionUninstalling(trimmed, false);
-            fetchExtensionStatusSummary();
-        });
+    // Built as sendRequest builds it, with a limit of its own: the server removes the add-on
+    // while this request waits, which can take far longer than the store's usual 15 seconds.
+    PendingRequest request;
+    request.method = QStringLiteral("POST");
+    request.path = endpoint;
+    request.body = QJsonObject{{"extension_id", trimmed}};
+    request.onSuccess = [this, trimmed, displayName](const QJsonDocument &) {
+        removeInstalledExtension(trimmed);
+        setExtensionUninstalling(trimmed, false);
+        emit extensionUninstalled(trimmed, displayName);
+        fetchExtensionsCatalog();
+        fetchExtensionInstances();
+        fetchExtensionStatusSummary();
+    };
+    request.onError = [this, trimmed](const QString &) {
+        setExtensionUninstalling(trimmed, false);
+        fetchExtensionStatusSummary();
+    };
+    request.attachAuthorization = !isPublicAuthPath(endpoint);
+    request.generation = m_requestGeneration;
+    request.timeLimitMs = m_marketplaceRemovalLimitMs;
+    submitRequest(std::move(request));
 }
 
 void ApiClient::retryExtensionSetup(const QString &extensionId) {
@@ -2647,15 +2657,23 @@ void ApiClient::clearDesiredBlueprints(const QString &applied) {
 }
 
 void ApiClient::fetchExtensionStatusSummary() {
+    const quint64 requestId = ++m_extensionStatusRequestId;
     sendRequest(
         "GET",
         "/api/v1/extensions/status-summary",
         QJsonObject(),
-        [this](const QJsonDocument &doc) {
+        [this, requestId](const QJsonDocument &doc) {
+            // An answer to an older request than the one already kept is thrown away, whole and
+            // without a word, so the status never steps back. An older answer that comes first is
+            // kept until the newer one comes, and kept when the newer one fails.
+            if (requestId < m_extensionStatusShownId) {
+                return;
+            }
             if (!doc.isObject()) {
                 emit requestFailed("/api/v1/extensions/status-summary", "Extension status response was not an object.");
                 return;
             }
+            m_extensionStatusShownId = requestId;
             updateExtensionStatusSummary(doc.object());
         });
 }
@@ -6218,6 +6236,20 @@ void ApiClient::submitRequest(PendingRequest request) {
     const QString path = request.path;
     adoptTicket(request);
 
+    if (m_emptyingExtensions) {
+        // Asked for at a sign-out or a change of server or profile, from inside a change signal
+        // of the add-on slots while they empty, or from the error handler of a request the
+        // change cut off: nobody may be signed in any more, or the request would go to the
+        // server just left.
+        const QVariantMap error{
+            {"endpoint", path},
+            {"code", "auth_context_transition"},
+            {"message", m_emptyingReason},
+        };
+        emitRequestError(request, error, m_emptyingReason);
+        return;
+    }
+
     const bool isProfileSelection = path.startsWith("/api/v1/profiles/")
         && path.endsWith("/select");
     if ((m_profileSwitchInFlight && !isProfileSelection)
@@ -6312,15 +6344,19 @@ void ApiClient::dispatchRequest(PendingRequest request) {
         });
         // The explicit reference check may wait for the existing protected
         // health cycle. Ordinary cached search/status keeps its 15s bound.
-        const int deadline = request.path == "/api/v1/marketplace/import" ? 150000 : 15000;
-        QTimer::singleShot(deadline, reply, [reply]() {
-            if (!reply->isFinished())
-                reply->abort();
-        });
+        // A request with a limit of its own (the store's removal) ends at that limit instead.
+        const int deadline = request.path == "/api/v1/marketplace/import" ? 150000 : m_marketplaceUsualLimitMs;
+        if (request.timeLimitMs <= 0) {
+            QTimer::singleShot(deadline, reply, [reply]() {
+                if (!reply->isFinished())
+                    reply->abort();
+            });
+        }
     }
 
-    // A renewal's own limit, from the moment it is sent to its last byte (a server that takes
-    // the connection and says nothing, or packets dropped on the way). Run out, the request ends
+    // A request's own limit (a renewal's, the store's removal's), from the moment it is sent to
+    // its last byte (a server that takes the connection and says nothing, or packets dropped on
+    // the way). Run out, the request ends
     // as nothing answered: status 0, never a refusal. A reply cut off by a change of server or a
     // sign-out is finished before this can run, and its new generation keeps it on that road.
     auto timedOut = std::make_shared<bool>(false);
@@ -6639,6 +6675,15 @@ void ApiClient::cancelOutstandingRequests(const QString &reason) {
     if (wasRefreshing) {
         emit refreshInFlightChanged();
     }
+    // While what was under way is cut off and failed, a request that one of its error handlers
+    // or failure listeners asks for is turned away with the reason, as during the emptying
+    // below: it would carry the sign-in being left, go to the server being left, or start a
+    // renewal that signs the person back in. Kept as it was around it, in case this cancel runs
+    // inside another.
+    const bool wasEmptying = m_emptyingExtensions;
+    const QString previousReason = m_emptyingReason;
+    m_emptyingExtensions = true;
+    m_emptyingReason = reason;
     const QSet<QNetworkReply *> replies = m_activeReplies;
     m_activeReplies.clear();
     for (QNetworkReply *reply : replies) {
@@ -6647,6 +6692,11 @@ void ApiClient::cancelOutstandingRequests(const QString &reason) {
         }
     }
     failPendingRequests(reason, true);
+    m_emptyingExtensions = wasEmptying;
+    m_emptyingReason = previousReason;
+    // Last, so that the handlers of the requests failed above have run before the slots empty;
+    // anything they asked for was turned away above.
+    clearExtensionsState(reason);
 }
 
 void ApiClient::clearAuthenticationState(bool clearRefreshToken) {
@@ -7278,4 +7328,132 @@ void ApiClient::sendPasswordResetComplete(
     };
     request.onError = [this](const QString &error) { emit passwordResetFailed(error); };
     submitRequest(std::move(request));
+}
+
+// ---- the add-on pages' calls (declared at the end of ApiClient.h) ----
+
+namespace {
+const char kSecretRoute[] = "/api/v1/extensions/secrets/:id";
+} // namespace
+
+void ApiClient::updateSecret(const QString &secretId, const QString &value) {
+    const QString trimmed = secretId.trimmed();
+    const QString label = QString::fromLatin1(kSecretRoute);
+    if (trimmed.isEmpty()) {
+        emit requestFailed(label, QStringLiteral("Secret id is required."));
+        return;
+    }
+    if (value.trimmed().isEmpty()) {
+        emit requestFailed(label, QStringLiteral("Secret value is required."));
+        return;
+    }
+    // The value goes as given, not trimmed: a key may hold spaces. The log names only the body's
+    // keys, never a value.
+    sendRequest(
+        "PATCH",
+        QStringLiteral("/api/v1/extensions/secrets/%1").arg(encodedPathSegment(trimmed)),
+        QJsonObject{{"value", value}},
+        [this, label](const QJsonDocument &doc) {
+            if (!doc.isObject()) {
+                emit requestFailed(label, QStringLiteral("Update secret response was not an object."));
+                return;
+            }
+            fetchInstanceSecrets();
+        });
+}
+
+void ApiClient::deleteSecret(const QString &secretId) {
+    const QString trimmed = secretId.trimmed();
+    const QString label = QString::fromLatin1(kSecretRoute);
+    if (trimmed.isEmpty()) {
+        emit requestFailed(label, QStringLiteral("Secret id is required."));
+        return;
+    }
+    sendRequest(
+        "DELETE",
+        QStringLiteral("/api/v1/extensions/secrets/%1").arg(encodedPathSegment(trimmed)),
+        QJsonObject(),
+        [this, label](const QJsonDocument &doc) {
+            if (!doc.isObject()) {
+                emit requestFailed(label, QStringLiteral("Delete secret response was not an object."));
+                return;
+            }
+            fetchInstanceSecrets();
+        });
+}
+
+int ApiClient::marketplaceUsualTimeLimitMs() const { return m_marketplaceUsualLimitMs; }
+
+int ApiClient::marketplaceRemovalTimeLimitMs() const { return m_marketplaceRemovalLimitMs; }
+
+void ApiClient::setMarketplaceTimeLimitsForTests(int usualMs, int removalMs) {
+    m_marketplaceUsualLimitMs = std::max(1, usualMs);
+    m_marketplaceRemovalLimitMs = std::max(1, removalMs);
+}
+
+// Every slot is emptied first and only then are the changes told, so that a page that hears one
+// signal and reads another slot already reads it empty. The request counters are not touched:
+// they only grow, so an answer to a request sent before stays older than any sent after.
+void ApiClient::clearExtensionsState(const QString &reason) {
+    const bool catalog = !m_extensionsInstalled.isEmpty() || !m_extensionsAvailable.isEmpty()
+        || !m_extensionsCore.isEmpty();
+    const bool instances = !m_extensionsInstances.isEmpty();
+    const bool secrets = !m_extensionsSecrets.isEmpty();
+    const bool plan = !m_extensionsPlan.isEmpty() || !m_extensionsPlanConflicts.isEmpty()
+        || !m_extensionsPlanId.isEmpty();
+    const bool run = !m_extensionsRun.isEmpty() || !m_extensionsRunSteps.isEmpty()
+        || !m_extensionsRunId.isEmpty();
+    const bool runs = !m_extensionsRuns.isEmpty();
+    const bool reconcile = !m_extensionsReconcileRun.isEmpty();
+    const bool desired = !m_extensionsDesiredBlueprints.isEmpty();
+    const bool status = !m_extensionsStatusItems.isEmpty() || m_extensionsNeedsAttentionCount != 0
+        || !m_extensionsRuntimeStatus.isEmpty();
+    const bool surface = !m_extensionControlSurface.isEmpty();
+    const bool loading = m_extensionControlLoading;
+    const bool uninstalling = !m_extensionUninstallingIds.isEmpty();
+    if (!catalog && !instances && !secrets && !plan && !run && !runs && !reconcile && !desired
+        && !status && !surface && !loading && !uninstalling) {
+        return;
+    }
+
+    m_extensionsInstalled.clear();
+    m_extensionsAvailable.clear();
+    m_extensionsCore.clear();
+    m_extensionsInstances.clear();
+    m_extensionsSecrets.clear();
+    m_extensionsPlan.clear();
+    m_extensionsPlanConflicts.clear();
+    m_extensionsPlanId.clear();
+    m_extensionsRun.clear();
+    m_extensionsRunSteps.clear();
+    m_extensionsRunId.clear();
+    m_extensionsRuns.clear();
+    m_extensionsReconcileRun.clear();
+    m_extensionsDesiredBlueprints.clear();
+    m_extensionsStatusItems.clear();
+    m_extensionsNeedsAttentionCount = 0;
+    m_extensionsRuntimeStatus.clear();
+    m_extensionControlSurface.clear();
+    m_extensionControlLoading = false;
+    m_extensionUninstallingIds.clear();
+
+    // Kept as it was around the signals, should one of them lead to another emptying.
+    const bool wasEmptying = m_emptyingExtensions;
+    const QString previousReason = m_emptyingReason;
+    m_emptyingExtensions = true;
+    m_emptyingReason = reason;
+    if (catalog) emit extensionsCatalogChanged();
+    if (instances) emit extensionsInstancesChanged();
+    if (secrets) emit extensionsSecretsChanged();
+    if (plan) emit extensionsPlanChanged();
+    if (run) emit extensionsRunChanged();
+    if (runs) emit extensionsRunsChanged();
+    if (reconcile) emit extensionsReconcileRunChanged();
+    if (desired) emit extensionsDesiredBlueprintsChanged();
+    if (status) emit extensionsStatusSummaryChanged();
+    if (surface) emit extensionControlSurfaceChanged();
+    if (loading) emit extensionControlLoadingChanged();
+    if (uninstalling) emit extensionUninstallingChanged();
+    m_emptyingExtensions = wasEmptying;
+    m_emptyingReason = previousReason;
 }

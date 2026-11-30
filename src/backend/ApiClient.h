@@ -749,7 +749,8 @@ private:
         // The server's plain "ok" (a JSON string, which QJsonDocument cannot hold) is a success.
         bool acceptPlainOk = false;
         // At most this long, then ended as nothing answered (status 0). 0: no limit. Only the
-        // two requests of a renewal of the kept sign-in have one.
+        // two requests of a renewal of the kept sign-in have one, and the store's removal of an
+        // add-on.
         int timeLimitMs = 0;
     };
 
@@ -1139,4 +1140,39 @@ private:
     quint64 m_lastCardRequestId = 0;
     bool m_signInKeptUnanswered = false;
     int m_renewalTimeLimitMs = 20000;
+
+    // The add-on pages' calls.
+public:
+    // Replaces the value of one saved key (PATCH /api/v1/extensions/secrets/<id>) or removes the
+    // key (DELETE), then reads the saved keys again, every key, as createSecret does. The value is
+    // sent exactly as given and is never kept or written to a log. Failures come as for every
+    // call: requestFailedDetailed, then requestFailed. A request ticket around the call ends once
+    // the change and the read have both ended.
+    Q_INVOKABLE void updateSecret(const QString &secretId, const QString &value);
+    Q_INVOKABLE void deleteSecret(const QString &secretId);
+    // The store's requests end after 15 seconds without an answer, the import after 150; the
+    // removal of an add-on from the store after 5 minutes, since the server removes it while the
+    // request waits (up to a minute only for its locks, then each app of a set). A removal that
+    // runs out ends as nothing answered: status 0, code "timed_out", "No answer in time.". Only a
+    // test shortens them.
+    int marketplaceUsualTimeLimitMs() const;
+    int marketplaceRemovalTimeLimitMs() const;
+    void setMarketplaceTimeLimitsForTests(int usualMs, int removalMs);
+
+private:
+    // Empties every add-on slot (the lists, the status, the last add-on's page, plans and runs,
+    // the names of saved keys, the busy marks) and tells each change once, only where the slot
+    // held something. While it runs, a request a page starts from one of those change signals is
+    // turned away before it is sent, with `reason`: nobody may be signed in any more, or the
+    // request would go to the server just left.
+    void clearExtensionsState(const QString &reason);
+
+    bool m_emptyingExtensions = false;
+    QString m_emptyingReason;
+    // Raised at each status request sent; the newest one whose answer was kept. An answer to an
+    // older request than the one kept is thrown away, so the status never steps back.
+    quint64 m_extensionStatusRequestId = 0;
+    quint64 m_extensionStatusShownId = 0;
+    int m_marketplaceUsualLimitMs = 15000;
+    int m_marketplaceRemovalLimitMs = 300000;
 };

@@ -31,10 +31,12 @@ TestCase {
         Item { id: host; anchors.fill: parent }
     }
 
-    // What the page reads of the frame: its toasts.
+    // What the page reads of the frame: its toasts, and the add-on pages it was asked to open.
     QtObject {
         id: standInFrame
         property var toasts: []
+        property var openedAddons: []
+        function openAddon(id) { openedAddons = openedAddons.concat([id]) }
         function toast(text, detail, options) {
             toasts = toasts.concat([{ text: text, detail: detail, options: options || ({}) }])
         }
@@ -58,10 +60,6 @@ TestCase {
     Component {
         id: detailsStandIn
         Item { objectName: "detailsStandIn"; property StackView stackView: null; property string mediaId: "" }
-    }
-    Component {
-        id: addonStandIn
-        Item { objectName: "addonStandIn"; property StackView stackView: null; property string extensionId: "" }
     }
 
     readonly property string salt: "6fc1fdcf-02d6-5d15-9622-072660876412"
@@ -253,6 +251,7 @@ TestCase {
         libraryModel.setItems([{ id: "lib-nine", type: "movie", title: "Nine Rivers", year: 2018,
                                  updated_at: "2026-11-20 20:00:00", poster_url: "qrc:/icons/play.svg" }])
         standInFrame.toasts = []
+        standInFrame.openedAddons = []
         testWindow.requestActivate()
         tryCompare(testWindow, "active", true)
     }
@@ -263,7 +262,7 @@ TestCase {
         verify(stack !== null)
         stack.push(baseComponent, {}, StackView.Immediate)
         var page = stack.push(pageComponent, Object.assign({ stackView: stack, reviewPage: reviewStandIn,
-                                                             addonPage: addonStandIn, askLimit: 3000 }, properties || ({})),
+                                                             askLimit: 3000 }, properties || ({})),
                               StackView.Immediate)
         verify(page !== null)
         return page
@@ -777,8 +776,10 @@ TestCase {
         stack.pop(StackView.Immediate)
         waitForRendering(page)
         pick(page, "quiet-harbor", "Open the add-on…")
-        compare(stack.currentItem.objectName, "addonStandIn")
-        compare(stack.currentItem.extensionId, "elixir.modules.debrid")
+        // The add-on's page opens in the Add-ons place, through the frame; nothing goes on this stack.
+        compare(standInFrame.openedAddons, ["elixir.modules.debrid"])
+        compare(stack.currentItem, page)
+        compare(page.addonPage, undefined)                      // the page holds no add-on page of its own
         compare(apiClient.sent("cancelAcquisitionSubscription") + apiClient.sent("retryAcquisitionRelease"), 0)
     }
 
@@ -1477,9 +1478,10 @@ TestCase {
         answerSheet(page, false)
         compare(stack.currentItem, page)
         pick(page, "quiet-harbor", "Open the add-on…")
+        compare(standInFrame.openedAddons, [])                  // nothing opened on "No"
         answerSheet(page, true)
-        compare(stack.currentItem.objectName, "addonStandIn")
-        compare(stack.currentItem.extensionId, "elixir.modules.debrid")
+        compare(standInFrame.openedAddons, ["elixir.modules.debrid"])
+        compare(stack.currentItem, page)
         compare(apiClient.sent("cancelAcquisitionSubscription") + apiClient.sent("retryAcquisitionRelease"), 0)
         // The question is the store's: the page builds none of its own from the store's insides.
         compare(page.openQuestion, undefined)

@@ -124,6 +124,7 @@ TestCase {
         property var playerController: null
         property string serverBaseUrl: ""
         property var openLiveRequested: null
+        property string extensionId: ""     // what an add-on's page is handed
         property string note: ""            // a test writes here, then checks the page was kept
         property string lastSearch: ""
         function setSearchQuery(text) { lastSearch = text }
@@ -155,10 +156,49 @@ TestCase {
     Component { id: controlPage; Page { objectName: "extensionControlView" } }
     Component { id: marketplacePage; Page { objectName: "communityMarketplaceView" } }
 
+    // Stand-ins for the two Add-ons pages that count what the real ones read: each reads the
+    // status once each time it comes into sight (in sight and signed in), the first time
+    // included. The change of `active` can come before the page is complete, so a sighting is
+    // counted once, whichever comes first.
+    property int listReads: 0
+    property int addonReads: 0
+    Component {
+        id: countedListPage
+        Page {
+            objectName: "extensionsView"
+            readonly property bool active: visible && apiClient.authToken !== ""
+            property bool inSight: false
+            function sight() {
+                if (active && !inSight) {
+                    testCase.listReads += 1
+                }
+                inSight = active
+            }
+            onActiveChanged: sight()
+            Component.onCompleted: sight()
+        }
+    }
+    Component {
+        id: countedAddonPage
+        Page {
+            objectName: "extensionControlView"
+            readonly property bool active: visible && apiClient.authToken !== ""
+            property bool inSight: false
+            function sight() {
+                if (active && !inSight) {
+                    testCase.addonReads += 1
+                }
+                inSight = active
+            }
+            onActiveChanged: sight()
+            Component.onCompleted: sight()
+        }
+    }
+
     readonly property var standIns: ({
         "connect": connectPage, "setup": setupPage, "library": libraryPage, "live": livePage,
         "find_media": findPage, "acquisition": downloadsPage, "extensions": addonsPage,
-        "settings": settingsPage, "player": playerPage
+        "settings": settingsPage, "player": playerPage, "addon": controlPage
     })
 
     Component {
@@ -905,6 +945,297 @@ TestCase {
         verify(frame.topItem.liveModel === liveCatalogModel)
         verify(frame.topItem.playerController === livePlayerController)
         compare(frame.topItem.serverBaseUrl, "http://192.168.1.20:44301")
+    }
+
+    // ---- Add-ons and one add-on's page ----
+
+    function test_the_add_ons_place_is_the_rebuilt_one() {
+        var frame = makeFrame()
+        compare(frame.defaultPageSources.extensions, "addons/AddonsPage.qml")
+        compare(frame.defaultPageSources.addon, "addons/AddonPage.qml")
+        // The other pages are where they were.
+        compare(frame.defaultPageSources.live, "../views/LiveView.qml")
+        compare(frame.defaultPageSources.acquisition, "downloads/DownloadsPage.qml")
+        compare(frame.defaultPageSources.settings, "settings/SettingsPage.qml")
+        // The two pages are not read ahead.
+        compare(frame.pagesToWarm.length, 7)
+    }
+
+    // The Add-ons stack seen from outside: the object names of its pages, bottom to top.
+    function addOnsPages(frame) {
+        var stack = frame.stacks["extensions"]
+        var names = []
+        for (var i = 0; stack && i < stack.depth; ++i) {
+            var page = stack.get(i, StackView.DontLoad)
+            names.push(page ? String(page.objectName) : "")
+        }
+        return names.join(",")
+    }
+
+    // Asked for from Downloads ("Open the add-on…"): the Add-ons place opens with the list first
+    // and the add-on's page over it; Back leads to the list, then to Downloads as it was left.
+    function test_an_add_on_opens_in_the_add_ons_place_from_elsewhere() {
+        var frame = frameOnHome()
+        frame.openAcquisition()
+        settle(frame)
+        var downloads = frame.navigationStack
+        var list = frame.topItem
+        list.note = "scrolled to the failed one"
+        downloads.push(detailsPage, { stackView: downloads })        // a page opened over Downloads
+        settle(frame)
+        var over = frame.topItem
+        compare(downloads.depth, 3)
+
+        frame.openAddon("elixir.modules.debrid")
+        settle(frame)
+        compare(frame.current, "extensions")
+        var stack = frame.navigationStack
+        verify(stack === frame.stacks["extensions"])
+        compare(stack.depth, 3)
+        compare(addOnsPages(frame), "destinationBase,extensionsView,extensionControlView")
+        compare(frame.topName, "extensionControlView")
+        compare(frame.topItem.extensionId, "elixir.modules.debrid")
+        verify(frame.topItem.stackView === stack, "the add-on's page was not handed its own stack")
+        compare(frame.lit, "extensions")
+        verify(child(frame, "navigation_extensions").selected)
+        verify(!child(frame, "navigation_acquisition").selected)
+        compare(child(frame, "glasshouseTitle").text, "Add-ons")
+        // Downloads is left exactly as it was.
+        verify(!downloads.visible)
+        compare(downloads.depth, 3)
+        verify(downloads.currentItem === over)
+
+        var back = child(frame, "glasshouseBack")
+        verify(back.enabled)
+        mouseClick(back)
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.topName, "extensionsView")                     // the list of add-ons
+        mouseClick(back)
+        tryCompare(frame, "current", "acquisition")
+        settle(frame)
+        verify(frame.stacks["extensions"] === undefined, "the Add-ons place was kept after its Back")
+        verify(frame.navigationStack === downloads)
+        verify(frame.topItem === over)
+        downloads.pop()
+        settle(frame)
+        verify(frame.topItem === list)
+        compare(list.note, "scrolled to the failed one")
+    }
+
+    function test_an_add_on_opened_over_another_leaves_the_list_under_it_data() {
+        return [
+            { tag: "another add-on's page", page: controlPage, extensionId: "elixir.modules.nzbget" },
+            { tag: "the page for fixing problems", page: advancedPage, extensionId: "" },
+            { tag: "the classic list of what can be installed", page: addonsPage, extensionId: "" },
+            { tag: "a part's page over its set's", page: controlPage, extensionId: "elixir.modules.debrid", deeper: true }
+        ]
+    }
+
+    // The Add-ons place was kept with something over the list. An add-on asked for from Home
+    // goes straight over the list: Back never leads to a page left there earlier.
+    function test_an_add_on_opened_over_another_leaves_the_list_under_it(data) {
+        var frame = frameOnHome()
+        frame.open("extensions")
+        settle(frame)
+        var stack = frame.navigationStack
+        var first = frame.topItem
+        stack.push(data.page, { stackView: stack, extensionId: data.extensionId })
+        settle(frame)
+        if (data.deeper === true) {
+            stack.push(controlPage, { stackView: stack, extensionId: "stack.98a1d7b3.radarr" })
+            settle(frame)
+        }
+        frame.open("home")
+        settle(frame)
+        compare(frame.current, "home")
+
+        frame.openAddon("elixir.modules.debrid")
+        settle(frame)
+        compare(frame.current, "extensions")
+        verify(frame.navigationStack === stack, "the Add-ons place was built again")
+        compare(stack.depth, 3)
+        verify(stack.get(1, StackView.DontLoad) === first, "the list was built again")
+        compare(frame.topName, "extensionControlView")
+        compare(frame.topItem.extensionId, "elixir.modules.debrid")
+        mouseClick(child(frame, "glasshouseBack"))
+        settle(frame)
+        verify(frame.topItem === first)
+    }
+
+    // The same add-on asked for again: its page is shown as it was left, not built again.
+    function test_the_same_add_on_already_open_is_shown_as_it_was() {
+        var frame = frameOnHome()
+        frame.open("find_media")
+        settle(frame)
+        frame.openAddon("elixir.modules.debrid")
+        settle(frame)
+        var page = frame.topItem
+        page.note = "a key half typed"
+        frame.open("find_media")
+        settle(frame)
+        compare(frame.current, "find_media")
+
+        frame.openAddon(" elixir.modules.debrid ")
+        settle(frame)
+        compare(frame.current, "extensions")
+        verify(frame.topItem === page, "the add-on's page was built again")
+        compare(page.note, "a key half typed")
+        compare(frame.navigationStack.depth, 3)
+
+        // And while it is in sight, the same: nothing moves.
+        frame.openAddon("elixir.modules.debrid")
+        settle(frame)
+        verify(frame.topItem === page)
+        compare(frame.navigationStack.depth, 3)
+    }
+
+    // Inside the Add-ons place: from the list, the add-on's page goes over it; another add-on
+    // asked for while one is shown takes its place over the list.
+    function test_an_add_on_opened_inside_the_add_ons_place_replaces_the_one_shown() {
+        var frame = frameOnHome()
+        frame.open("extensions")
+        settle(frame)
+        var stack = frame.navigationStack
+        var first = frame.topItem
+        frame.openAddon("elixir.modules.qbittorrent")
+        settle(frame)
+        compare(stack.depth, 3)
+        compare(frame.topItem.extensionId, "elixir.modules.qbittorrent")
+        var shown = frame.topItem
+
+        frame.openAddon("elixir.modules.nzbget")
+        settle(frame)
+        verify(frame.navigationStack === stack)
+        compare(stack.depth, 3)
+        verify(stack.get(1, StackView.DontLoad) === first)
+        verify(frame.topItem !== shown)
+        compare(frame.topItem.extensionId, "elixir.modules.nzbget")
+        frame.navigationStack.pop()
+        settle(frame)
+        verify(frame.topItem === first)
+    }
+
+    // Signed out, an add-on asked for does what the Add-ons entry does: the sign-in page, or
+    // the wait for a kept sign-in, which then opens Add-ons.
+    function test_an_add_on_asked_for_while_signed_out_shows_the_sign_in_page() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = true
+        frame.openAddon("elixir.modules.debrid")
+        wait(50)
+        verify(frame.topItem === settings)
+        compare(apiClient.refreshes, 1)
+        compare(frame.openWhenSignedIn, "extensions")
+        apiClient.authToken = "token-again"
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.topName, "extensionsView")
+        compare(frame.navigationStack.depth, 2)
+
+        // With nothing kept to wait for: the sign-in page, alone.
+        frame.open("settings")
+        settle(frame)
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = false
+        frame.openAddon("elixir.modules.debrid")
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.current, "home")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    function test_an_add_on_without_an_id_opens_nothing() {
+        var frame = frameOnHome()
+        var home = frame.topItem
+        frame.openAddon("")
+        frame.openAddon("   ")
+        frame.openAddon(undefined)
+        frame.openAddon(null)
+        settle(frame)
+        compare(frame.current, "home")
+        verify(frame.topItem === home)
+        verify(frame.stacks["extensions"] === undefined)
+    }
+
+    function test_an_add_on_opened_reads_the_status_once_data() {
+        return [
+            { tag: "from elsewhere, the Add-ons place not yet made", made: false, shown: "", inside: false,
+              reads: 1, backReads: 1 },
+            { tag: "from elsewhere, the list on top", made: true, shown: "", inside: false,
+              reads: 1, backReads: 1 },
+            { tag: "from elsewhere, another add-on open", made: true, shown: "elixir.modules.nzbget", inside: false,
+              reads: 1, backReads: 1 },
+            { tag: "inside, another add-on open", made: true, shown: "elixir.modules.nzbget", inside: true,
+              reads: 1, backReads: 1 },
+            // The same add-on's page brought back from elsewhere reads as it comes into sight;
+            // the list under it reads nothing.
+            { tag: "from elsewhere, the same add-on open", made: true, shown: "elixir.modules.debrid", inside: false,
+              reads: 1, backReads: 1, same: true },
+            { tag: "inside, the same add-on open", made: true, shown: "elixir.modules.debrid", inside: true,
+              reads: 0, backReads: 1, same: true }
+        ]
+    }
+
+    // Opening an add-on reads the status once, by the add-on's page: the list under it never
+    // comes into sight on the way, not even for an instant. Back to the list reads once more.
+    function test_an_add_on_opened_reads_the_status_once(data) {
+        var pages = Object.assign({}, standIns, { "extensions": countedListPage, "addon": countedAddonPage })
+        var frame = makeFrame(pages)
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        if (data.made) {
+            frame.open("extensions")
+            settle(frame)
+            if (data.shown !== "") {
+                frame.openAddon(data.shown)
+                settle(frame)
+            }
+        }
+        if (!data.inside) {
+            frame.open("find_media")
+            settle(frame)
+        }
+        var before = data.same ? frame.stacks["extensions"].currentItem : null
+        var cameFrom = frame.cameFrom.slice()
+        listReads = 0
+        addonReads = 0
+
+        frame.openAddon("elixir.modules.debrid")
+        compare(listReads, 0, "the list read the status in the same turn")
+        settle(frame)
+        compare(listReads, 0, "the list came into sight on the way")
+        compare(addonReads, data.reads)
+        compare(frame.current, "extensions")
+        compare(frame.navigationStack.depth, 3)
+        compare(addOnsPages(frame), "destinationBase,extensionsView,extensionControlView")
+        compare(frame.topItem.extensionId, "elixir.modules.debrid")
+        if (data.same) {
+            verify(frame.topItem === before, "the add-on's page was built again")
+        }
+        compare(frame.lit, "extensions")
+        verify(child(frame, "navigation_extensions").selected)
+        compare(child(frame, "glasshouseTitle").text, "Add-ons")
+        if (data.inside) {
+            compare(frame.cameFrom, cameFrom)
+        } else {
+            compare(frame.cameFrom, cameFrom.concat(["find_media"]))
+        }
+
+        // Back: the list comes into sight and reads once.
+        listReads = 0
+        var back = child(frame, "glasshouseBack")
+        mouseClick(back)
+        settle(frame)
+        compare(frame.topName, "extensionsView")
+        compare(listReads, data.backReads)
+        compare(frame.lit, "extensions")
+        compare(child(frame, "glasshouseTitle").text, "Add-ons")
+        mouseClick(back)
+        tryCompare(frame, "current", data.inside ? "home" : "find_media")
+        settle(frame)
+        verify(frame.stacks["extensions"] === undefined)
     }
 
     function test_the_foot_of_the_sidebar_says_only_what_is_known() {

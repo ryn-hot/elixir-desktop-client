@@ -9,8 +9,8 @@ import "support" as Support
 // The add-ons, the sources and the add-on store of the rebuilt Settings screen, with their real
 // store, on a stand-in client: what they ask for and when, that a switch waits for the server
 // and turning a source off asks first, that a look for new add-ons that reached no list is not
-// called done, that the classic add-ons manager opens as it does today, and that the classic
-// store block exists only while it can be seen.
+// called done, that "Manage add-ons…" opens the Add-ons place and is the owner's, and that the
+// classic store block exists only while it can be seen.
 TestCase {
     id: testCase
     name: "GlasshouseSettingsSourcesParts"
@@ -41,14 +41,23 @@ TestCase {
             Component.onDestruction: testCase.blocksGone += 1
         }
     }
-    // A stand-in for the page stack: it notes what was pushed.
+    // A stand-in for the page stack: it notes what was pushed, and its frame notes the places
+    // it was asked to open.
     property var pushed: []
+    property var opened: []
+    Item {
+        id: standInFrame
+        function open(id) { testCase.opened = testCase.opened.concat([id]) }
+    }
+    // A frame that cannot open a place. An Item, as the page's `frame` is typed one.
+    Item { id: frameThatCannotOpen }
     property var stack: ({
         push: function(page, properties) {
             var all = testCase.pushed.slice()
             all.push({ page: String(page), properties: properties })
             testCase.pushed = all
-        }
+        },
+        frame: standInFrame
     })
 
     Component {
@@ -132,6 +141,7 @@ TestCase {
         blocksMade = 0
         blocksGone = 0
         pushed = []
+        opened = []
         testWindow.requestActivate()
         tryCompare(testWindow, "active", true)
     }
@@ -209,7 +219,7 @@ TestCase {
         var page = makePage()
         verify(row(page, "sources.list").visible)
         verify(row(page, "sources.check").visible)
-        verify(row(page, "sources.manage").visible)
+        verify(!row(page, "sources.manage").visible)                     // Add-ons is the owner's
         verify(!row(page, "sources.store").visible)
         verify(!child(group(page), "section:the-add-on-store").visible)
         compare(blocksMade, 0)                                // nothing polls out of sight
@@ -503,18 +513,36 @@ TestCase {
         verify(!child(group(page), "loadNotice").visible)
     }
 
-    function test_manage_add_ons_opens_todays_manager() {
+    function test_manage_add_ons_opens_the_add_ons_place() {
         var page = makePage()
+        compare(page.index.row("sources.manage").who, "owner")
         var button = child(row(page, "sources.manage"), "manageAddOns")
         verify(!button.enabled)                                         // nowhere to open it yet
+        page.stackView = ({ push: function() {} })
+        verify(!button.enabled)                                         // a stack with no frame
+        page.stackView = ({ push: function() {}, frame: frameThatCannotOpen })
+        verify(!button.enabled)                                         // a frame that cannot open a place
         page.stackView = testCase.stack
         verify(button.enabled)
         mouseClick(button)
-        compare(pushed.length, 1)
-        verify(/\/views\/AdvancedExtensionsView\.qml$/.test(pushed[0].page), pushed[0].page)
-        verify(pushed[0].properties.stackView === testCase.stack)
-        compare(Object.keys(pushed[0].properties).length, 1)            // what today's button gives it, and nothing else
+        compare(opened, ["extensions"])                                 // the Add-ons place, through the frame
+        compare(pushed.length, 0)                                       // nothing goes on Settings' own stack
         compare(apiClient.calls.length, 1)                              // opening it asks nothing (the first look's ticket was answered)
+    }
+
+    // The row goes by who runs the server as the app knows it; an admin who is not the owner
+    // does not get it, and gets it back if the app learns otherwise.
+    function test_manage_add_ons_is_shown_to_the_owner_only() {
+        var page = makePage()
+        page.stackView = testCase.stack
+        verify(row(page, "sources.manage").visible)
+        apiClient.homeRole = "admin"
+        verify(!row(page, "sources.manage").visible)
+        verify(row(page, "sources.check").visible)                      // the other rows stay the admin's
+        verify(row(page, "sources.list").visible)
+        apiClient.homeRole = "owner"
+        verify(row(page, "sources.manage").visible)
+        compare(opened, [])
     }
 
     function test_the_store_block_exists_only_while_it_can_be_seen() {
