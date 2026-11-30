@@ -778,6 +778,9 @@ def start_server(
             "ELIXIR__LIBRARY__LOCAL_ROOT": str(library_root),
             "ELIXIR__NETWORK__MDNS_ENABLED": "false",
             "ELIXIR__NETWORK__WAN_ENABLED": "false",
+            # A throwaway server for this run alone: sign-up stays open, as before the
+            # server asked for a set-up code for its first account.
+            "ELIXIR__AUTH__SIGNUP": "open",
             "ELIXIR__PLAYBACK__ALLOW_ADAPTIVE_TRANSCODE": "true",
             "ELIXIR__PLAYBACK__ADAPTIVE_QUALITY_ENABLED": "true",
             "RUST_LOG": "info",

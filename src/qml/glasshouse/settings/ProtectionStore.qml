@@ -108,6 +108,7 @@ Item {
     property bool restIn: false                 // the full load's answers came in good once
     property bool statusKnown: false            // a good answer about the status came in once
     property bool statusFailed: false           // the first answer about the status failed
+    property string statusFailure: ""           // the message the client reported for that failure
     readonly property bool loading: !loaded && (loadTicket !== 0 || (restIn && statusTicket !== 0))
     // True while this store is asking whether downloads are protected (not a row's own check).
     readonly property bool checking: statusTicket !== 0 || (loadTicket !== 0 && loadAskedStatus)
@@ -124,7 +125,14 @@ Item {
     // ---- the group's line in the list of groups ----
     // Before the server has said anything: no words while nothing is asked, "Checking" with a
     // spinner while it is. A first check that failed says so and claims nothing.
-    readonly property string summary: hasStatus ? stateSummary : statusFailed ? "Could not check download protection" : ""
+    // A status the server refused says why in a few words that fit the line.
+    readonly property string summary: hasStatus ? stateSummary : statusFailed ? failedSummary : ""
+    readonly property string failedSummary: {
+        var refused = Plain.refusal(statusFailure)
+        return refused === "owner" ? ownerOnlySummary : refused === "set-up" ? setUpSummary : "Could not check download protection"
+    }
+    readonly property string ownerOnlySummary: "Only for the person who runs this server"
+    readonly property string setUpSummary: "Needs setting up on the server's computer"
     readonly property string statusWord: hasStatus ? stateWord : checking ? "Checking" : ""
     readonly property string statusTone: hasStatus ? stateTone : checking ? "busy" : "quiet"
 
@@ -859,6 +867,18 @@ Item {
         var failures = result && result.failures ? result.failures : []
         return failures.length > 0 ? String(failures[0].message || "") : ""
     }
+    // The status's own failure in a ticket's answer (one that does not say which request it was
+    // counts as the status's), else the first.
+    function statusFailureOf(result) {
+        var failures = result && result.failures ? result.failures : []
+        for (var i = 0; i < failures.length; ++i) {
+            var endpoint = String(failures[i].endpoint || "")
+            if (endpoint === "" || /\/network\/protection\/status/.test(endpoint)) {
+                return String(failures[i].message || "")
+            }
+        }
+        return firstFailure(result)
+    }
     // A load that failed may still have brought the status: true when no failure is the
     // status's own (one that does not say which request it was counts as the status's).
     function statusCameIn(result) {
@@ -890,6 +910,7 @@ Item {
             root.statusTicket = 0
             if (!root.statusKnown) {
                 root.statusFailed = true
+                root.statusFailure = statusWatch.said
                 if (!root.loaded && root.restIn) {
                     root.failure = statusWatch.said
                 }
@@ -910,6 +931,7 @@ Item {
             root.loadAskedStatus = false
             if (askedStatus && !root.statusKnown) {
                 root.statusFailed = true
+                root.statusFailure = loadWatch.said
             }
             if (!root.loaded) {
                 root.failed = true
@@ -1250,6 +1272,7 @@ Item {
                     root.heardStatus()
                 } else if (!root.statusKnown && result.cancelled !== true) {
                     root.statusFailed = true
+                    root.statusFailure = root.statusFailureOf(result)
                     if (!root.loaded && root.restIn) {
                         root.failure = root.firstFailure(result)
                     }
@@ -1273,6 +1296,7 @@ Item {
                         root.heardStatus()
                     } else if (askedStatus && !root.statusKnown) {
                         root.statusFailed = true
+                        root.statusFailure = root.statusFailureOf(result)
                     }
                     if (!root.loaded) {
                         root.failed = true

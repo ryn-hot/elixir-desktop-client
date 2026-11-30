@@ -231,6 +231,28 @@ TestCase {
         verify(row(page, "privacy.way").visible)
     }
 
+    // A load the server refused says the refusal itself, once, in place of the "Could not"
+    // line; "Try again" stays. Any other failure keeps its "Could not" line.
+    function test_a_refused_first_load_says_the_refusal_instead_data() {
+        return [
+            { tag: "not the one who runs it", said: "Only the person who runs this server can do that.",
+              shown: "Only the person who runs this server can do that." },
+            { tag: "needs setting up", said: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it.",
+              shown: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it." },
+            { tag: "any other failure", said: "Connection refused",
+              shown: "Could not check how downloads are protected. The server did not answer." }
+        ]
+    }
+    function test_a_refused_first_load_says_the_refusal_instead(data) {
+        var page = makePage(undefined, true)
+        apiClient.answer(data.said, page.protection.loadTicket)
+        var notice = child(group(page), "loadNotice")
+        verify(notice.failed)
+        compare(child(notice, "loadNoticeFailed").text, data.shown)
+        verify(child(notice, "loadNoticeAgain").visible)
+        verify(!row(page, "privacy.status").visible)
+    }
+
     function test_a_first_load_that_fails_says_so_and_can_be_tried_again() {
         var page = makePage(undefined, true)
         apiClient.answer("Connection refused", page.protection.loadTicket)

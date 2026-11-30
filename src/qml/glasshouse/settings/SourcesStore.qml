@@ -1,6 +1,7 @@
 import QtQuick
 import Elixir 1.0
 import ".."
+import "../Plain.js" as Plain
 
 // What the "Add-ons & sources" group shows about the places the person's add-ons look for
 // movies and shows. An add-on is a thing you install; a source is a place inside it that finds
@@ -95,6 +96,12 @@ Item {
     readonly property bool lookLoading: lookTicket !== 0 && !lookLoaded
 
     readonly property string lookFailWords: "Could not look for new add-ons."
+    readonly property string lookUnknownWords: "Could not find out when Elixir last looked."
+    // The server refused to say: the person is not the one who runs it, or it needs setting up.
+    readonly property bool lookRefused: lookFailed && Plain.refusal(lookFailure) !== ""
+    // The line for a failed first ask: the refusal itself, or the "Could not" words. "" when
+    // that ask did not fail.
+    readonly property string lookFailedLine: !lookFailed ? "" : lookRefused ? Plain.reason(lookFailure) : lookUnknownWords
     // A look can take a while: the server waits up to 10 seconds for each add-on list.
     readonly property int lookPatience: 45000
     readonly property string lookStillGoing: "Still looking. This can take a minute."

@@ -20,6 +20,7 @@ Item {
     readonly property bool linksLive: !!store && store.linksLive
     readonly property bool stepTwo: !!store && store.resetStep === 2
     readonly property bool codeOpen: !!store && store.codeOpen
+    readonly property bool codeAsked: codeOpen && store.codeAsked === true
 
     implicitWidth: 340
     implicitHeight: column.implicitHeight
@@ -124,6 +125,10 @@ Item {
             width: parent.width; fieldH: 40
             label: face.text ? face.text.codeLabel : ""
             placeholder: face.text ? face.text.codePlaceholder : ""
+            // The server handed back no code: the quiet line under the field says where the code
+            // comes from (and is what a screen reader is told with the field); an error takes
+            // its place.
+            helper: face.codeAsked && face.text ? face.text.resetCodeAsk : ""
             error: face.store ? face.store.codeError : ""
             wrapError: true
             softSelection: true

@@ -260,7 +260,7 @@ public:
     bool acquisitionReviewLoading() const;
 
     Q_INVOKABLE void login(const QString &email, const QString &password);
-    Q_INVOKABLE void signup(const QString &email, const QString &password);
+    Q_INVOKABLE void signup(const QString &email, const QString &password, const QString &setupCode = QString());
     Q_INVOKABLE void restoreSession();
     Q_INVOKABLE void refreshAuth();
     Q_INVOKABLE void logout();
@@ -1070,7 +1070,10 @@ private:
     //     answered   an HTTP answer came
     //     readable   the answer was what an Elixir server sends for that request
     //     cancelled  the request was dropped before it ended
-    //     resetCode, expiresAt   for a reset's start that worked only
+    //     retryAfterSeconds  the answer's Retry-After in whole seconds (a 429's wait), 0 when none
+    //     resetCode, expiresAt   for a reset's start that worked only; resetCode is "" when the
+    //                server answered {"status": "accepted"} without a code (the person who runs
+    //                it gives one)
     // ok is true for a sign-in or an account creation only when the session check succeeded
     // too; for a reset only when the server's own answer came.
     // checkServer asks GET <address>/health by itself, outside the app's sign-in and requests,
@@ -1079,7 +1082,8 @@ private:
     // for the record only) and timedOut.
 public:
     Q_INVOKABLE quint64 signIn(const QString &email, const QString &password);
-    Q_INVOKABLE quint64 createAccount(const QString &email, const QString &password);
+    // setupCode: the first account's set-up code; sent only when it is not empty.
+    Q_INVOKABLE quint64 createAccount(const QString &email, const QString &password, const QString &setupCode = QString());
     Q_INVOKABLE quint64 askPasswordReset(const QString &email);
     Q_INVOKABLE quint64 finishPasswordReset(const QString &code, const QString &newPassword);
     Q_INVOKABLE quint64 checkServer(const QString &address);
@@ -1109,6 +1113,7 @@ private:
         QString message;
         bool readable = false;
         bool finished = false;
+        int retryAfterSeconds = 0;      // the last answer's Retry-After in whole seconds, 0 when none
     };
     std::shared_ptr<AccountRequest> newAccountRequest(const QString &kind, bool tracked);
     void noteAccountAnswer(const PendingRequest &request, int status, const QByteArray &payload);
@@ -1122,7 +1127,8 @@ private:
         const QString &email,
         const QString &password,
         const QString &unexpectedMessage,
-        const std::shared_ptr<AccountRequest> &account);
+        const std::shared_ptr<AccountRequest> &account,
+        const QString &setupCode = QString());
     void sendPasswordResetStart(const QString &email, const std::shared_ptr<AccountRequest> &account);
     void sendPasswordResetComplete(
         const QString &token,

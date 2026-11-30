@@ -1009,10 +1009,10 @@ void ApiClient::login(const QString &email, const QString &password) {
         QStringLiteral("Unexpected login response."), newAccountRequest(QStringLiteral("signIn"), false));
 }
 
-void ApiClient::signup(const QString &email, const QString &password) {
+void ApiClient::signup(const QString &email, const QString &password, const QString &setupCode) {
     sendAccountSignIn(
         QStringLiteral("/api/v1/auth/signup"), email, password,
-        QStringLiteral("Unexpected signup response."), newAccountRequest(QStringLiteral("createAccount"), false));
+        QStringLiteral("Unexpected signup response."), newAccountRequest(QStringLiteral("createAccount"), false), setupCode);
 }
 
 void ApiClient::restoreSession() {
@@ -6251,6 +6251,11 @@ void ApiClient::submitRequest(PendingRequest request) {
     dispatchRequest(std::move(request));
 }
 
+namespace {
+int retryAfterSecondsOf(const QNetworkReply &reply);                       // at the end of the file
+void addAnswerWords(QVariantMap &errorDetail, const QNetworkReply &reply, const QString &method, const QString &path);
+} // namespace
+
 void ApiClient::dispatchRequest(PendingRequest request) {
     if (request.generation != m_requestGeneration) {
         settleTicketRequest(request, true);
@@ -6359,11 +6364,13 @@ void ApiClient::dispatchRequest(PendingRequest request) {
                     << payload.size() << "error" << reply->error();
             if (request.account) {
                 noteAccountAnswer(request, status, payload);
+                request.account->retryAfterSeconds = retryAfterSecondsOf(*reply);
             }
 
             if (reply->error() != QNetworkReply::NoError || !okStatus) {
-                const QVariantMap errorDetail =
+                QVariantMap errorDetail =
                     parseApiErrorPayload(payload, reply->errorString(), status, request.path);
+                addAnswerWords(errorDetail, *reply, request.method, request.path);
                 const QString detail = errorDetail.value("message").toString();
                 if (status == 401 && request.attachAuthorization &&
                     canRefreshRequest(request.path) && request.retryCount == 0 &&
@@ -6896,6 +6903,63 @@ bool isElixirHealthAnswer(const QJsonDocument &doc) {
         && obj.value("database").isObject()
         && obj.value("mdns").isObject();
 }
+
+// An answer's Retry-After in whole seconds (how long a 429 asks to wait), 0 when it gives none
+// or gives a date.
+int retryAfterSecondsOf(const QNetworkReply &reply) {
+    const QByteArray value = reply.rawHeader("Retry-After").trimmed();
+    if (value.isEmpty() || value.size() > 9) {
+        return 0;
+    }
+    for (const char c : value) {
+        if (c < '0' || c > '9') {
+            return 0;
+        }
+    }
+    return value.toInt();
+}
+
+// The add-on shop's own "set-up needed" answer: 409, code "conflict", with this message. On the
+// routes below no page has words for it, and pages show an answer's message, so it is said there
+// in one plain line; the shop's own pages keep the words they have.
+const char kShopSetUpNeeded[] = "marketplace owner setup is ambiguous; trusted local setup is required";
+
+// The add-on routes, network protection's routes, an add-on's set-up retried, and the library's
+// delete and restore routes.
+bool saysSetUpNeededPlainly(const QString &method, const QString &path) {
+    const QString route = path.section(QLatin1Char('?'), 0, 0);
+    if (route.startsWith(QLatin1String("/api/v1/extensions/"))
+        || route.startsWith(QLatin1String("/api/v1/network/protection/"))) {
+        return true;
+    }
+    if (method == QLatin1String("POST")) {
+        static const QRegularExpression restore(
+            QStringLiteral("^/api/v1/library/(items/[^/]+/restore-blocked-episodes|episodes/[^/]+/restore)$"));
+        return route == QLatin1String("/api/v1/extension-setup/retry") || restore.match(route).hasMatch();
+    }
+    if (method == QLatin1String("DELETE")) {
+        static const QRegularExpression removal(QStringLiteral("^/api/v1/library/(items|episodes)/[^/]+$"));
+        return removal.match(route).hasMatch();
+    }
+    return false;
+}
+
+// What an error answer adds to the detail of a failed request: the wait of a 429, and the shop's
+// "set-up needed" in plain words.
+void addAnswerWords(QVariantMap &errorDetail, const QNetworkReply &reply, const QString &method, const QString &path) {
+    const int wait = retryAfterSecondsOf(reply);
+    if (wait > 0) {
+        errorDetail.insert("retryAfterSeconds", wait);
+    }
+    if (saysSetUpNeededPlainly(method, path)
+        && errorDetail.value("status").toInt() == 409
+        && errorDetail.value("code").toString() == QStringLiteral("conflict")
+        && errorDetail.value("message").toString() == QLatin1String(kShopSetUpNeeded)) {
+        errorDetail.insert(
+            "message",
+            QStringLiteral("This server needs setting up on its own computer before this can be changed. Ask the person who runs it."));
+    }
+}
 } // namespace
 
 quint64 ApiClient::signIn(const QString &email, const QString &password) {
@@ -6906,11 +6970,11 @@ quint64 ApiClient::signIn(const QString &email, const QString &password) {
     return account->id;
 }
 
-quint64 ApiClient::createAccount(const QString &email, const QString &password) {
+quint64 ApiClient::createAccount(const QString &email, const QString &password, const QString &setupCode) {
     const auto account = newAccountRequest(QStringLiteral("createAccount"), true);
     sendAccountSignIn(
         QStringLiteral("/api/v1/auth/signup"), email, password,
-        QStringLiteral("Unexpected signup response."), account);
+        QStringLiteral("Unexpected signup response."), account, setupCode);
     return account->id;
 }
 
@@ -7061,6 +7125,7 @@ void ApiClient::finishAccountRequest(
         {"answered", account->status > 0},
         {"readable", account->readable},
         {"cancelled", false},
+        {"retryAfterSeconds", account->retryAfterSeconds},
     };
     for (auto it = extra.cbegin(); it != extra.cend(); ++it) {
         detail.insert(it.key(), it.value());
@@ -7080,6 +7145,7 @@ void ApiClient::dropAccountRequest(const PendingRequest &request) {
     account.status = 0;
     account.code.clear();
     account.readable = false;
+    account.retryAfterSeconds = 0;
     account.message = QStringLiteral("The request was dropped.");
     finishAccountRequest(request.account, false, QVariantMap{{"cancelled", true}});
 }
@@ -7090,9 +7156,14 @@ void ApiClient::sendAccountSignIn(
     const QString &email,
     const QString &password,
     const QString &unexpectedMessage,
-    const std::shared_ptr<AccountRequest> &account) {
+    const std::shared_ptr<AccountRequest> &account,
+    const QString &setupCode) {
     QJsonObject body{{"email", email.trimmed()}, {"password", password}};
     addClientSessionContext(body, true);
+    // The first account's set-up code; none at all when it is empty, so the request is as before.
+    if (!setupCode.trimmed().isEmpty()) {
+        body.insert("setup_code", setupCode.trimmed());
+    }
     PendingRequest request;
     request.method = "POST";
     request.path = path;
@@ -7171,7 +7242,11 @@ void ApiClient::sendPasswordResetStart(const QString &email, const std::shared_p
         const QString code = obj.value("token").toString();
         const QString expiresAt = obj.value("expires_at").toString();
         emit passwordResetStarted(code, expiresAt);
-        account->readable = !code.isEmpty() && !expiresAt.isEmpty();
+        // A server that hands back no code has started the reset all the same, when it says so
+        // ({"status": "accepted"}): the code comes from the person who runs it. A code handed
+        // back needs its expiry, as before.
+        account->readable = code.isEmpty() ? obj.value("status").toString() == QLatin1String("accepted")
+                                           : !expiresAt.isEmpty();
         finishAccountRequest(
             account,
             account->readable,

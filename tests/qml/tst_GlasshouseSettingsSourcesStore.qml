@@ -461,6 +461,32 @@ TestCase {
         compare(store.lastLookWords, "Last looked 2 minutes ago")
     }
 
+    // When the server refuses to say when Elixir last looked, the line says the refusal: the
+    // person is not the one who runs the server, or the server needs setting up. Any other
+    // failure keeps its "Could not" line.
+    function test_a_refused_ask_for_the_last_look_says_the_refusal_data() {
+        return [
+            { tag: "not the one who runs it", said: "Only the person who runs this server can do that.",
+              line: "Only the person who runs this server can do that.", refused: true },
+            { tag: "needs setting up", said: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it.",
+              line: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it.", refused: true },
+            { tag: "any other failure", said: "No answer", line: "Could not find out when Elixir last looked.", refused: false }
+        ]
+    }
+    function test_a_refused_ask_for_the_last_look_says_the_refusal(data) {
+        var store = makeStore()
+        compare(store.lookFailedLine, "")
+        store.loadLastLook()
+        apiClient.answer(data.said)
+        verify(store.lookFailed)
+        compare(store.lookFailedLine, data.line)
+        compare(store.lookRefused, data.refused)
+        store.loadLastLook()
+        apiClient.catalogueSays("2026-11-20T17:55:00Z", "2026-11-20T17:55:00Z", "")
+        compare(store.lookFailedLine, "")
+        verify(!store.lookRefused)
+    }
+
     function test_a_failed_first_look_load_against_a_failed_refresh() {
         var store = makeStore()
         store.loadLastLook()

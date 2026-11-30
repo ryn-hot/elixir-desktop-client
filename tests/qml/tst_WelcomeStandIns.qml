@@ -880,4 +880,130 @@ TestCase {
         compare(said, ["Base URL is not set."])
         compare(online.outstanding(), [])
     }
+
+    // ---------------- a reset started without a code, the set-up code, too many tries ----------------
+
+    // sendPasswordResetStart: no code handed back is a reset started, with an empty code.
+    function test_client_reset_start_without_a_code_is_a_success() {
+        make()
+        var number = client.askPasswordReset("sam@example.test")
+        client.answerResetStart(number, { json: { status: "accepted" } })
+        client.deliver()
+        compare(log, ["resetStarted false", "finished " + number + " true"])
+        var detail = finishedFor(number).detail
+        compare([detail.status, detail.readable, detail.resetCode], [200, true, ""])
+        log = []
+        client.startPasswordReset("sam@example.test")
+        client.answer(client.outstanding("resetStart")[0], { json: { status: "accepted" } })
+        client.deliver()
+        compare(log, ["resetStarted false"], "the older call: started, nothing failed")
+    }
+    // Without a code, only {"status": "accepted"} is an Elixir server's answer.
+    function test_client_reset_start_without_a_code_needs_accepted_data() {
+        return [ { tag: "an empty object", json: {} }, { tag: "another status", json: { status: "ok" } } ]
+    }
+    function test_client_reset_start_without_a_code_needs_accepted(data) {
+        make()
+        var number = client.askPasswordReset("sam@example.test")
+        client.answerResetStart(number, { json: data.json })
+        client.deliver()
+        compare(log, ["resetStarted false", "finished " + number + " false"])
+        var detail = finishedFor(number).detail
+        compare([detail.status, detail.readable, detail.resetCode], [200, false, undefined])
+    }
+
+    // sendAccountSignIn: the set-up code is sent only when it is not empty, and recorded by length.
+    function test_client_set_up_code_sent_only_when_given() {
+        make()
+        var none = client.createAccount("sam@example.test", "hunter22")
+        var empty = client.createAccount("sam@example.test", "hunter22", "  ")
+        var given = client.createAccount("sam@example.test", "hunter22", " ABCD-EFGH-JKMN ")
+        compare([client.requestOf(none).setupCodeSent, client.requestOf(empty).setupCodeSent, client.requestOf(given).setupCodeSent],
+                [false, false, true])
+        compare(client.requestOf(given).setupCodeLength, 14, "trimmed")
+        compare(JSON.stringify(client.calls).indexOf("ABCD"), -1, "never recorded as text")
+        compare(client.lastCall("createAccount").args[2].length, 16, "the call as made")
+        client.signup("sam@example.test", "hunter22", "ABCD-EFGH-JKMN")
+        var old = client.outstanding("createAccount")
+        compare(client.requestOf(old[old.length - 1]).setupCodeSent, true, "the older call too")
+    }
+
+    // Sign-up's three refusals come by their code, as any Elixir refusal does.
+    function test_client_sign_up_refusals_by_code() {
+        make()
+        var codes = ["signup_closed", "setup_code_required", "setup_code_wrong"]
+        for (var i = 0; i < codes.length; ++i) {
+            log = []
+            var number = client.createAccount("sam@example.test", "hunter22", "ABCD-EFGH-JKMN")
+            client.answerCreate(number, { status: 403, code: codes[i], message: "refused" })
+            client.deliver()
+            compare(log, ["loginFailed refused", "detailed /api/v1/auth/signup " + codes[i],
+                          "failed /api/v1/auth/signup refused", "finished " + number + " false"])
+            var detail = finishedFor(number).detail
+            compare([detail.status, detail.code, detail.readable], [403, codes[i], true])
+        }
+    }
+
+    // retryAfterSecondsOf and addAnswerWords: the wait in whole seconds, never a sign-out.
+    function test_client_too_many_tries_carries_the_wait() {
+        make({ baseUrl: home, email: "sam@example.test", kept: [home] })
+        verify(client.hasRefreshToken)
+        var errors = []
+        client.requestFailedDetailed.connect(function(endpoint, error) { errors.push(error) })
+        var a = client.signIn("sam@example.test", "hunter22")
+        client.answer(a, { status: 429, code: "too_many_tries", message: "too many tries", retryAfter: "120" })
+        var b = client.finishPasswordReset("ABCD-EFGH-JKMN", "hunter22")
+        client.answer(b, { status: 429, code: "too_many_tries", message: "too many tries" })
+        var c = client.askPasswordReset("sam@example.test")
+        client.answer(c, { status: 429, code: "too_many_tries", message: "too many tries", retryAfter: "Wed, 21 Oct 2026 07:28:00 GMT" })
+        client.deliver()
+        compare(finishedFor(a).detail.retryAfterSeconds, 120)
+        compare(finishedFor(b).detail.retryAfterSeconds, 0)
+        compare(finishedFor(c).detail.retryAfterSeconds, 0, "a date is no wait in seconds")
+        compare(errors[0].retryAfterSeconds, 120)
+        compare(errors[1].retryAfterSeconds, undefined)
+        compare(log.filter(function(one) { return one.indexOf("authExpired") === 0 }), [])
+        verify(client.hasRefreshToken, "the kept sign-in stays")
+    }
+
+    // finishRefreshFailure: a renewal answered 429 was not turned down.
+    function test_client_renewal_answered_429_keeps_the_sign_in() {
+        make({ baseUrl: home, email: "sam@example.test", kept: [home] })
+        client.restoreSession()
+        client.answerRenewal({ status: 429, code: "too_many_tries", message: "too many tries", retryAfter: "60" })
+        compare(client.signInKeptUnanswered, true)
+        verify(client.hasRefreshToken)
+        compare(log.filter(function(one) { return one.indexOf("authExpired") === 0 }), [])
+    }
+
+    // addAnswerWords: the add-on shop's "set-up needed" is said plainly on its routes only, and
+    // none of them is a sign-in's: there it keeps its own words.
+    function test_client_the_shops_set_up_needed_only_on_its_routes() {
+        make()
+        var number = client.signIn("sam@example.test", "hunter22")
+        client.answer(number, { status: 409, code: "conflict", message: client.shopSetUpNeeded })
+        client.deliver()
+        verify(log.indexOf("loginFailed " + client.shopSetUpNeeded) >= 0)
+        verify(log.indexOf("failed /api/v1/auth/login " + client.shopSetUpNeeded) >= 0)
+        compare(finishedFor(number).detail.message, client.shopSetUpNeeded)
+        var plain = [["DELETE", "/api/v1/library/items/item-1"], ["DELETE", "/api/v1/library/episodes/episode-1"],
+                     ["POST", "/api/v1/library/episodes/episode-1/restore"],
+                     ["POST", "/api/v1/library/items/item-1/restore-blocked-episodes"],
+                     ["POST", "/api/v1/extensions/extension-1/enable"], ["GET", "/api/v1/extensions/instances"],
+                     ["POST", "/api/v1/extension-setup/retry"], ["GET", "/api/v1/network/protection/status"]]
+        var kept = [["GET", "/api/v1/library/items/item-1"], ["POST", "/api/v1/marketplace/installations/uninstall"],
+                    ["POST", "/api/v1/auth/login"], ["DELETE", "/api/v1/library/items/item-1/extra"]]
+        for (var i = 0; i < plain.length; ++i) verify(client.saysSetUpNeededPlainly(plain[i][0], plain[i][1]), plain[i].join(" "))
+        for (var j = 0; j < kept.length; ++j) verify(!client.saysSetUpNeededPlainly(kept[j][0], kept[j][1]), kept[j].join(" "))
+    }
+
+    // ControlPlaneClient is unchanged: its refusal of a new account is its raw body.
+    function test_online_sign_up_closed_is_the_raw_body() {
+        make({ baseUrl: home, registryUrl: "https://control.example.test" })
+        var said = []
+        online.loginFailed.connect(function(words) { said.push(words) })
+        online.signup("sam@example.test", "hunter22")
+        online.onlineRefused(403, "signup_closed", "sign-up is closed")
+        compare(said, ['{"code":"signup_closed","message":"sign-up is closed"}'])
+    }
 }

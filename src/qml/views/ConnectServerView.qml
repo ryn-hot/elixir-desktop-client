@@ -376,14 +376,14 @@ Item {
                         onClicked: resetDialog.open()
                     }
 
-                    InlineToast {
-                        Layout.fillWidth: true
-                        text: statusText
-                        autoClear: false
-                        color: statusText.indexOf("failed") >= 0 || statusText.indexOf("Request failed") >= 0 ? Theme.danger : Theme.textSecondary
-                        font.pixelSize: 12
-                        font.family: Theme.fontBody
-                        wrapMode: Text.Wrap
+                    RowLayout { Layout.fillWidth: true; spacing: Theme.space8     // the line, and beside it the new look's button
+                        InlineToast {
+                            objectName: "connectStatusLine"; Layout.fillWidth: true; text: statusText; autoClear: false
+                            color: root.statusIsRefusal || statusText.indexOf("failed") >= 0 || statusText.indexOf("Request failed") >= 0 ? Theme.danger : Theme.textSecondary
+                            font.pixelSize: 12; font.family: Theme.fontBody; wrapMode: Text.Wrap
+                        }
+                        ActionButton { objectName: "connectTryNewLook"; visible: root.classicWords !== null && statusText === root.classicWords.classicFirstAccount
+                                       text: "Try the new look"; variant: "ghost"; compact: true; onClicked: root.askForNewLook() }
                     }
 
                     Item { Layout.fillHeight: true }
@@ -622,11 +622,11 @@ Item {
             statusText = "Login failed: " + error
         }
         function onRequestFailed(endpoint, error) {
-            if (endpoint.indexOf("/api/v1/auth") === 0) statusText = "Request failed: " + error
+            if (endpoint.indexOf("/api/v1/auth") === 0) root.showAuthFailure("Request failed: " + error)
         }
         function onPasswordResetStarted(token, expiresAt) {
-            resetToken = token
-            resetStatusText = "Reset token generated. Expires at " + expiresAt
+            if (token !== "") resetToken = token     // a server that hands back no code leaves the field as typed
+            resetStatusText = token !== "" ? "Reset token generated. Expires at " + expiresAt : root.classicWords.resetCodeAsk
         }
         function onPasswordResetCompleted() { resetStatusText = "Password reset complete. You can sign in now." }
         function onPasswordResetFailed(error) { resetStatusText = "Reset failed: " + error }
@@ -639,7 +639,7 @@ Item {
             serverDiscovery.refreshRegistry()
         }
         function onLoginFailed(error) { controlPlaneStatusText = "Control plane login failed: " + error }
-        function onRequestFailed(endpoint, error) { controlPlaneStatusText = "Control plane error: " + error }
+        function onRequestFailed(endpoint, error) { controlPlaneStatusText = root.controlPlaneErrorLine(endpoint, error) }
         function onAuthExpired(message) {
             controlPlaneStatusText = message !== "" ? message : "Control plane session expired."
             sessionManager.clearControlPlaneAuth()
@@ -719,7 +719,8 @@ Item {
                 font.weight: Font.DemiBold
             }
             Label {
-                text: "Generate a reset token, then set a new password."
+                objectName: "connectResetIntro"
+                text: "Start a reset, then type the reset code and a new password."
                 color: Theme.textSecondary
                 font.pixelSize: 13
                 font.family: Theme.fontBody
@@ -738,9 +739,10 @@ Item {
                 spacing: Theme.space8
                 TextField {
                     id: resetTokenField
+                    objectName: "connectResetCode"
                     Layout.fillWidth: true
                     text: resetToken
-                    placeholderText: "Reset token"
+                    placeholderText: "Reset code"
                     onTextChanged: resetToken = text
                 }
                 ActionButton {
@@ -783,6 +785,68 @@ Item {
                 font.family: Theme.fontBody
                 wrapMode: Text.Wrap
             }
+        }
+    }
+
+    // ---- a reset started without a code, the set-up code, too many tries: in the card's words ----
+    // The words are the Welcome card's (glasshouse/welcome/WelcomeText.qml); this screen's
+    // "Create account" cannot send a set-up code, so it says where to make the first account,
+    // with a button beside the line that asks for the new look as the sidebar's does.
+    // Loaded by its address, so that no line above moves (the card's store names lines of this file).
+    Loader { id: classicWordsLoader; source: "../glasshouse/welcome/WelcomeText.qml" }
+    readonly property var classicWords: classicWordsLoader.item
+    // The words for the refusal just told on requestFailedDetailed, for the requestFailed after it.
+    property string refusalWords: ""
+    // The line says a refusal: it is shown in the error colour. Any other line clears it.
+    property bool statusIsRefusal: false
+    onStatusTextChanged: statusIsRefusal = false
+    function showAuthFailure(fallback) {
+        var words = refusalWords
+        refusalWords = ""
+        statusText = words !== "" ? words : fallback
+        statusIsRefusal = words !== ""
+    }
+    // "Try the new look": the same request as the classic sidebar's (ClassicFrame's lookRequested).
+    function askForNewLook() {
+        for (var at = root.parent; at; at = at.parent) {
+            if (at.objectName === "classicFrame" && typeof at.lookRequested === "function") {
+                at.lookRequested(true)
+                return
+            }
+        }
+    }
+    // The online account's "Create control account" refused because it takes no new accounts.
+    function controlPlaneErrorLine(endpoint, error) {
+        if (String(endpoint) === "/api/v1/auth/signup" && root.classicWords
+                && root.classicWords.onlineSaid(error, "create").words === root.classicWords.signupClosed) {
+            return root.classicWords.signupClosed
+        }
+        return "Control plane error: " + error
+    }
+    function refusalWordsOf(endpoint, error) {
+        if (["/api/v1/auth/login", "/api/v1/auth/signup", "/api/v1/auth/reset/start",
+             "/api/v1/auth/reset/complete"].indexOf(endpoint) < 0 || !error) {
+            return ""
+        }
+        if (Number(error.status) === 429) {
+            return root.classicWords.tooManyTries(error.retryAfterSeconds)
+        }
+        var code = String(error.code || "")
+        if (endpoint === "/api/v1/auth/signup") {
+            return code === "signup_closed" ? root.classicWords.signupClosed
+                : code === "setup_code_required" ? root.classicWords.classicFirstAccount
+                : code === "setup_code_wrong" ? root.classicWords.setupCodeWrong : ""
+        }
+        return ""
+    }
+    Connections {
+        target: apiClient
+        ignoreUnknownSignals: true
+        function onRequestFailedDetailed(endpoint, error) {
+            var words = root.refusalWordsOf(String(endpoint), error)
+            // A reset's refusal is said in the dialog's line and in the screen's line alike.
+            if (String(endpoint).indexOf("/api/v1/auth/reset/") === 0 && words !== "") root.resetStatusText = words
+            root.refusalWords = words
         }
     }
 }

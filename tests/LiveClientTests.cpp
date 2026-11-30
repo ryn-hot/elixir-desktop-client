@@ -1,16 +1,28 @@
 #include "backend/ApiClient.h"
 #include "live/LiveApiClient.h"
 #include "live/LiveCatalogModel.h"
+#include "live/LibraryArtworkReply.h"
 #include "live/LiveQmlNetworkAccessManagerFactory.h"
 #include "live/LiveTypes.h"
 #include "support/DeterministicScheduler.h"
+#include "support/LocalHttpServer.h"
+#include "support/PictureHttpServer.h"
 #include "support/ScriptedNetworkAccessManager.h"
 
+#include <QBuffer>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTimeZone>
+
+#include <memory>
 
 namespace {
 
@@ -329,6 +341,114 @@ QByteArray capturedHeader(const CapturedNetworkRequest &request,
   return {};
 }
 
+// Answers every request with a redirect to a fixed address, and keeps what it was sent.
+class RedirectingServer final : public QTcpServer {
+public:
+  explicit RedirectingServer(QByteArray location)
+      : m_location(std::move(location)) {
+    connect(this, &QTcpServer::newConnection, this, [this]() {
+      while (hasPendingConnections()) {
+        QTcpSocket *socket = nextPendingConnection();
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
+          m_buffer.append(socket->readAll());
+          if (!m_buffer.contains("\r\n\r\n")) {
+            return;
+          }
+          m_received.append(m_buffer);
+          m_buffer.clear();
+          socket->write("HTTP/1.1 302 Found\r\nLocation: " + m_location +
+                        "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+          socket->disconnectFromHost();
+        });
+        connect(socket, &QTcpSocket::disconnected, socket,
+                &QObject::deleteLater);
+      }
+    });
+  }
+  bool start() { return listen(QHostAddress::LocalHost, 0); }
+  const QList<QByteArray> &received() const { return m_received; }
+
+private:
+  QByteArray m_location;
+  QByteArray m_buffer;
+  QList<QByteArray> m_received;
+};
+
+// Sends one GET through the manager and waits for its answer.
+bool fetch(QNetworkAccessManager *manager, const QString &url,
+           QVariant *redirectTarget = nullptr) {
+  QNetworkReply *reply = manager->get(QNetworkRequest(QUrl(url)));
+  QSignalSpy finished(reply, &QNetworkReply::finished);
+  const bool done = reply->isFinished() || finished.wait(10'000);
+  if (redirectTarget) {
+    *redirectTarget =
+        reply->attribute(QNetworkRequest::RedirectionTargetAttribute);
+  }
+  reply->deleteLater();
+  return done;
+}
+
+QByteArray lastAuthorization(const LocalHttpServer &server) {
+  if (server.requests().isEmpty()) {
+    return "(no request)";
+  }
+  return server.requests().constLast().headers.value("authorization");
+}
+
+// A real picture of three by two pixels.
+QByteArray smallPng() {
+  QImage picture(3, 2, QImage::Format_ARGB32);
+  picture.fill(Qt::red);
+  QByteArray bytes;
+  QBuffer buffer(&bytes);
+  buffer.open(QIODevice::WriteOnly);
+  picture.save(&buffer, "PNG");
+  return bytes;
+}
+
+PictureHttpAnswer pictureAnswer(const QByteArray &png) {
+  PictureHttpAnswer answer;
+  answer.headers = {{"Content-Type", "image/png"}};
+  answer.body = png;
+  return answer;
+}
+
+PictureHttpAnswer redirectAnswer(int status, const QByteArray &location) {
+  PictureHttpAnswer answer;
+  answer.status = status;
+  answer.reason = "Redirect";
+  answer.headers = {{"Location", location}};
+  return answer;
+}
+
+// QML's Image.status: Null, Ready, Loading, Error.
+enum ImageStatus { ImageNull = 0, ImageReady = 1, ImageLoading = 2, ImageError = 3 };
+
+// An Image made by an engine that has the factory, as the app makes its pages.
+struct PictureScene {
+  explicit PictureScene(ApiClient *auth) : factory(auth) {
+    engine.setNetworkAccessManagerFactory(&factory);
+    QQmlComponent component(&engine);
+    component.setData("import QtQuick\nImage { cache: false }\n", QUrl());
+    image.reset(component.create());
+    if (!image) {
+      qWarning().noquote() << component.errorString();
+    }
+  }
+  void show(const QByteArray &url) {
+    image->setProperty("source", QUrl(QString::fromUtf8(url)));
+  }
+  int status() const { return image->property("status").toInt(); }
+  QSize size() const {
+    return {qRound(image->property("implicitWidth").toReal()),
+            qRound(image->property("implicitHeight").toReal())};
+  }
+
+  LiveQmlNetworkAccessManagerFactory factory;
+  QQmlEngine engine;
+  std::unique_ptr<QObject> image;
+};
+
 } // namespace
 
 class LiveClientTests final : public QObject {
@@ -345,6 +465,19 @@ private slots:
   void modelRefreshPreservesRowsAcrossTimeoutAndEmptyStalePage();
   void modelRefreshDropsSelectionRemovedByAuthoritativeCatalogIndex();
   void artworkAuthenticationPolicyIsExactOriginAndPath();
+  void libraryArtworkPolicyIsExactOriginAndRoute();
+  void libraryArtworkCarriesTheCurrentSignInOnlyToTheAppsServer();
+  void libraryArtworkRedirectToAnotherServerCarriesNoSignIn();
+  void libraryArtworkAsksWithTheSignInAndNothingElse();
+  void libraryArtworkReplyAbortAndDeletionAreClean();
+  void libraryPictureRedirectedElsewhereAppearsWithoutTheSignIn();
+  void libraryPictureSignInIsJudgedAgainAtEveryHop();
+  void libraryPictureRedirectLoopStopsWithAnError();
+  void libraryPictureNotFoundOrDroppedIsAnError();
+  void libraryPictureStoppedWhileUnderWayIsClean();
+  void libraryPictureUsesTheRenewedSignIn();
+  void libraryPictureClosedOnceFinishedLeavesNothingToRead();
+  void libraryPictureEndsWithAnErrorWhenItsRequestIsDestroyed();
   void timezoneDstTransitionUsesSystemRules();
   void c31AdminTransportCoversEveryMutationAndCasBody();
   void c31AdminResponsesRejectSecretsAndMismatchedIdentity();
@@ -716,6 +849,552 @@ void LiveClientTests::artworkAuthenticationPolicyIsExactOriginAndPath() {
       base));
 }
 
+void LiveClientTests::libraryArtworkPolicyIsExactOriginAndRoute() {
+  using Factory = LiveQmlNetworkAccessManagerFactory;
+  const QUrl base(QStringLiteral("https://server.example:8443"));
+  const auto accepts = [&base](const char *url) {
+    return Factory::isSameOriginLibraryArtwork(QUrl(QString::fromLatin1(url)),
+                                               base);
+  };
+  QVERIFY(accepts("https://server.example:8443/api/v1/artwork/42"));
+  QVERIFY(accepts("https://server.example:8443/api/v1/artwork/42?w=400&h=600"));
+  QVERIFY(accepts("https://SERVER.Example:8443/api/v1/artwork/42"));
+  QVERIFY(Factory::isSameOriginLibraryArtwork(
+      QUrl(QStringLiteral("https://server.example:443/api/v1/artwork/42")),
+      QUrl(QStringLiteral("https://server.example"))));
+  QVERIFY(Factory::isSameOriginLibraryArtwork(
+      QUrl(QStringLiteral("http://server.example/api/v1/artwork/42")),
+      QUrl(QStringLiteral("http://server.example:80"))));
+
+  QVERIFY(!accepts("http://server.example:8443/api/v1/artwork/42"));
+  QVERIFY(!accepts("https://evil.example:8443/api/v1/artwork/42"));
+  QVERIFY(!accepts("https://server.example:9443/api/v1/artwork/42"));
+  QVERIFY(!accepts("https://server.example/api/v1/artwork/42"));
+  QVERIFY(!accepts("https://server.example:8443/x/api/v1/artwork/42"));
+  QVERIFY(!accepts("https://server.example:8443/api/v1/artworks/42"));
+  QVERIFY(!accepts("https://server.example:8443/api/v1/artwork"));
+  QVERIFY(!accepts("https://server.example:8443/api/v1/artwork/"));
+  QVERIFY(!accepts("https://server.example:8443/api/v1/artwork/42/more"));
+  QVERIFY(!accepts("https://server.example:8443/api/v1/artwork/42#part"));
+  QVERIFY(!accepts("https://user@server.example:8443/api/v1/artwork/42"));
+  QVERIFY(!accepts("https://server.example:8443@evil.example/api/v1/artwork/42"));
+  QVERIFY(!accepts("https://server.example@evil.example:8443/api/v1/artwork/42"));
+  QVERIFY(!Factory::isSameOriginLibraryArtwork(
+      QUrl(QStringLiteral("https://server.example:8443/api/v1/artwork/42")),
+      QUrl()));
+  // Live's pictures keep their own rule: no query.
+  QVERIFY(!Factory::isSameOriginArtwork(
+      QUrl(QStringLiteral(
+          "https://server.example:8443/api/v1/artwork/42")),
+      base));
+}
+
+void LiveClientTests::libraryArtworkCarriesTheCurrentSignInOnlyToTheAppsServer() {
+  LocalHttpServer server;
+  LocalHttpServer other;
+  QVERIFY(server.start());
+  QVERIFY(other.start());
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("first-token"));
+  LiveQmlNetworkAccessManagerFactory factory(&auth);
+  QObject owner;
+  QNetworkAccessManager *manager = factory.create(&owner);
+  const QString here = server.baseUrl();
+
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/artwork/42?w=400&h=600")));
+  QCOMPARE(server.requests().constLast().path,
+           QByteArray("/api/v1/artwork/42?w=400&h=600"));
+  QCOMPARE(lastAuthorization(server), QByteArray("Bearer first-token"));
+
+  // A renewed sign-in is the one sent next.
+  auth.setAuthToken(QStringLiteral("renewed-token"));
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/artwork/42")));
+  QCOMPARE(lastAuthorization(server), QByteArray("Bearer renewed-token"));
+
+  // Live's pictures still carry it.
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/live/artwork/lvk1.fixture")));
+  QCOMPARE(lastAuthorization(server), QByteArray("Bearer renewed-token"));
+
+  // Paths that only contain the words get nothing.
+  for (const char *path : {"/x/api/v1/artwork/42", "/api/v1/artworks/42",
+                           "/api/v1/artwork", "/api/v1/artwork/",
+                           "/api/v1/artwork/42/more"}) {
+    QVERIFY(fetch(manager, here + QString::fromLatin1(path)));
+    QCOMPARE(server.requests().constLast().path, QByteArray(path));
+    QVERIFY2(lastAuthorization(server).isEmpty(), path);
+  }
+
+  // Another port on this computer gets nothing.
+  QVERIFY(fetch(manager, other.baseUrl() + QStringLiteral("/api/v1/artwork/42")));
+  QVERIFY(lastAuthorization(other).isEmpty());
+
+  // Another host name for the same listener gets nothing.
+  const QString byName = QStringLiteral("http://localhost:%1").arg(server.serverPort());
+  auth.setBaseUrl(byName);
+  auth.setAuthToken(QStringLiteral("renewed-token"));
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/artwork/42")));
+  QVERIFY(lastAuthorization(server).isEmpty());
+
+  // Another scheme gets nothing.
+  auth.setBaseUrl(QStringLiteral("https://127.0.0.1:%1").arg(server.serverPort()));
+  auth.setAuthToken(QStringLiteral("renewed-token"));
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/artwork/42")));
+  QVERIFY(lastAuthorization(server).isEmpty());
+
+  // No sign-in: nothing is sent.
+  auth.setBaseUrl(here);
+  auth.setAuthToken(QString());
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/artwork/42")));
+  QVERIFY(lastAuthorization(server).isEmpty());
+
+  // No server: nothing is sent.
+  ApiClient noServer;
+  noServer.setAuthToken(QStringLiteral("renewed-token"));
+  LiveQmlNetworkAccessManagerFactory noServerFactory(&noServer);
+  QNetworkAccessManager *noServerManager = noServerFactory.create(&owner);
+  QVERIFY(fetch(noServerManager, here + QStringLiteral("/api/v1/artwork/42")));
+  QVERIFY(lastAuthorization(server).isEmpty());
+}
+
+void LiveClientTests::libraryArtworkRedirectToAnotherServerCarriesNoSignIn() {
+  LocalHttpServer elsewhere;
+  QVERIFY(elsewhere.start());
+  const QByteArray target =
+      (elsewhere.baseUrl() + QStringLiteral("/api/v1/artwork/42")).toUtf8();
+  RedirectingServer server(target);
+  QVERIFY(server.start());
+  const QString here =
+      QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+  ApiClient auth;
+  auth.setBaseUrl(here);
+  auth.setAuthToken(QStringLiteral("first-token"));
+  LiveQmlNetworkAccessManagerFactory factory(&auth);
+  QObject owner;
+  QNetworkAccessManager *manager = factory.create(&owner);
+
+  // Live's pictures: the redirect is handed back, as before, and not followed.
+  QVariant redirect;
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/live/artwork/lvk1.fixture"),
+                &redirect));
+  QCOMPARE(server.received().size(), 1);
+  QVERIFY(server.received().constLast().toLower().contains(
+      "\r\nauthorization: bearer first-token\r\n"));
+  QCOMPARE(redirect.toUrl(), QUrl(QString::fromUtf8(target)));
+  QVERIFY(elsewhere.requests().isEmpty());
+
+  // The library's pictures: the redirect is followed by the reply itself, and the other
+  // server is asked without the sign-in.
+  QVERIFY(fetch(manager, here + QStringLiteral("/api/v1/artwork/42"), &redirect));
+  QCOMPARE(server.received().size(), 2);
+  QVERIFY(server.received().constLast().toLower().contains(
+      "\r\nauthorization: bearer first-token\r\n"));
+  QVERIFY(!redirect.isValid());
+  QCOMPARE(elsewhere.requests().size(), 1);
+  QCOMPARE(elsewhere.requests().constFirst().path, QByteArray("/api/v1/artwork/42"));
+  QVERIFY(!elsewhere.requests().constFirst().headers.contains("authorization"));
+}
+
+void LiveClientTests::libraryArtworkAsksWithTheSignInAndNothingElse() {
+  using Hop = LibraryArtworkReply;
+  const Hop::SignIn signIn{QUrl(QStringLiteral("http://127.0.0.1:8080")),
+                           QStringLiteral("first-token")};
+  QNetworkRequest original(
+      QUrl(QStringLiteral("http://127.0.0.1:8080/api/v1/artwork/42?w=10")));
+  original.setAttribute(QNetworkRequest::HttpPipeliningAllowedAttribute, true);
+
+  const QNetworkRequest own = Hop::hopRequest(original, original.url(), signIn);
+  QCOMPARE(own.rawHeader("Authorization"), QByteArray("Bearer first-token"));
+  QVERIFY(!own.hasRawHeader("Accept"));
+  QCOMPARE(own.transferTimeout(), 0);
+  QCOMPARE(own.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+           int(QNetworkRequest::ManualRedirectPolicy));
+  QCOMPARE(own.attribute(QNetworkRequest::HttpPipeliningAllowedAttribute).toBool(),
+           true);
+
+  // A hop to anywhere but the app's own picture route asks without the sign-in.
+  for (const char *url : {"http://127.0.0.1:9090/api/v1/artwork/42",
+                          "http://127.0.0.1:8080/media/42.png",
+                          "https://127.0.0.1:8080/api/v1/artwork/42",
+                          "http://images.example/t/p/42.jpg"}) {
+    QNetworkRequest withSignIn(original);
+    withSignIn.setRawHeader("Authorization", "Bearer first-token");
+    const QNetworkRequest hop =
+        Hop::hopRequest(withSignIn, QUrl(QString::fromLatin1(url)), signIn);
+    QVERIFY2(!hop.hasRawHeader("Authorization"), url);
+    QVERIFY2(!hop.hasRawHeader("Accept"), url);
+    QCOMPARE(hop.transferTimeout(), 0);
+  }
+
+  // On the wire: the library's pictures carry no Accept header, Live's keep theirs.
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  const QByteArray png = smallPng();
+  app.setHandler([png](const PictureHttpRequest &) { return pictureAnswer(png); });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  LiveQmlNetworkAccessManagerFactory factory(&auth);
+  QObject owner;
+  QNetworkAccessManager *manager = factory.create(&owner);
+  QVERIFY(fetch(manager, QString::fromUtf8(app.baseUrl() + "/api/v1/artwork/42")));
+  QCOMPARE(app.requests().size(), 1);
+  QCOMPARE(app.requests().constLast().headers.value("authorization"),
+           QByteArray("Bearer first-token"));
+  QVERIFY(!app.requests().constLast().headers.contains("accept"));
+  QVERIFY(fetch(manager,
+                QString::fromUtf8(app.baseUrl() + "/api/v1/live/artwork/lvk1.fixture")));
+  QCOMPARE(app.requests().size(), 2);
+  QCOMPARE(app.requests().constLast().headers.value("authorization"),
+           QByteArray("Bearer first-token"));
+  QCOMPARE(app.requests().constLast().headers.value("accept"),
+           QByteArray("image/avif,image/webp,image/png,image/jpeg"));
+}
+
+void LiveClientTests::libraryArtworkReplyAbortAndDeletionAreClean() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  app.setHandler([](const PictureHttpRequest &) {
+    PictureHttpAnswer answer;
+    answer.hold = true;
+    return answer;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  LiveQmlNetworkAccessManagerFactory factory(&auth);
+  QObject owner;
+  QNetworkAccessManager *manager = factory.create(&owner);
+  const QUrl url(QString::fromUtf8(app.baseUrl() + "/api/v1/artwork/42"));
+  QCOMPARE(LibraryArtworkReply::living(), 0);
+
+  // Stopped before it has even started.
+  QNetworkReply *early = manager->get(QNetworkRequest(url));
+  QCOMPARE(LibraryArtworkReply::living(), 1);
+  QVERIFY(early->isRunning());
+  QSignalSpy earlyFinished(early, &QNetworkReply::finished);
+  early->abort();
+  QCOMPARE(earlyFinished.count(), 1);
+  QCOMPARE(early->error(), QNetworkReply::OperationCanceledError);
+  QVERIFY(!early->isRunning());
+  early->abort();
+  QCOMPARE(earlyFinished.count(), 1);
+  delete early;
+  QCOMPARE(LibraryArtworkReply::living(), 0);
+
+  // Stopped while the server is still answering.
+  QNetworkReply *reply = manager->get(QNetworkRequest(url));
+  QSignalSpy finished(reply, &QNetworkReply::finished);
+  QSignalSpy failed(reply, &QNetworkReply::errorOccurred);
+  QTRY_COMPARE(app.held(), 1);
+  const int closedBefore = app.closed();
+  reply->abort();
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(finished.count(), 1);
+  QCOMPARE(reply->error(), QNetworkReply::OperationCanceledError);
+  QVERIFY(!reply->isRunning());
+  QTRY_VERIFY(app.closed() > closedBefore);
+  app.release();
+  reply->deleteLater();
+  QTRY_COMPARE(LibraryArtworkReply::living(), 0);
+  QCOMPARE(finished.count(), 1);
+
+  // Deleted outright while the server is still answering.
+  QNetworkReply *dropped = manager->get(QNetworkRequest(url));
+  QTRY_COMPARE(app.held(), 1);
+  const int closedThen = app.closed();
+  delete dropped;
+  QCOMPARE(LibraryArtworkReply::living(), 0);
+  QTRY_VERIFY(app.closed() > closedThen);
+  app.release();
+}
+
+void LiveClientTests::libraryPictureRedirectedElsewhereAppearsWithoutTheSignIn() {
+  PictureHttpServer app;
+  PictureHttpServer elsewhere;
+  QVERIFY(app.start());
+  QVERIFY(elsewhere.start());
+  const QByteArray png = smallPng();
+  elsewhere.setHandler(
+      [png](const PictureHttpRequest &) { return pictureAnswer(png); });
+  const QByteArray target = elsewhere.baseUrl() + "/t/p/poster.png";
+  app.setHandler([target](const PictureHttpRequest &) {
+    return redirectAnswer(307, target);
+  });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  PictureScene scene(&auth);
+  QVERIFY(scene.image);
+
+  scene.show(app.baseUrl() + "/api/v1/artwork/42?w=10&h=10");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageReady), 10'000);
+  QCOMPARE(scene.size(), QSize(3, 2));
+  QCOMPARE(app.requests().size(), 1);
+  QCOMPARE(app.requests().constFirst().path, QByteArray("/api/v1/artwork/42?w=10&h=10"));
+  QCOMPARE(app.requests().constFirst().headers.value("authorization"),
+           QByteArray("Bearer first-token"));
+  QCOMPARE(elsewhere.requests().size(), 1);
+  QCOMPARE(elsewhere.requests().constFirst().path, QByteArray("/t/p/poster.png"));
+  QVERIFY(!elsewhere.requests().constFirst().headers.contains("authorization"));
+}
+
+void LiveClientTests::libraryPictureSignInIsJudgedAgainAtEveryHop() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  const QByteArray png = smallPng();
+  const QByteArray here = app.baseUrl();
+  app.setHandler([png, here](const PictureHttpRequest &request) {
+    if (request.path == "/api/v1/artwork/1") {
+      return redirectAnswer(307, "/api/v1/artwork/2");
+    }
+    if (request.path == "/api/v1/artwork/2") {
+      return redirectAnswer(302, here + "/media/poster.png");
+    }
+    return pictureAnswer(png);
+  });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(here));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  PictureScene scene(&auth);
+  QVERIFY(scene.image);
+
+  scene.show(here + "/api/v1/artwork/1");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageReady), 10'000);
+  QCOMPARE(scene.size(), QSize(3, 2));
+  QCOMPARE(app.requests().size(), 3);
+  // The app's own picture route again: the sign-in goes with it.
+  QCOMPARE(app.requests().at(0).headers.value("authorization"),
+           QByteArray("Bearer first-token"));
+  QCOMPARE(app.requests().at(1).path, QByteArray("/api/v1/artwork/2"));
+  QCOMPARE(app.requests().at(1).headers.value("authorization"),
+           QByteArray("Bearer first-token"));
+  // The same server, but not the picture route: no sign-in.
+  QCOMPARE(app.requests().at(2).path, QByteArray("/media/poster.png"));
+  QVERIFY(!app.requests().at(2).headers.contains("authorization"));
+}
+
+void LiveClientTests::libraryPictureRedirectLoopStopsWithAnError() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  app.setHandler([](const PictureHttpRequest &) {
+    return redirectAnswer(307, "/api/v1/artwork/loop");
+  });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  PictureScene scene(&auth);
+  QVERIFY(scene.image);
+
+  scene.show(app.baseUrl() + "/api/v1/artwork/loop");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageError), 10'000);
+  // The first request and five redirects followed; the sixth redirect is not.
+  QCOMPARE(app.requests().size(), 1 + LibraryArtworkReply::kMaximumRedirects);
+  QTRY_COMPARE(LibraryArtworkReply::living(), 0);
+  QCOMPARE(app.requests().size(), 1 + LibraryArtworkReply::kMaximumRedirects);
+}
+
+void LiveClientTests::libraryPictureNotFoundOrDroppedIsAnError() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  const QByteArray png = smallPng();
+  app.setHandler([png](const PictureHttpRequest &request) {
+    PictureHttpAnswer answer = pictureAnswer(png);
+    if (request.path == "/api/v1/artwork/missing") {
+      // A body that is a picture: the answer is still an error.
+      answer.status = 404;
+      answer.reason = "Not Found";
+    } else if (request.path == "/api/v1/artwork/dropped") {
+      answer.drop = true;
+    }
+    return answer;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  PictureScene scene(&auth);
+  QVERIFY(scene.image);
+
+  scene.show(app.baseUrl() + "/api/v1/artwork/missing");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageError), 10'000);
+  scene.show(app.baseUrl() + "/api/v1/artwork/dropped");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageError), 10'000);
+  // Qt's network layer asks once more on its own when a connection is dropped.
+  QVERIFY(app.requests().size() >= 2);
+  QCOMPARE(app.requests().at(0).path, QByteArray("/api/v1/artwork/missing"));
+  for (qsizetype i = 1; i < app.requests().size(); ++i) {
+    QCOMPARE(app.requests().at(i).path, QByteArray("/api/v1/artwork/dropped"));
+  }
+
+  // The same server's good picture still appears afterwards.
+  scene.show(app.baseUrl() + "/api/v1/artwork/42");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageReady), 10'000);
+
+  // A 404 at the end of a redirect is an error too.
+  PictureHttpServer elsewhere;
+  QVERIFY(elsewhere.start());
+  elsewhere.setHandler([](const PictureHttpRequest &) {
+    PictureHttpAnswer answer;
+    answer.status = 404;
+    answer.reason = "Not Found";
+    return answer;
+  });
+  const QByteArray target = elsewhere.baseUrl() + "/gone.png";
+  app.setHandler([target](const PictureHttpRequest &) {
+    return redirectAnswer(307, target);
+  });
+  scene.show(app.baseUrl() + "/api/v1/artwork/43");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageError), 10'000);
+  QCOMPARE(elsewhere.requests().size(), 1);
+}
+
+void LiveClientTests::libraryPictureStoppedWhileUnderWayIsClean() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  const QByteArray png = smallPng();
+  app.setHandler([png](const PictureHttpRequest &request) {
+    PictureHttpAnswer answer = pictureAnswer(png);
+    answer.hold = request.path == "/api/v1/artwork/slow";
+    return answer;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  PictureScene scene(&auth);
+  QVERIFY(scene.image);
+  QTRY_COMPARE(LibraryArtworkReply::living(), 0);
+
+  scene.show(app.baseUrl() + "/api/v1/artwork/slow");
+  QTRY_COMPARE_WITH_TIMEOUT(app.held(), 1, 10'000);
+  QCOMPARE(scene.status(), int(ImageLoading));
+  QCOMPARE(LibraryArtworkReply::living(), 1);
+  const int closedBefore = app.closed();
+
+  // The page lets go of the picture while it is still on its way.
+  scene.image->setProperty("source", QUrl());
+  QCOMPARE(scene.status(), int(ImageNull));
+  // The connection is closed by the app and the reply is gone.
+  QTRY_VERIFY_WITH_TIMEOUT(app.closed() > closedBefore, 10'000);
+  QTRY_COMPARE_WITH_TIMEOUT(LibraryArtworkReply::living(), 0, 10'000);
+  app.release();
+  QCOMPARE(scene.status(), int(ImageNull));
+
+  // The next picture appears as usual.
+  scene.show(app.baseUrl() + "/api/v1/artwork/42");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageReady), 10'000);
+  QCOMPARE(scene.size(), QSize(3, 2));
+}
+
+void LiveClientTests::libraryPictureUsesTheRenewedSignIn() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  const QByteArray png = smallPng();
+  app.setHandler([png](const PictureHttpRequest &) { return pictureAnswer(png); });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  PictureScene scene(&auth);
+  QVERIFY(scene.image);
+
+  scene.show(app.baseUrl() + "/api/v1/artwork/1");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageReady), 10'000);
+  QCOMPARE(app.requests().constLast().headers.value("authorization"),
+           QByteArray("Bearer first-token"));
+
+  auth.setAuthToken(QStringLiteral("renewed-token"));
+  scene.show(app.baseUrl() + "/api/v1/artwork/2");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageReady), 10'000);
+  QCOMPARE(app.requests().size(), 2);
+  QCOMPARE(app.requests().constLast().headers.value("authorization"),
+           QByteArray("Bearer renewed-token"));
+
+  // Signed out: the next picture is asked for without a sign-in.
+  auth.setAuthToken(QString());
+  scene.show(app.baseUrl() + "/api/v1/artwork/3");
+  QTRY_COMPARE_WITH_TIMEOUT(scene.status(), int(ImageReady), 10'000);
+  QCOMPARE(app.requests().size(), 3);
+  QVERIFY(!app.requests().constLast().headers.contains("authorization"));
+}
+
+// A finished picture closed before it is read: nothing is left to read, and closing ends
+// nothing again.
+void LiveClientTests::libraryPictureClosedOnceFinishedLeavesNothingToRead() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  const QByteArray png = smallPng();
+  app.setHandler([png](const PictureHttpRequest &) { return pictureAnswer(png); });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  LiveQmlNetworkAccessManagerFactory factory(&auth);
+  QObject owner;
+  QNetworkAccessManager *manager = factory.create(&owner);
+  QNetworkReply *reply = manager->get(
+      QNetworkRequest(QUrl(QString::fromUtf8(app.baseUrl() + "/api/v1/artwork/42"))));
+  QVERIFY(dynamic_cast<LibraryArtworkReply *>(reply) != nullptr);
+  QSignalSpy finished(reply, &QNetworkReply::finished);
+  QSignalSpy failed(reply, &QNetworkReply::errorOccurred);
+  QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10'000);
+  QCOMPARE(reply->error(), QNetworkReply::NoError);
+  QCOMPARE(reply->bytesAvailable(), qint64(png.size()));
+
+  reply->close();
+  QVERIFY(!reply->isOpen());
+  QCOMPARE(reply->bytesAvailable(), qint64(0));
+  QVERIFY(reply->isFinished());
+  QCOMPARE(reply->error(), QNetworkReply::NoError);
+  QCOMPARE(finished.count(), 1);
+  QCOMPARE(failed.count(), 0);
+  delete reply;
+  QCOMPARE(LibraryArtworkReply::living(), 0);
+}
+
+// The request a picture's reply made is destroyed under it, by someone else: the picture's
+// reply ends with an error, once, instead of waiting for ever.
+void LiveClientTests::libraryPictureEndsWithAnErrorWhenItsRequestIsDestroyed() {
+  PictureHttpServer app;
+  QVERIFY(app.start());
+  app.setHandler([](const PictureHttpRequest &) {
+    PictureHttpAnswer answer;
+    answer.hold = true;
+    return answer;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(QString::fromUtf8(app.baseUrl()));
+  auth.setAuthToken(QStringLiteral("first-token"));
+  LiveQmlNetworkAccessManagerFactory factory(&auth);
+  QObject owner;
+  QNetworkAccessManager *manager = factory.create(&owner);
+  QNetworkReply *reply = manager->get(
+      QNetworkRequest(QUrl(QString::fromUtf8(app.baseUrl() + "/api/v1/artwork/42"))));
+  QVERIFY(dynamic_cast<LibraryArtworkReply *>(reply) != nullptr);
+  QSignalSpy finished(reply, &QNetworkReply::finished);
+  QSignalSpy failed(reply, &QNetworkReply::errorOccurred);
+  QTRY_COMPARE_WITH_TIMEOUT(app.held(), 1, 10'000);
+  QNetworkReply *inner = nullptr;
+  for (QNetworkReply *one : manager->findChildren<QNetworkReply *>()) {
+    if (one != reply) {
+      QVERIFY2(inner == nullptr, "one request under way");
+      inner = one;
+    }
+  }
+  QVERIFY(inner != nullptr);
+
+  delete inner;
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(finished.count(), 1);
+  QVERIFY(reply->error() != QNetworkReply::NoError);
+  QVERIFY(reply->isFinished());
+  QVERIFY(!reply->isRunning());
+  QCOMPARE(reply->bytesAvailable(), qint64(0));
+  // Nothing more comes later.
+  app.release();
+  reply->deleteLater();
+  QTRY_COMPARE_WITH_TIMEOUT(LibraryArtworkReply::living(), 0, 10'000);
+  QCOMPARE(finished.count(), 1);
+  QCOMPARE(failed.count(), 1);
+}
+
 void LiveClientTests::timezoneDstTransitionUsesSystemRules() {
   ApiClient auth;
   auth.setBaseUrl(QStringLiteral("https://server.example"));
@@ -970,6 +1649,7 @@ void LiveClientTests::c31AdminInvalidInputNeverLeavesTheClient() {
   }
 }
 
-QTEST_GUILESS_MAIN(LiveClientTests)
+// A main with a GUI application: the pictures' tests make QML Images.
+QTEST_MAIN(LiveClientTests)
 
 #include "LiveClientTests.moc"

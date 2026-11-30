@@ -468,7 +468,7 @@ TestCase {
             onlineDone: "Signed in to your online account.",
             alreadyHave: "I already have an account",
             newPasswordTitle: "Choose a new password.", newPasswordLabel: "New password",
-            haveCode: "Have a reset code?", codeLabel: "Reset code", codePlaceholder: "Paste the code here",
+            haveCode: "Have a reset code?", codeLabel: "Reset code", codePlaceholder: "Type or paste the code",
             resetFailed: "That reset didn't work. Start again.", resetRanOut: "This reset ran out. Start again.",
             passwordChanged: "Password changed. Sign in with your new password.",
             welcomeBack: "Welcome back.", thisComputer: "This computer", inUse: "In use"
@@ -517,7 +517,7 @@ TestCase {
         var names = ["Living Room Server", "", "Studio Server"]
         var addresses = ["http://192.0.2.10:44301", "", "https://media.example.test:8443/"]
         var kinds = ["signIn", "createAccount", "resetStart", "resetComplete", "other"]
-        var messages = ["invalid credentials", "email and password are required",
+        var messages = ["invalid credentials", "email and password are required", "sign-up is closed",
                         "email required and password must be at least 8 characters", "email already registered",
                         "email is required", "invalid token", "token already used", "token expired",
                         "new password must be at least 8 characters", "invalid device or client metadata",
@@ -533,7 +533,12 @@ TestCase {
             { status: 404, code: "not_found", answered: true, readable: true },
             { status: 409, code: "conflict", answered: true, readable: true },
             { status: 500, code: "internal_error", answered: true, readable: true },
-            { status: 502, answered: true }, { cancelled: true }, { stage: "session", status: 401, answered: true, readable: true }
+            { status: 502, answered: true }, { cancelled: true }, { stage: "session", status: 401, answered: true, readable: true },
+            { status: 403, code: "signup_closed", answered: true, readable: true },
+            { status: 403, code: "setup_code_required", answered: true, readable: true },
+            { status: 403, code: "setup_code_wrong", answered: true, readable: true },
+            { status: 429, code: "too_many_tries", answered: true, readable: true, retryAfterSeconds: 120 },
+            { status: 429, answered: true }
         ]
         for (var k = 0; k < kinds.length; ++k) {
             for (var s = 0; s < shapes.length; ++s) {
@@ -547,7 +552,7 @@ TestCase {
                         var where = "said(" + JSON.stringify(fields) + ")"
                         take(got.words, where)
                         take(got.actionWords, where + ".actionWords")
-                        verify(["", "email", "password", "address", "code", "newPassword"].indexOf(got.field) >= 0, where + " field " + got.field)
+                        verify(["", "email", "password", "address", "code", "newPassword", "setupCode"].indexOf(got.field) >= 0, where + " field " + got.field)
                         verify(got.words.indexOf(messages[m]) < 0, where + " shows the server's text")
                     }
                 }
@@ -591,6 +596,7 @@ TestCase {
             take(words.checkSaid(checks[c]).words, "checkSaid")
         }
         var bodies = ["{\"code\":\"unauthorized\",\"message\":\"invalid credentials\"}", "{\"code\":\"conflict\"}",
+                      "{\"code\":\"signup_closed\",\"message\":\"sign-up is closed\"}",
                       "{\"code\":\"bad_request\",\"message\":\"invalid token\"}",
                       "Base URL is not set.", "Authentication expired."]
         for (var o = 0; o < bodies.length; ++o) {
@@ -615,5 +621,87 @@ TestCase {
         var two = words.said(refusal("signIn", 401, "unauthorized", "invalid credentials"), "Living Room Server", "")
         compare(JSON.stringify(one), JSON.stringify(two))
         verify(!words.visible)
+    }
+
+    // ---- a reset started without a code, the set-up code, too many tries ----
+
+    function test_said_the_three_sign_up_refusals_by_their_code() {
+        // signup_closed: under no field, whatever else the answer says
+        expectSaid(words.said(refusal("createAccount", 403, "signup_closed", "sign-up is closed"), "Living Room Server", ""),
+                   "", "This server isn't taking new accounts. Ask the person who runs it.")
+        // setup_code_required: the field is asked for; its line is the face's, not an error
+        expectSaid(words.said(refusal("createAccount", 403, "setup_code_required", "a set-up code is required"), "Living Room Server", ""),
+                   "setupCode", "")
+        expectSaid(words.said(refusal("createAccount", 403, "setup_code_wrong", "wrong set-up code"), "Living Room Server", ""),
+                   "setupCode", "That set-up code isn't right.")
+        // only for a new account
+        compare(words.said(refusal("signIn", 403, "setup_code_wrong", "wrong set-up code"), "Living Room Server", "").field, "")
+    }
+
+    function test_said_too_many_tries_with_the_wait_in_words_data() {
+        return [
+            { tag: "no wait given", seconds: undefined, words: "Too many tries. Wait a moment and try again." },
+            { tag: "0 s", seconds: 0, words: "Too many tries. Wait a moment and try again." },
+            { tag: "1 s", seconds: 1, words: "Too many tries. Wait 1 second and try again." },
+            { tag: "30 s", seconds: 30, words: "Too many tries. Wait 30 seconds and try again." },
+            { tag: "59 s", seconds: 59, words: "Too many tries. Wait 59 seconds and try again." },
+            { tag: "60 s", seconds: 60, words: "Too many tries. Wait 1 minute and try again." },
+            { tag: "61 s", seconds: 61, words: "Too many tries. Wait 2 minutes and try again." },
+            { tag: "120 s", seconds: 120, words: "Too many tries. Wait 2 minutes and try again." },
+            { tag: "900 s", seconds: 900, words: "Too many tries. Wait 15 minutes and try again." },
+            { tag: "3600 s", seconds: 3600, words: "Too many tries. Wait 60 minutes and try again." },
+            { tag: "3601 s", seconds: 3601, words: "Too many tries. Wait 2 hours and try again." },
+            { tag: "7200 s", seconds: 7200, words: "Too many tries. Wait 2 hours and try again." },
+            { tag: "86399 s", seconds: 86399, words: "Too many tries. Wait 24 hours and try again." },
+            { tag: "86400 s", seconds: 86400, words: "Too many tries. Wait a day and try again." },
+            { tag: "a week", seconds: 604800, words: "Too many tries. Wait a day and try again." },
+            { tag: "not whole", seconds: 2.5, words: "Too many tries. Wait a moment and try again." }
+        ]
+    }
+    function test_said_too_many_tries_with_the_wait_in_words(data) {
+        var kinds = ["signIn", "createAccount", "resetStart", "resetComplete"]
+        for (var i = 0; i < kinds.length; ++i) {
+            var fields = { kind: kinds[i], status: 429, code: "too_many_tries", message: "too many tries",
+                           answered: true, readable: true }
+            if (data.seconds !== undefined) {
+                fields.retryAfterSeconds = data.seconds
+            }
+            expectSaid(words.said(detail(fields), "Living Room Server", ""), "", data.words)
+        }
+        // an answer that is not the server's own says the same
+        expectSaid(words.said(detail({ kind: "signIn", status: 429, answered: true, readable: false }), "", ""),
+                   "", "Too many tries. Wait a moment and try again.")
+    }
+
+    function test_the_words_of_a_reset_without_a_code_and_the_set_up_code() {
+        var fixed = {
+            resetCodeAsk: "Ask the person who runs this server for a reset code.",
+            setupCodeLabel: "Set-up code",
+            setupCodeLine: "This server has no account yet. Type the set-up code shown on the server's computer when it starts.",
+            setupCodeWrong: "That set-up code isn't right.",
+            setupCodeEmpty: "Type the set-up code.",
+            signupClosed: "This server isn't taking new accounts. Ask the person who runs it.",
+            classicFirstAccount: "Switch to the new look to make the first account."
+        }
+        for (var name in fixed) {
+            compare(words[name], fixed[name], name)
+        }
+        compare(words.tooManyTries(120), "Too many tries. Wait 2 minutes and try again.")
+    }
+
+    // The online account's "Create online account" refused because it takes no new accounts.
+    function test_online_said_sign_up_closed() {
+        var got = words.onlineSaid('{"code":"signup_closed","message":"sign-up is closed"}', "create")
+        compare(got.field, "")
+        compare(got.words, "This server isn't taking new accounts. Ask the person who runs it.")
+    }
+    // The online account's sign-in and new account refused for too many tries.
+    function test_online_said_too_many_tries() {
+        var actions = ["signIn", "create"]
+        for (var i = 0; i < actions.length; ++i) {
+            var got = words.onlineSaid('{"code":"too_many_tries","message":"too many tries"}', actions[i])
+            compare(got.field, "", actions[i])
+            compare(got.words, "Too many tries. Wait a moment and try again.", actions[i])
+        }
     }
 }

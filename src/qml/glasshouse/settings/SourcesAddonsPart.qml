@@ -85,7 +85,11 @@ SettingsPart {
                     var failedBefore = root.store.lastLookFailed && lookAsk.error === ""
                     return root.sentence(root.store.lastLookWords) + (failedBefore ? " " + root.store.lastLookProblem : "")
                 }
-                return root.store.lookFailed ? "Could not find out when Elixir last looked." : ""
+                // A refusal is said once: after a press refused the same way, by the row's problem.
+                if (root.store.lookRefused && lookAsk.error.indexOf(root.store.lookFailedLine) >= 0) {
+                    return ""
+                }
+                return root.store.lookFailedLine
             }
             detailTone: root.store !== null && ((root.store.lookLoaded && root.store.lastLookFailed) || (!root.store.lookLoaded && root.store.lookFailed))
                         ? "attention" : ""

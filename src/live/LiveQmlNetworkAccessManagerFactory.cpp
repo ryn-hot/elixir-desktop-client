@@ -1,9 +1,12 @@
 #include "LiveQmlNetworkAccessManagerFactory.h"
 
 #include "backend/ApiClient.h"
+#include "live/LibraryArtworkReply.h"
 
+#include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QUrl>
 
 namespace {
@@ -17,48 +20,106 @@ int effectivePort(const QUrl &url) {
              : 80;
 }
 
-bool isLiveArtworkRequest(const QUrl &url, const ApiClient *authClient) {
-  if (!authClient || authClient->authToken().isEmpty()) {
-    return false;
-  }
-  return LiveQmlNetworkAccessManagerFactory::isSameOriginArtwork(
-      url, QUrl(authClient->baseUrl()));
+using Shared = LiveQmlNetworkAccessManagerFactory::Shared;
+using SignIn = LibraryArtworkReply::SignIn;
+
+SignIn snapshot(Shared &shared) {
+  const QMutexLocker locker(&shared.mutex);
+  return SignIn{shared.baseUrl, shared.token};
 }
 
 class LiveQmlNetworkAccessManager final : public QNetworkAccessManager {
 public:
-  LiveQmlNetworkAccessManager(ApiClient *authClient, QObject *parent)
-      : QNetworkAccessManager(parent), m_authClient(authClient) {}
+  LiveQmlNetworkAccessManager(std::shared_ptr<Shared> shared, QObject *parent)
+      : QNetworkAccessManager(parent), m_shared(std::move(shared)) {}
 
 protected:
   QNetworkReply *createRequest(Operation operation,
                                const QNetworkRequest &original,
                                QIODevice *outgoingData) override {
-    QNetworkRequest request(original);
-    if (operation == GetOperation &&
-        isLiveArtworkRequest(request.url(), m_authClient)) {
+    if (operation != GetOperation) {
+      return QNetworkAccessManager::createRequest(operation, original,
+                                                  outgoingData);
+    }
+    // One reading of the server and the sign-in for the whole of this request.
+    const SignIn signIn = snapshot(*m_shared);
+    if (signIn.token.isEmpty()) {
+      return QNetworkAccessManager::createRequest(operation, original,
+                                                  outgoingData);
+    }
+    if (LiveQmlNetworkAccessManagerFactory::isSameOriginArtwork(original.url(),
+                                                                signIn.baseUrl)) {
+      // Live's pictures, exactly as before.
+      QNetworkRequest request(original);
       request.setRawHeader("Authorization",
-                           QByteArrayLiteral("Bearer ") +
-                               m_authClient->authToken().toUtf8());
+                           QByteArrayLiteral("Bearer ") + signIn.token.toUtf8());
       request.setRawHeader("Accept",
                            "image/avif,image/webp,image/png,image/jpeg");
       request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                            QNetworkRequest::ManualRedirectPolicy);
       request.setTransferTimeout(15'000);
+      return QNetworkAccessManager::createRequest(operation, request,
+                                                  outgoingData);
     }
-    return QNetworkAccessManager::createRequest(operation, request,
+    if (LiveQmlNetworkAccessManagerFactory::isSameOriginLibraryArtwork(
+            original.url(), signIn.baseUrl)) {
+      // The library's pictures: a reply of its own that follows redirects itself and gives the
+      // sign-in to no address but the app's own picture route.
+      QPointer<LiveQmlNetworkAccessManager> self(this);
+      return new LibraryArtworkReply(
+          original, signIn,
+          [self](const QNetworkRequest &hop) -> QNetworkReply * {
+            if (!self) {
+              return nullptr;
+            }
+            return self->QNetworkAccessManager::createRequest(GetOperation, hop,
+                                                              nullptr);
+          },
+          this);
+    }
+    return QNetworkAccessManager::createRequest(operation, original,
                                                 outgoingData);
   }
 
 private:
-  ApiClient *m_authClient{nullptr};
+  std::shared_ptr<Shared> m_shared;
 };
 
 } // namespace
 
 LiveQmlNetworkAccessManagerFactory::LiveQmlNetworkAccessManagerFactory(
     ApiClient *authClient)
-    : m_authClient(authClient) {}
+    : m_shared(std::make_shared<Shared>()) {
+  if (!authClient) {
+    return;
+  }
+  const std::shared_ptr<Shared> shared = m_shared;
+  {
+    const QMutexLocker locker(&shared->mutex);
+    shared->baseUrl = QUrl(authClient->baseUrl());
+    shared->token = authClient->authToken();
+  }
+  // Both run on the client's own thread, the main one, whenever it changes either value.
+  m_baseUrlChanged = QObject::connect(
+      authClient, &ApiClient::baseUrlChanged, authClient,
+      [shared, authClient]() {
+        const QUrl baseUrl(authClient->baseUrl());
+        const QMutexLocker locker(&shared->mutex);
+        shared->baseUrl = baseUrl;
+      });
+  m_tokenChanged = QObject::connect(
+      authClient, &ApiClient::authTokenChanged, authClient,
+      [shared, authClient]() {
+        const QString token = authClient->authToken();
+        const QMutexLocker locker(&shared->mutex);
+        shared->token = token;
+      });
+}
+
+LiveQmlNetworkAccessManagerFactory::~LiveQmlNetworkAccessManagerFactory() {
+  QObject::disconnect(m_baseUrlChanged);
+  QObject::disconnect(m_tokenChanged);
+}
 
 bool LiveQmlNetworkAccessManagerFactory::isSameOriginArtwork(
     const QUrl &url, const QUrl &baseUrl) {
@@ -71,7 +132,24 @@ bool LiveQmlNetworkAccessManagerFactory::isSameOriginArtwork(
          effectivePort(url) == effectivePort(baseUrl);
 }
 
+bool LiveQmlNetworkAccessManagerFactory::isSameOriginLibraryArtwork(
+    const QUrl &url, const QUrl &baseUrl) {
+  // The server's route is GET /api/v1/artwork/:id, so the rest must be one segment that is
+  // not empty: "/api/v1/artwork", "/api/v1/artwork/" and "/api/v1/artwork/a/b" are not it.
+  static const QString prefix = QStringLiteral("/api/v1/artwork/");
+  if (!url.isValid() || !baseUrl.isValid() || !url.userInfo().isEmpty() ||
+      url.hasFragment() || !url.path().startsWith(prefix)) {
+    return false;
+  }
+  const QString id = url.path().mid(prefix.size());
+  return !id.isEmpty() && !id.contains(QLatin1Char('/')) &&
+         id != QStringLiteral(".") && id != QStringLiteral("..") &&
+         url.scheme().compare(baseUrl.scheme(), Qt::CaseInsensitive) == 0 &&
+         url.host().compare(baseUrl.host(), Qt::CaseInsensitive) == 0 &&
+         effectivePort(url) == effectivePort(baseUrl);
+}
+
 QNetworkAccessManager *
 LiveQmlNetworkAccessManagerFactory::create(QObject *parent) {
-  return new LiveQmlNetworkAccessManager(m_authClient, parent);
+  return new LiveQmlNetworkAccessManager(m_shared, parent);
 }

@@ -61,9 +61,16 @@ import "../settings" as Settings
 //   S10 The notice by its kind, never its text; "Password   noticeShown, noticeWords,
 //       changed" is the store's own.                        frameNoticeGone, ownNotice
 //   S11 A reset in two steps; the code kept out of sight    askReset, finished (resetStart),
-//       (resetCodeNotForShowing); a typed code in place of  finishReset, openCode, back
-//       the kept one; afterwards the sign-in face, the
-//       email filled in, and the note.
+//       (resetCodeNotForShowing); a typed code in place of  finishReset, openCode, back;
+//       the kept one; afterwards the sign-in face, the      askForCode, codeAsked
+//       email filled in, and the note. No code handed
+//       back: the Reset code field at once, with its line.
+//   S12 The first account's set-up code: its field shows    show (field "setupCode"),
+//       only once the server asks for it; what is typed     askForSetupCode; setupCodeToSend;
+//       elsewhere stays; it is sent only once asked, never  createAccount (an empty field);
+//       empty (said under its field); it goes with its      forgetSetupCode (takeAddress, show
+//       server, when sign-up is closed, and once the        for signup_closed, opened)
+//       account is made.
 Item {
     id: root
     visible: false
@@ -321,6 +328,7 @@ Item {
         passwordError = ""
         codeError = ""
         newPasswordError = ""
+        setupCodeError = ""
     }
     function act(action) {
         if (action === "tryAgain") {
@@ -416,6 +424,12 @@ Item {
         if (busy !== "" || done !== "" || !filled(true)) {
             return
         }
+        if (setupCodeAsked && setupCode.trim() === "") {
+            // The set-up code was asked for and nothing is typed in its field: nothing is sent.
+            setupCodeError = text.setupCodeEmpty
+            focusWanted("setupCode", false)
+            return
+        }
         pressOrHold("create", email.trim(), password)
     }
     // A renewal of the kept sign-in is out: the press waits for it, so that two sign-ins never
@@ -430,7 +444,7 @@ Item {
     }
     function sendPress(kind, mail, secret) {
         keepEmail(mail)
-        pressNumber = Number(kind === "create" ? apiClient.createAccount(mail, secret) : apiClient.signIn(mail, secret))
+        pressNumber = Number(kind === "create" ? apiClient.createAccount(mail, secret, setupCodeToSend()) : apiClient.signIn(mail, secret))
     }
     // The renewal under a held press ended. What became of it is judged a turn later, on what it
     // left: the client tells refreshInFlight before it lets a key go (finishRefreshFailure), and
@@ -511,6 +525,7 @@ Item {
         newPassword = ""
         newPasswordError = ""
         resetCodeNotForShowing = ""
+        codeAsked = false
     }
 
     // One accountRequestFinished per number. Only the press under way is shown; a press that
@@ -552,6 +567,7 @@ Item {
             resetCodeNotForShowing = String(detail.resetCode || "")
             codeError = ""
             resetStep = 2
+            if (resetCodeNotForShowing === "") return askForCode()
             focusWanted("newPassword", false)
             return
         }
@@ -577,6 +593,8 @@ Item {
         } else if (field === "code" && codeOpen && code.trim() !== "") {
             codeError = said.words
             focusWanted("code", true)
+        } else if (field === "setupCode") {
+            askForSetupCode(said.words)
         } else if (field === "code") {
             // The kept code was refused: the person starts again from the first step. The faces
             // empty their new-password and code fields, and the keyboard leaves them (K-1).
@@ -586,6 +604,8 @@ Item {
             problemAction = ""
             focusWanted("email", false)
         } else {
+            // A server that no longer takes new accounts asks for no set-up code either.
+            if (kind === "create" && said.words === text.signupClosed) forgetSetupCode()
             problem = said.words
             problemAction = said.action
         }
@@ -656,6 +676,7 @@ Item {
             done = "signin"                             // 613 the line that says it worked
         }
         clearSecrets()
+        forgetSetupCode()                               // the account is made: its field goes too
         apiClient.fetchLibrary()                        // 614
         var stack = stackView
         if (stack) {
@@ -669,6 +690,7 @@ Item {
         onlinePassword = ""
         code = ""
         resetCodeNotForShowing = ""
+        setupCode = ""
         held = null
     }
     // The page is going: nothing secret stays.
@@ -772,6 +794,7 @@ Item {
         var moved = !serverStore.sameAddress(tidy, serverAddress)
         if (moved) {
             sessionManager.baseUrl = tidy
+            forgetSetupCode()
             // A password typed for one server is not carried to another (P-2).
             password = ""
             fieldsCleared()
@@ -1163,5 +1186,37 @@ Item {
                 root.done = ""
             }
         }
+    }
+
+    // ---- a reset started without a code, the set-up code (S11, S12) ----
+
+    // A reset's start that handed back no code: the person who runs the server gives one, so the
+    // field for it shows at once, with its line (text.resetCodeAsk), and takes the keyboard.
+    property bool codeAsked: false
+    function askForCode() {
+        codeAsked = true
+        codeOpen = true
+        focusWanted("code", false)
+    }
+
+    // The first account's set-up code. Its field shows on the create face only once the server
+    // has asked for it (setup_code_required); what is typed in the other fields stays. An empty
+    // code is never sent. Back and a change of face keep the field and what is in it.
+    property bool setupCodeAsked: false
+    property string setupCode: ""
+    property string setupCodeError: ""
+    function typeSetupCode(value) { setupCode = String(value); setupCodeError = "" }
+    function setupCodeToSend() { return setupCodeAsked ? setupCode.trim() : "" }
+    // `words` is "" when the field is asked for, the error under it when the code was wrong.
+    function askForSetupCode(words) {
+        setupCodeAsked = true
+        setupCodeError = String(words || "")
+        focusWanted("setupCode", setupCodeError !== "")
+    }
+    // The code belongs to the server that asked for it, and to the first account only.
+    function forgetSetupCode() {
+        setupCodeAsked = false
+        setupCode = ""
+        setupCodeError = ""
     }
 }

@@ -511,6 +511,34 @@ corrections that reach the classic look too. Their tests are in `tests/AuthTrans
   that takes the connection and says nothing is treated as one that is off. No other request has
   that limit. The new frame's 8-second wait for the stored sign-in of a newly chosen server no
   longer signs out while that renewal is still out or got no answer.
+- **A reset started without a code, the set-up code, too many tries, a right refused.** A
+  reset's start answered `{"status": "accepted"}` without a code is a reset started, with
+  `resetCode` "" in `detail` (any other answer without a code is not an Elixir server's, as
+  before): the card shows "Reset code" at once, with the quiet line "Ask the person who runs this
+  server for a reset code." under it (the field's helper, also what a screen
+  reader is told with the field) and the hint "Type or paste the code"; the classic dialog says
+  the same and leaves its field alone. A code handed back is kept out of sight as before.
+  `createAccount` and `signup` take a third value, the first account's set-up code, sent as
+  `setup_code` only when it is not empty (otherwise the request is exactly the old one).
+  Sign-up's refusals are read by their code: `signup_closed` is said under no field (and the
+  set-up code field goes); `setup_code_required` brings the "Set-up code" field onto the create
+  face (`createSetupCode`) with the quiet line "This server has no account yet. Type the set-up
+  code shown on the server's computer when it starts." under it, keeping what was typed; and
+  `setup_code_wrong` is said under that field (`createSetupCodeError`), as is "Type the set-up
+  code." when it is pressed empty, and then nothing is sent. The field and what is in it stay
+  through Back; they go with a change of address, with `signup_closed`, and once the account is
+  made. While the code is asked for, "I already have an account" and the password's "At least 8
+  characters" are not shown (Back stays); both come back when the field goes. The classic look's "Create account" cannot send a code: its line says to switch to the
+  new look, with a quiet "Try the new look" beside it (`connectTryNewLook`) that asks for it as
+  the sidebar's does; its refusal lines are in its error colour. A 429 from a sign-in, a new
+  account, either step of a reset or the online account says "Too many tries." with the wait in
+  words when the answer's `Retry-After` gives whole seconds (`retryAfterSeconds` in `detail` and
+  in `requestFailedDetailed`'s error): seconds, minutes, hours above an hour, "a day" from a day
+  on. Of an ordinary request's answers only a 401 ends a sign-in: a 403 or a 429 renews nothing
+  and forgets nothing, and a renewal answered 429 keeps the kept sign-in. The add-on shop's
+  "set-up needed" answer (409) is given in one plain line instead of the server's text on the
+  add-on routes, network protection's routes, an add-on's set-up retried and the library's delete
+  and restore routes; the shop's own pages keep the words they had.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar

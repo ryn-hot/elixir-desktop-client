@@ -955,6 +955,32 @@ TestCase {
         keyClick(Qt.Key_Return)
         compare(named("resetNewPasswordError").text, words.tooShort)
         fits("new password, step two, a line under New password")
+        // A reset started without a code, and the first account's set-up code asked for.
+        keyClick(Qt.Key_Escape)
+        settle()
+        press(named("welcomeForgot"))
+        settle()
+        press(named("resetContinue"))
+        verify(client.answerResetStart(pressOut("resetStart"), { json: { status: "accepted" } }))
+        fits("reset code asked")
+        verify(shown("resetCode") && shown("resetNewPassword") && shown("resetSave"))
+        keyClick(Qt.Key_Escape)
+        settle()
+        press(named("welcomeCreate"))
+        settle()
+        press(named("createPassword"))
+        named("createPassword").selectAll()
+        type("harbour77")
+        keyClick(Qt.Key_Return)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" }))
+        fits("set-up code asked")
+        verify(shown("createSetupCode"))
+        tryVerify(function() { return focused("createSetupCode") })
+        type("ABCD-EFGH-JKMN")
+        keyClick(Qt.Key_Return)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_wrong", message: "wrong set-up code" }))
+        fits("set-up code asked, then wrong")
+        verify(shown("createSetupCodeError") && shown("createSubmit") && shown("welcomeBack"))
         // a taller room: the drop at 84, 38 from the top, 24 kept from the edges
         resize(1000, 720)
         settle()
@@ -1303,5 +1329,370 @@ TestCase {
             compare(named(name).readOnly, true, name + " read-only")
             compare(named(name).opacity, 1, name + " not dimmed")
         })
+    }
+
+    // ---- a reset started without a code, the set-up code, too many tries ----
+
+    // The quiet line under a field (its helper), when it shows.
+    function helperOf(fieldName) {
+        var line = findChild(named(fieldName), "fieldHelper")
+        return line !== null && line.visible && line.text !== "" ? line : null
+    }
+    // The first account's set-up code asked for, on the create face, with what is typed kept.
+    function askSetupCode() {
+        press(named("welcomeCreate"))
+        settle()
+        press(named("createPassword"))
+        type("harbour77")
+        keyClick(Qt.Key_Return)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" }))
+        settle()
+        tryVerify(function() { return focused("createSetupCode") }, 1000, "the keyboard is in the field")
+    }
+
+    // A server that hands back no code: the Reset code field at once, its line under it.
+    function test_a_reset_code_asked_for_shows_its_field_with_its_line() {
+        make()
+        press(named("welcomeForgot"))
+        settle()
+        press(named("resetContinue"))
+        verify(client.answerResetStart(pressOut("resetStart"), { json: { status: "accepted" } }))
+        settle()
+        verify(shown("resetCode"), "the field at once")
+        verify(shown("resetNewPassword") && shown("resetSave"))
+        verify(!shown("resetHaveCode"), "nothing to unfold")
+        verify(!shown("welcomeProblem"))
+        var line = helperOf("resetCode")
+        verify(line !== null, "with its line")
+        compare(line.text, words.resetCodeAsk)
+        verify(wordsShown().indexOf(words.resetCodeAsk) >= 0)
+        var input = inputOf(named("resetCode"))
+        verify(rectIn(line, card).y >= rectIn(input, card).y + input.height, "the line is under the field")
+        compare(line.lineCount, 1, "one line at the card's width")
+        verify(!line.truncated, "whole")
+        verify(rectIn(line, card).x + line.width <= rectIn(named("resetCode"), card).x + named("resetCode").width + 0.5,
+               "inside the field's width")
+        compare(String(line.color), String(helperOf("resetNewPassword").color), "as quiet as the line under New password")
+        compare(String(input.Accessible.name), words.codeLabel)
+        compare(String(input.Accessible.description), words.resetCodeAsk, "a screen reader is told the line with the field")
+        compare(alertsSaying(words.resetCodeAsk), 0, "not a separate note")
+        compare(named("resetCode").placeholder, "Type or paste the code")
+        tryVerify(function() { return focused("resetCode") }, 1000, "the keyboard is in the field")
+        type("abcd-efgh-jkmn")
+        keyClick(Qt.Key_Tab)
+        tryVerify(function() { return focused("resetNewPassword") })
+        type("quietfox")
+        keyClick(Qt.Key_Return)
+        compare(client.called("finishPasswordReset"), 1, "sent once")
+        compare(client.lastCall("finishPasswordReset").args[0].length, 14, "the code as typed")
+        verify(client.answerResetComplete(pressOut("resetComplete"), {}))
+        settle()
+        compare(card.liveFace.objectName, "signInFace")
+        compare(card.noticeWords, words.passwordChanged)
+        checkLayout("after the reset")
+    }
+    // A code handed back: no line and no field until asked for; a field opened by choice has no
+    // line under it.
+    function test_a_code_handed_back_shows_no_line() {
+        make()
+        press(named("welcomeForgot"))
+        settle()
+        press(named("resetContinue"))
+        verify(client.answerResetStart(pressOut("resetStart"), {}))
+        settle()
+        verify(!shown("resetCode"))
+        press(named("resetHaveCode"))
+        settle()
+        verify(shown("resetCode"))
+        compare(helperOf("resetCode"), null, "a code typed by choice has no line")
+        compare(String(inputOf(named("resetCode")).Accessible.description), "")
+        verify(wordsShown().indexOf(words.resetCodeAsk) < 0)
+    }
+    // The set-up code's field appears once the server asks for it, with its line under it.
+    function test_the_set_up_code_field_appears_when_asked_for() {
+        make()
+        press(named("welcomeCreate"))
+        settle()
+        verify(!shown("createSetupCode"), "not before it is asked for")
+        verify(wordsShown().indexOf(words.setupCodeLine) < 0)
+        var quiet = String(helperOf("createPassword").color)
+        press(named("createPassword"))
+        type("harbour77")
+        keyClick(Qt.Key_Return)
+        compare(client.called("createAccount"), 1)
+        compare(client.lastCall("createAccount").args[2].given, false, "no code sent")
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" }))
+        settle()
+        verify(shown("createSetupCode"), "the field")
+        var line = helperOf("createSetupCode")
+        verify(line !== null, "and its line")
+        compare(line.text, words.setupCodeLine)
+        compare(String(line.color), quiet, "as quiet as the line that was under Password")
+        verify(line.lineCount >= 2 && !line.truncated, "it wraps, whole")
+        var field = named("createSetupCode"), input = inputOf(field)
+        compare(field.label, words.setupCodeLabel)
+        compare(field.placeholder, "", "no hint beyond its line")
+        compare(String(input.Accessible.name), words.setupCodeLabel)
+        compare(String(input.Accessible.description), words.setupCodeLine, "a screen reader is told the line with the field")
+        compare(alertsSaying(words.setupCodeLine), 0, "not a separate note")
+        verify(rectIn(field, card).y > rectIn(named("createPassword"), card).y, "under Password")
+        verify(rectIn(line, card).y >= rectIn(input, card).y + input.height, "the line under its field")
+        verify(rectIn(line, card).y + line.height <= rectIn(named("createSubmit"), card).y, "above the button")
+        compare(inputOf(named("createEmail")).text, sam, "the email is kept")
+        compare(inputOf(named("createPassword")).text, "harbour77", "the password is kept")
+        verify(!shown("welcomeProblem") && !shown("welcomeEmailError") && !shown("welcomePasswordError"))
+        tryVerify(function() { return focused("createSetupCode") }, 1000, "the keyboard is in the field")
+        type("ABCD-EFGH-JKMN")
+        keyClick(Qt.Key_Return)
+        compare(client.called("createAccount"), 2, "Return in the field sends the form, once")
+        compare(client.lastCall("createAccount").args[2].length, 14)
+        compare(client.requestOf(pressOut("createAccount")).setupCodeSent, true)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_wrong", message: "wrong set-up code" }))
+        settle()
+        compare(named("createSetupCodeError").text, words.setupCodeWrong, "under the field")
+        compare(helperOf("createSetupCode"), null, "the error takes the line's place")
+        compare(String(input.Accessible.description), words.setupCodeWrong, "a screen reader is told the error with the field")
+        verify(!shown("welcomeProblem") && !shown("welcomePasswordError"))
+        tryVerify(function() { return focused("createSetupCode") })
+        compare(input.selectedText, "ABCD-EFGH-JKMN", "selected, to type again")
+        checkLayout("the set-up code asked for")
+        // typing again: the error goes and the line comes back
+        type("ABCD-EFGH-JKMP")
+        compare(String(input.Accessible.description), words.setupCodeLine)
+        verify(helperOf("createSetupCode") !== null)
+    }
+    // Return twice in the set-up code field while a press is out sends once; the keypad's Enter
+    // sends too.
+    function test_the_set_up_code_field_sends_once_by_return_or_enter() {
+        make()
+        askSetupCode()
+        type("ABCD-EFGH-JKMN")
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Return)
+        compare(client.called("createAccount"), 2, "one press for the two")
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_wrong", message: "wrong set-up code" }))
+        settle()
+        tryVerify(function() { return focused("createSetupCode") })
+        keyClick(Qt.Key_Enter, Qt.KeypadModifier)
+        compare(client.called("createAccount"), 3, "the keypad's Enter")
+    }
+    // The field showing and empty: nothing is sent; the line under it says so; the keyboard is there.
+    function test_an_empty_set_up_code_is_said_under_its_field() {
+        make()
+        askSetupCode()
+        named("createPassword").takeFocus()
+        keyClick(Qt.Key_Return)
+        compare(client.called("createAccount"), 1, "nothing sent")
+        compare(named("createSetupCodeError").text, "Type the set-up code.")
+        compare(String(inputOf(named("createSetupCode")).Accessible.description), "Type the set-up code.")
+        tryVerify(function() { return focused("createSetupCode") }, 1000, "the keyboard goes to the field")
+        verify(!shown("welcomeProblem"))
+    }
+    // Back after the code was asked for, and Create again: the field is still there, with what
+    // was typed. It goes with a change of address, with sign-up closed, and once the account is made.
+    function test_the_set_up_code_field_through_back_and_when_it_goes() {
+        make()
+        askSetupCode()
+        type("ABCD-EFGH-JKMN")
+        press(named("welcomeBack"))
+        settle()
+        compare(card.liveFace.objectName, "signInFace")
+        press(named("welcomeCreate"))
+        settle()
+        verify(shown("createSetupCode"), "still there")
+        compare(inputOf(named("createSetupCode")).text, "ABCD-EFGH-JKMN", "with what was typed")
+        // sign-up closed: the field and its line go before the sentence is shown
+        named("createSetupCode").takeFocus()
+        keyClick(Qt.Key_Return)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "signup_closed", message: "sign-up is closed" }))
+        settle()
+        verify(!shown("createSetupCode"))
+        compare(inputOf(named("createSetupCode")).text, "", "nothing kept in it")
+        compare(named("welcomeProblem").text, words.signupClosed)
+        verify(wordsShown().indexOf(words.setupCodeLine) < 0)
+    }
+    function test_the_set_up_code_field_goes_with_the_address() {
+        make()
+        askSetupCode()
+        type("ABCD-EFGH-JKMN")
+        store.takeAddress("http://198.51.100.7:44301", "Studio Server", "")
+        settle()
+        compare(store.setupCode, "")
+        compare(store.setupCodeAsked, false)
+        store.showFace("create")
+        settle()
+        verify(!shown("createSetupCode"), "not asked for by this server")
+        compare(inputOf(named("createSetupCode")).text, "", "nothing kept in the field")
+    }
+    function test_the_set_up_code_goes_when_the_page_goes_and_once_the_account_is_made() {
+        make()
+        askSetupCode()
+        type("ABCD-EFGH-JKMN")
+        store.leave()
+        compare(store.setupCode, "")
+        compare(inputOf(named("createSetupCode")).text, "", "the page going: emptied")
+        cleanup()
+        make()
+        askSetupCode()
+        type("ABCD-EFGH-JKMN")
+        keyClick(Qt.Key_Return)
+        verify(client.signInWorks(pressOut("createAccount")))
+        client.deliver()
+        tryCompare(store, "done", "create")
+        store.opened()
+        compare(store.setupCode, "")
+        compare(store.setupCodeAsked, false)
+        compare(inputOf(named("createSetupCode")).text, "", "the account made: emptied")
+    }
+    function test_tab_reaches_the_set_up_code_after_the_password() {
+        make()
+        press(named("welcomeCreate"))
+        settle()
+        press(named("createPassword"))
+        type("harbour77")
+        keyClick(Qt.Key_Return)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" }))
+        settle()
+        inputOf(named("createPassword")).forceActiveFocus()
+        keyClick(Qt.Key_Tab)        // the eye
+        keyClick(Qt.Key_Tab)
+        tryVerify(function() { return focused("createSetupCode") }, 1000, "after Password and its eye")
+    }
+
+    // While the set-up code is asked for, nobody has an account on that server and it has taken
+    // the password: "I already have an account" and "At least 8 characters" are not shown. Back
+    // stays. Both come back once the code is no longer asked for.
+    function linkAndHintShown(what) {
+        verify(shown("createAlready"), what + ": I already have an account")
+        var hint = helperOf("createPassword")
+        verify(hint !== null, what + ": the password's hint")
+        compare(hint.text, words.atLeast8, what + ": the password's hint")
+        compare(String(inputOf(named("createPassword")).Accessible.description), words.atLeast8,
+                what + ": a screen reader is told the hint with the field")
+    }
+    function linkAndHintHidden(what) {
+        verify(!shown("createAlready"), what + ": no I already have an account")
+        compare(helperOf("createPassword"), null, what + ": no hint under Password")
+        verify(wordsShown().indexOf(words.atLeast8) < 0, what + ": At least 8 characters is not shown")
+        verify(wordsShown().indexOf(words.alreadyHave) < 0, what + ": I already have an account is not shown")
+        compare(String(inputOf(named("createPassword")).Accessible.description), "",
+                what + ": a screen reader is told no hint")
+        verify(shown("welcomeBack"), what + ": Back stays")
+    }
+    function test_the_set_up_code_asked_hides_the_link_and_the_password_s_hint() {
+        make()
+        press(named("welcomeCreate"))
+        settle()
+        linkAndHintShown("before the code is asked for")
+        press(named("welcomeBack"))
+        settle()
+        askSetupCode()
+        linkAndHintHidden("the code asked for")
+        compare(helperOf("createSetupCode").text, words.setupCodeLine, "the field's line, whole")
+        type("ABCD-EFGH-JKMN")
+        keyClick(Qt.Key_Return)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_wrong", message: "wrong set-up code" }))
+        settle()
+        linkAndHintHidden("the code wrong")
+        // Back and Create again: still asked for, still hidden
+        press(named("welcomeBack"))
+        settle()
+        press(named("welcomeCreate"))
+        settle()
+        linkAndHintHidden("Back, then Create again")
+    }
+    function test_the_link_and_the_hint_come_back_after_sign_up_closed() {
+        make()
+        askSetupCode()
+        linkAndHintHidden("the code asked for")
+        type("ABCD-EFGH-JKMN")
+        keyClick(Qt.Key_Return)
+        verify(client.answerCreate(pressOut("createAccount"), { status: 403, code: "signup_closed", message: "sign-up is closed" }))
+        settle()
+        verify(!shown("createSetupCode"))
+        linkAndHintShown("sign-up closed")
+        checkLayout("sign-up closed")
+    }
+    function test_the_link_and_the_hint_come_back_with_another_address() {
+        make()
+        askSetupCode()
+        linkAndHintHidden("the code asked for")
+        store.takeAddress("http://198.51.100.7:44301", "Studio Server", "")
+        settle()
+        store.showFace("create")
+        settle()
+        verify(!shown("createSetupCode"))
+        linkAndHintShown("another address")
+    }
+    // With the link hidden, Tab goes from field to field to the button, and back again.
+    function test_tab_with_the_link_hidden_goes_field_to_field_to_the_button() {
+        make()
+        askSetupCode()
+        tabsThrough([named("welcomeBack"), inputOf(named("createEmail")), inputOf(named("createPassword")),
+                     named("welcomeShowPassword"), inputOf(named("createSetupCode")), named("createSubmit")],
+                    "the code asked for")
+        named("createSubmit").forceActiveFocus()
+        keyClick(Qt.Key_Tab)
+        verify(!named("createAlready").activeFocus, "the hidden link takes no Tab")
+    }
+    // A short password typed after the code was asked for still gets its error under Password.
+    function test_a_short_password_after_the_code_was_asked_is_said_under_password() {
+        make()
+        askSetupCode()
+        type("ABCD-EFGH-JKMN")
+        press(named("createPassword"))
+        named("createPassword").selectAll()
+        type("kite")
+        keyClick(Qt.Key_Return)
+        compare(client.called("createAccount"), 1, "nothing sent")
+        settle()
+        var error = named("welcomePasswordError")
+        verify(shown("welcomePasswordError"))
+        compare(error.text, words.tooShort)
+        var input = inputOf(named("createPassword"))
+        verify(isInside(error, named("createPassword")), "the error is the Password field's own")
+        verify(rectIn(error, card).y >= rectIn(input, card).y + input.height, "under the password")
+        verify(rectIn(error, card).y + error.height <= rectIn(named("createSetupCode"), card).y, "above the set-up code")
+        compare(String(input.Accessible.description), words.tooShort, "a screen reader is told the error")
+        verify(!shown("createAlready"), "the link stays hidden")
+        checkLayout("a short password with the code asked for")
+    }
+
+    // Sign-up closed and too many tries: lines under no field, in the card's general place.
+    function test_sign_up_closed_and_too_many_tries_are_said_under_no_field_data() {
+        return [
+            { tag: "sign-up closed", face: "create", reply: { status: 403, code: "signup_closed", message: "sign-up is closed" },
+              words: "This server isn't taking new accounts. Ask the person who runs it." },
+            { tag: "too many tries, 120 s", face: "signin",
+              reply: { status: 429, code: "too_many_tries", message: "too many tries", retryAfter: "120" },
+              words: "Too many tries. Wait 2 minutes and try again." },
+            { tag: "too many tries, 45 s, a new account", face: "create",
+              reply: { status: 429, code: "too_many_tries", message: "too many tries", retryAfter: "45" },
+              words: "Too many tries. Wait 45 seconds and try again." },
+            { tag: "too many tries, no wait", face: "signin",
+              reply: { status: 429, code: "too_many_tries", message: "too many tries" },
+              words: "Too many tries. Wait a moment and try again." }
+        ]
+    }
+    function test_sign_up_closed_and_too_many_tries_are_said_under_no_field(data) {
+        make()
+        var field = "connectAccountPassword", kind = "signIn"
+        if (data.face === "create") {
+            press(named("welcomeCreate"))
+            settle()
+            field = "createPassword"
+            kind = "createAccount"
+        }
+        press(named(field))
+        type("harbour77")
+        keyClick(Qt.Key_Return)
+        verify(client.answer(pressOut(kind), data.reply))
+        settle()
+        verify(shown("welcomeProblem"))
+        compare(named("welcomeProblem").text, data.words)
+        compare(alertsSaying(data.words), 1, "one alert")
+        verify(!shown("welcomeEmailError") && !shown("welcomePasswordError") && !shown("createSetupCode"))
+        compare(inputOf(named(field)).text, "harbour77", "what was typed stays")
+        compare(session.called("clearAuth"), 0, "nobody is signed out")
     }
 }

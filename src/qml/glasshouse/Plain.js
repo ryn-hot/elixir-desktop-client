@@ -4,9 +4,9 @@
 //
 // The message is the server's own English, or Qt's words about the network. Neither is written
 // for the person using the app. So: when the message says the server could not be reached, or
-// that the person is signed out or not allowed, that is said in the app's words. Anything else
-// is given as what it is, the server's words, in quotation marks, so that nobody takes them
-// for the app's.
+// that the person is signed out or not allowed, that is said in the app's words. Two refusals
+// written for people are given as they are (see refusal()). Anything else is given as what it
+// is, the server's words, in quotation marks, so that nobody takes them for the app's.
 
 function text(value) {
     return value === undefined || value === null ? "" : String(value).trim()
@@ -37,11 +37,36 @@ function notAllowed(message) {
     return /required capability|lacks the|forbidden|not allowed|permission/i.test(text(message))
 }
 
+// Two refusals whose words were written to be shown to a person as they are: the server's own
+// sentence for a person who is not the one who runs it, and the app's own sentence for a server
+// that cannot tell yet who runs it (the client puts it in place of the server's message).
+var ownerOnlySentence = "Only the person who runs this server can do that."
+var setUpSentence = "This server needs setting up on its own computer before this can be changed. Ask the person who runs it."
+
+// "owner" for the first of those two, "set-up" for the second, "" for any other message.
+function refusal(message) {
+    var said = text(message)
+    if (said === ownerOnlySentence || said === ownerOnlySentence.replace(/\.$/, "")) {
+        return "owner"
+    }
+    if (said === setUpSentence) {
+        return "set-up"
+    }
+    return ""
+}
+
 // The reason, as a sentence. "" when there is no message.
 function reason(message) {
     var said = text(message)
     if (said === "") {
         return ""
+    }
+    var refused = refusal(said)
+    if (refused === "owner") {
+        return ownerOnlySentence
+    }
+    if (refused === "set-up") {
+        return setUpSentence
     }
     if (noAnswer(said)) {
         return "The server did not answer."

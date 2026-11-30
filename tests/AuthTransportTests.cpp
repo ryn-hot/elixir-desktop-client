@@ -4014,6 +4014,360 @@ private slots:
         QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
     }
 
+    // ---- a reset started without a code, the set-up code, too many tries, a right refused ----
+
+    // A server that hands back no code ({"status": "accepted"}) has started the reset; the code
+    // comes from the person who runs it.
+    void card_reset_start_without_a_code_is_a_success_with_an_empty_code() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) {
+            return HttpResponse{200, jsonBody(QJsonObject{{"status", "accepted"}}), 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy started(&client, &ApiClient::passwordResetStarted);
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        const quint64 id = client.askPasswordReset(QStringLiteral("sam@example.test"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), id);
+        QCOMPARE(finished.at(0).at(1).toBool(), true);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("kind").toString(), QStringLiteral("resetStart"));
+        QCOMPARE(detail.value("status").toInt(), 200);
+        QCOMPARE(detail.value("readable").toBool(), true);
+        QVERIFY(detail.contains("resetCode"));
+        QCOMPARE(detail.value("resetCode").toString(), QString());
+        QCOMPARE(*names, (QStringList{"passwordResetStarted", "accountRequestFinished"}));
+        QCOMPARE(started.at(0).at(0).toString(), QString());
+
+        // The older call the classic look makes: started with an empty code, nothing failed.
+        names->clear();
+        client.startPasswordReset(QStringLiteral("sam@example.test"));
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 5000);
+        QCOMPARE(started.at(1).at(0).toString(), QString());
+        // a failure would have been told in the same answer, before this
+        QCOMPARE(*names, (QStringList{"passwordResetStarted"}));
+    }
+
+    // A reset's start answered 2xx: started only with the answer {"status": "accepted"} or with
+    // a code and its expiry. A code without its expiry, or any other answer, is not an Elixir
+    // server's.
+    void card_reset_start_is_started_only_by_an_elixir_answer_data() {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<bool>("started");
+        QTest::newRow("accepted") << QByteArray(R"({"status":"accepted"})") << true;
+        QTest::newRow("a code with its expiry") << QByteArray(R"({"token":"x","expires_at":"2026-11-29T12:00:00Z"})") << true;
+        QTest::newRow("a code without its expiry") << QByteArray(R"({"token":"x"})") << false;
+        QTest::newRow("an empty object") << QByteArray("{}") << false;
+        QTest::newRow("another status") << QByteArray(R"({"status":"ok"})") << false;
+    }
+    void card_reset_start_is_started_only_by_an_elixir_answer() {
+        QFETCH(QByteArray, body);
+        QFETCH(bool, started);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([body](const HttpRequest &) { return HttpResponse{200, body, 0}; });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        const quint64 id = client.askPasswordReset(QStringLiteral("sam@example.test"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), id);
+        QCOMPARE(finished.at(0).at(1).toBool(), started);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("status").toInt(), 200);
+        QCOMPARE(detail.value("readable").toBool(), started);
+        QCOMPARE(detail.contains("resetCode"), started);
+    }
+
+    // The first account's set-up code is sent only when there is one, and an empty one leaves
+    // the request exactly as it was.
+    void card_create_account_sends_a_setup_code_only_when_given() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) {
+            return serverError(403, "setup_code_required", "a set-up code is required");
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        QSignalSpy failed(&client, &ApiClient::loginFailed);
+        client.createAccount(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"));
+        client.createAccount(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"), QString());
+        client.createAccount(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"), QStringLiteral("  "));
+        client.signup(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"));
+        client.createAccount(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"), QStringLiteral(" abcd-EFGH-jkmn "));
+        client.signup(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"), QStringLiteral("ABCD-EFGH-JKMN"));
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/auth/signup"), 6, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 6, 5000);
+        // The six may arrive in any order: they are told apart by what they carry.
+        QList<QByteArray> plainBodies;
+        QStringList codes;
+        QJsonObject typed;
+        for (const HttpRequest &request : server.requests()) {
+            const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+            if (!body.contains("setup_code")) {
+                plainBodies.append(request.body);
+                continue;
+            }
+            codes.append(body.value("setup_code").toString());
+            typed = body;
+        }
+        QCOMPARE(plainBodies.size(), 4);
+        const QByteArray plain = plainBodies.first();
+        QVERIFY(!plain.contains("setup_code"));
+        for (const QByteArray &body : plainBodies) {
+            QCOMPARE(body, plain);      // byte for byte, whichever call sent it
+        }
+        codes.sort();
+        QCOMPARE(codes, (QStringList{QStringLiteral("ABCD-EFGH-JKMN"), QStringLiteral("abcd-EFGH-jkmn")}));
+        // Apart from the code, the same request.
+        typed.remove("setup_code");
+        QCOMPARE(typed, QJsonDocument::fromJson(plain).object());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 4, 5000);
+    }
+
+    // Sign-up's three refusals reach the card by their code.
+    void card_create_account_tells_the_three_refusals_by_code_data() {
+        QTest::addColumn<QString>("code");
+        QTest::newRow("signup_closed") << QStringLiteral("signup_closed");
+        QTest::newRow("setup_code_required") << QStringLiteral("setup_code_required");
+        QTest::newRow("setup_code_wrong") << QStringLiteral("setup_code_wrong");
+    }
+    void card_create_account_tells_the_three_refusals_by_code() {
+        QFETCH(QString, code);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray codeBytes = code.toUtf8();
+        server.setHandler([codeBytes](const HttpRequest &) {
+            return serverError(403, codeBytes.constData(), "refused");
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QStringList *names = recordAccountSignals(client);
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        const quint64 id = client.createAccount(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"), QStringLiteral("CODE-CODE-CODE"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), id);
+        QCOMPARE(finished.at(0).at(1).toBool(), false);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("kind").toString(), QStringLiteral("createAccount"));
+        QCOMPARE(detail.value("status").toInt(), 403);
+        QCOMPARE(detail.value("code").toString(), code);
+        QCOMPARE(detail.value("readable").toBool(), true);
+        QCOMPARE(*names, (QStringList{"loginFailed", "requestFailedDetailed", "requestFailed", "accountRequestFinished"}));
+        QCOMPARE(detailed.at(0).at(1).toMap().value("code").toString(), code);
+        QCOMPARE(expired.count(), 0);
+    }
+
+    // Too many tries, with the wait the server gives in whole seconds.
+    void too_many_tries_tells_the_wait_data() {
+        QTest::addColumn<QString>("call");
+        QTest::addColumn<QByteArray>("retryAfter");
+        QTest::addColumn<int>("seconds");
+        QTest::newRow("sign-in, 120 s") << QStringLiteral("signIn") << QByteArray("120") << 120;
+        QTest::newRow("sign-in, no wait given") << QStringLiteral("signIn") << QByteArray() << 0;
+        QTest::newRow("sign-in, a date") << QStringLiteral("signIn") << QByteArray("Wed, 21 Oct 2026 07:28:00 GMT") << 0;
+        QTest::newRow("new account, 30 s") << QStringLiteral("createAccount") << QByteArray("30") << 30;
+        QTest::newRow("reset's start, 900 s") << QStringLiteral("resetStart") << QByteArray(" 900 ") << 900;
+        QTest::newRow("reset's end, 61 s") << QStringLiteral("resetComplete") << QByteArray("61") << 61;
+    }
+    void too_many_tries_tells_the_wait() {
+        QFETCH(QString, call);
+        QFETCH(QByteArray, retryAfter);
+        QFETCH(int, seconds);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([retryAfter](const HttpRequest &) {
+            HttpResponse response = serverError(429, "too_many_tries", "too many tries");
+            if (!retryAfter.isEmpty()) {
+                response.headers.insert("Retry-After", retryAfter);
+            }
+            return response;
+        });
+        // A kept sign-in on this computer, to show that it stays.
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy finished(&client, &ApiClient::accountRequestFinished);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        const quint64 id = call == "signIn" ? client.signIn(QStringLiteral("sam@example.test"), QStringLiteral("password-1"))
+            : call == "createAccount" ? client.createAccount(QStringLiteral("sam@example.test"), QStringLiteral("password-1"))
+            : call == "resetStart" ? client.askPasswordReset(QStringLiteral("sam@example.test"))
+            : client.finishPasswordReset(QStringLiteral("CODE-CODE-CODE"), QStringLiteral("password-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), id);
+        QCOMPARE(finished.at(0).at(1).toBool(), false);
+        const QVariantMap detail = finished.at(0).at(2).toMap();
+        QCOMPARE(detail.value("kind").toString(), call);
+        QCOMPARE(detail.value("status").toInt(), 429);
+        QCOMPARE(detail.value("code").toString(), QStringLiteral("too_many_tries"));
+        QVERIFY(detail.contains("retryAfterSeconds"));
+        QCOMPARE(detail.value("retryAfterSeconds").toInt(), seconds);
+        // The older calls' detailed signal carries the wait too, when there is one.
+        const QVariantMap error = detailed.at(0).at(1).toMap();
+        QCOMPARE(error.value("retryAfterSeconds").toInt(), seconds);
+        // Never a sign-out: the kept sign-in and the keychain stay.
+        QCOMPARE(expired.count(), 0);
+        QVERIFY(client.hasRefreshToken());
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 0);
+    }
+
+    // Only a 401 ends a sign-in. A right refused (403) or too many tries (429) on an ordinary
+    // request renews nothing, forgets nothing and tells nobody it is over.
+    void an_ordinary_request_refused_signs_out_only_for_401_data() {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<bool>("signsOut");
+        QTest::newRow("401") << 401 << true;
+        QTest::newRow("403") << 403 << false;
+        QTest::newRow("429") << 429 << false;
+    }
+    void an_ordinary_request_refused_signs_out_only_for_401() {
+        QFETCH(int, status);
+        QFETCH(bool, signsOut);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([status](const HttpRequest &request) {
+            if (request.path == "/api/v1/auth/refresh") {
+                return serverError(401, "unauthorized", "invalid refresh token or account session");
+            }
+            HttpResponse response = serverError(
+                status, status == 401 ? "unauthorized" : status == 403 ? "forbidden" : "too_many_tries", "refused");
+            response.headers.insert("Retry-After", "30");
+            return response;
+        });
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        manager.setBaseUrl(server.baseUrl());
+        manager.setAuthToken(QStringLiteral("access-1"));
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        client.fetchLibrary();
+        client.deleteLibraryItemWithAction(QStringLiteral("item-1"), QString(), false);
+        // Both answered (a 401 also fails the renewal it started, on the shared signal).
+        QTRY_VERIFY_WITH_TIMEOUT(failed.count() >= 2, 5000);
+        if (signsOut) {
+            QTRY_VERIFY_WITH_TIMEOUT(expired.count() >= 1, 5000);
+            QVERIFY(!client.hasRefreshToken());
+            QVERIFY(client.authToken().isEmpty());
+            return;
+        }
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(server.countPath("/api/v1/auth/refresh"), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+        QVERIFY(client.hasRefreshToken());
+        QVERIFY(!client.signInKeptUnanswered());
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+    }
+
+    // A renewal answered "too many tries" was not turned down: the sign-in is kept.
+    void a_renewal_answered_429_keeps_the_sign_in() {
+        auto store = std::make_shared<MemoryCredentialStore>();
+        SessionManager manager(store);
+        ApiClient client;
+        wireLikeTheApp(manager, client);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) {
+            HttpResponse response = serverError(429, "too_many_tries", "too many tries");
+            response.headers.insert("Retry-After", "60");
+            return response;
+        });
+        manager.setBaseUrl(server.baseUrl());
+        manager.setRefreshToken(QStringLiteral("kept-refresh"));
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy restoreFailed(&client, &ApiClient::sessionRestoreFailed);
+        client.restoreSession();
+        QTRY_COMPARE_WITH_TIMEOUT(restoreFailed.count(), 1, 5000);
+        QCOMPARE(expired.count(), 0);
+        QVERIFY(client.signInKeptUnanswered());
+        QVERIFY(client.hasRefreshToken());
+        QVERIFY(storeHolds(*store, QStringLiteral("kept-refresh")));
+    }
+
+    // The add-on shop's "set-up needed" answer (409) is said in one plain line, never in the
+    // server's words, on the add-on routes, network protection's routes and the library's delete
+    // and restore routes; anywhere else it keeps the words it had. It signs nobody out.
+    void the_shops_set_up_needed_answer_is_said_plainly_data() {
+        QTest::addColumn<QString>("call");
+        QTest::addColumn<bool>("plain");
+        QTest::newRow("a library item's delete") << QStringLiteral("deleteItem") << true;
+        QTest::newRow("an episode's delete") << QStringLiteral("deleteEpisode") << true;
+        QTest::newRow("an episode's restore") << QStringLiteral("restoreEpisode") << true;
+        QTest::newRow("an item's blocked episodes restored") << QStringLiteral("restoreBlocked") << true;
+        QTest::newRow("an add-on enabled") << QStringLiteral("enableExtension") << true;
+        QTest::newRow("an add-on's set-up retried") << QStringLiteral("retrySetup") << true;
+        QTest::newRow("network protection's status") << QStringLiteral("protectionStatus") << true;
+        QTest::newRow("a library item's details") << QStringLiteral("details") << false;
+        QTest::newRow("the shop's own uninstall") << QStringLiteral("shopUninstall") << false;
+    }
+    void the_shops_set_up_needed_answer_is_said_plainly() {
+        QFETCH(QString, call);
+        QFETCH(bool, plain);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QString shopSaid = QStringLiteral("marketplace owner setup is ambiguous; trusted local setup is required");
+        server.setHandler([](const HttpRequest &request) {
+            if (request.path.startsWith("/api/v1/auth/")) {
+                return serverError(409, "conflict", "email already registered");
+            }
+            return serverError(409, "conflict", "marketplace owner setup is ambiguous; trusted local setup is required");
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        if (call == "deleteItem") client.deleteLibraryItemWithAction(QStringLiteral("item-1"), QString(), false);
+        else if (call == "deleteEpisode") client.deleteEpisode(QStringLiteral("episode-1"));
+        else if (call == "restoreEpisode") client.restoreEpisode(QStringLiteral("episode-1"));
+        else if (call == "restoreBlocked") client.restoreBlockedEpisodes(QStringLiteral("item-1"));
+        else if (call == "enableExtension") client.enableExtension(QStringLiteral("extension-1"));
+        else if (call == "retrySetup") client.retryExtensionSetup(QStringLiteral("extension-1"));
+        else if (call == "protectionStatus") client.fetchNetworkProtectionStatus();
+        else if (call == "details") client.fetchMediaDetails(QStringLiteral("item-1"));
+        else client.uninstallMarketplaceExtension(QStringLiteral("extension-1"));
+        QTRY_VERIFY_WITH_TIMEOUT(detailed.count() >= 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(failed.count() >= 1, 5000);
+        const QString expected = plain
+            ? QStringLiteral("This server needs setting up on its own computer before this can be changed. Ask the person who runs it.")
+            : shopSaid;
+        const QVariantMap error = detailed.at(0).at(1).toMap();
+        QCOMPARE(error.value("status").toInt(), 409);
+        QCOMPARE(error.value("code").toString(), QStringLiteral("conflict"));
+        QCOMPARE(error.value("message").toString(), expected);
+        QCOMPARE(failed.at(0).at(1).toString(), expected);
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("access-1"));
+        // Any other 409 keeps its own words, as before. The sign-up's own failure is picked by its
+        // endpoint: an add-on's set-up retried and the shop's uninstall ask for the add-ons'
+        // status afterwards, and that request's failure may come before or after it.
+        const QString signupEndpoint = QStringLiteral("/api/v1/auth/signup");
+        const auto signupSaid = [&failed, &signupEndpoint]() {
+            QStringList said;
+            for (const QList<QVariant> &one : failed) {
+                if (one.at(0).toString() == signupEndpoint) said << one.at(1).toString();
+            }
+            return said;
+        };
+        client.signup(QStringLiteral("sam@example.test"), QStringLiteral("long-enough"));
+        QTRY_COMPARE_WITH_TIMEOUT(signupSaid().size(), 1, 5000);
+        QCOMPARE(signupSaid().constFirst(), QStringLiteral("email already registered"));
+    }
+
 private:
     QTemporaryDir m_settingsDirectory;
 };

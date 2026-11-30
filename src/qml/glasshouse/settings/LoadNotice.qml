@@ -14,6 +14,9 @@ Item {
     property string failedWords: "Could not load these settings."
     property string detail: ""             // the message the client reported for the failure
     readonly property string why: Plain.reason(detail)
+    // A refusal (the person is not the one who runs the server, or the server needs setting up)
+    // is said by itself, in place of the "Could not" words: those would say less.
+    readonly property bool refused: Plain.refusal(detail) !== ""
     property bool late: false              // loading for long enough to say so
     signal again()
     readonly property bool shown: failed || (loading && late)
@@ -55,7 +58,7 @@ Item {
             Txt {
                 objectName: "loadNoticeFailed"
                 x: 26; y: 7; width: parent.width - 26 - retry.width - 14
-                text: root.why !== "" ? root.failedWords + " " + root.why : root.failedWords
+                text: root.refused ? root.why : root.why !== "" ? root.failedWords + " " + root.why : root.failedWords
                 font.pixelSize: Tokens.fsControl; color: Tokens.text
                 wrapMode: Text.WordWrap; elide: Text.ElideNone; maximumLineCount: 2
             }

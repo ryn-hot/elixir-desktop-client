@@ -726,6 +726,38 @@ TestCase {
         compare(apiClient.sent("refreshExtensionsCatalog"), 1)
     }
 
+    // A list of add-ons the server refused: the row says the refusal in place of its "Could
+    // not" line, once, also after "Look now" is refused the same way. Any other failure keeps
+    // its line.
+    function test_a_refused_list_of_add_ons_says_the_refusal_once_data() {
+        return [
+            { tag: "not the one who runs it", said: "Only the person who runs this server can do that.",
+              detail: "Only the person who runs this server can do that.", refused: true },
+            { tag: "needs setting up", said: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it.",
+              detail: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it.", refused: true },
+            { tag: "any other failure", said: "Connection refused", detail: "Could not find out when Elixir last looked.", refused: false }
+        ]
+    }
+    function test_a_refused_list_of_add_ons_says_the_refusal_once(data) {
+        var page = makePage(undefined, true)
+        apiClient.says({ mediaManagerPreferences: sourcesAre([torrentio()]) })
+        apiClient.settleFacts()
+        apiClient.answer(data.said, apiClient.ticketOf("fetchExtensionsCatalog"))
+        var check = row(page, "sources.check")
+        compare(child(check, "rowDetail").text, data.detail)
+        compare(check.detailTone, "attention")
+        var button = child(check, "lookNow")
+        verify(button.enabled)                                          // nothing is shut
+        mouseClick(button)
+        apiClient.answer(data.said, apiClient.ticketOf("refreshExtensionsCatalog"))
+        if (data.refused) {
+            compare(child(check, "rowProblemText").text, "Could not look for new add-ons. " + data.detail)
+            verify(!child(check, "rowDetail").visible)                  // said once
+        } else {
+            compare(child(check, "rowDetail").text, data.detail)
+        }
+    }
+
     // On a server with no add-on lists the look answers with no times, as the client already
     // holds: that is still an answer, and not "Done".
     function test_a_look_after_a_failed_first_list_on_a_server_with_no_lists_is_not_called_done() {

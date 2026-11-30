@@ -62,6 +62,8 @@ add_library(elixir-client-live STATIC
     src/live/LiveApiClient.h
     src/live/LiveCatalogModel.cpp
     src/live/LiveCatalogModel.h
+    src/live/LibraryArtworkReply.cpp
+    src/live/LibraryArtworkReply.h
     src/live/LiveQmlNetworkAccessManagerFactory.cpp
     src/live/LiveQmlNetworkAccessManagerFactory.h
     src/live/LiveTypes.cpp
@@ -217,6 +219,7 @@ if(BUILD_TESTING)
     target_link_libraries(elixir-marketplace-full-app-tests PRIVATE Qt6::Test)
     qt_add_executable(elixir-client-live-tests
         tests/LiveClientTests.cpp
+        tests/support/PictureHttpServer.h
     )
     qt_add_executable(elixir-client-live-real-server-tests
         tests/RealServerLiveTests.cpp
@@ -256,7 +259,8 @@ if(BUILD_TESTING)
         PRIVATE elixir-client-auth Qt6::Test Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2)
     target_link_libraries(
         elixir-client-live-tests
-        PRIVATE elixir-client-live elixir-client-test-support Qt6::Test Qt6::Network)
+        PRIVATE elixir-client-live elixir-client-test-support Qt6::Test Qt6::Network
+                Qt6::Gui Qt6::Quick)
     target_link_libraries(
         elixir-client-live-real-server-tests
         PRIVATE elixir-client-live Qt6::Test Qt6::Network)
@@ -315,6 +319,8 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
         TIMEOUT 30 LABELS "client")
     add_test(NAME c11-live-client COMMAND elixir-client-live-tests)
+    # Its pictures' tests start a QGuiApplication: no window, as for the other GUI tests.
+    set_tests_properties(c11-live-client PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_test(NAME c20-live-player COMMAND elixir-client-live-player-tests)
     add_test(
         NAME c22-live-recovery

@@ -840,11 +840,13 @@ TestCase {
         store.fieldsCleared.connect(function() { cleared += 1 })
         store.showFace("create")
         store.typePassword("long enough")
+        store.typeSetupCode("ABCD-EFGH-JKMN")
         store.leave()
         compare(store.password, "")
         compare(store.newPassword, "")
         compare(store.onlinePassword, "")
         compare(store.resetCodeNotForShowing, "")
+        compare(store.setupCode, "")
         compare(cleared, 1)
     }
 
@@ -1881,5 +1883,281 @@ TestCase {
         client.deliver()
         compare(store.serverName, "Living Room Server")
         compare(store.line, "Welcome back. Sign in to Living Room Server.")
+    }
+
+    // ---- a reset started without a code, the set-up code, too many tries ----
+
+    // A server that hands back no code: step two asks for one at once, with its line.
+    function test_a_reset_without_a_code_asks_for_one() {
+        make()
+        store.showFace("password")
+        store.typeEmail("riley@example.test")
+        store.askReset()
+        verify(client.answerResetStart(pressOut("resetStart"), { json: { status: "accepted" } }))
+        client.deliver()
+        compare(store.busy, "")
+        compare(store.problem, "")
+        compare(store.resetStep, 2)
+        compare(store.codeOpen, true, "the Reset code field shows at once")
+        compare(store.codeAsked, true, "with its line")
+        verify(store.resetCodeNotForShowing === "", "no code kept")
+        compare(focusLog[focusLog.length - 1], "code")
+        store.typeCode(" ABcd-EFgh-jkMN ")
+        store.typeNewPassword("quietfox1")
+        store.finishReset()
+        compare(store.busy, "resetComplete")
+        compare(client.lastCall("finishPasswordReset").args[0].length, 14, "the code as typed, without the spaces around it")
+        verify(client.answerResetComplete(pressOut("resetComplete"), {}))
+        client.deliver()
+        compare(store.face, "signin")
+        compare(store.noticeShown, "passwordChanged")
+        compare(store.codeAsked, false)
+    }
+    // With nothing typed in the field asked for, nothing is sent.
+    function test_the_reset_code_asked_for_must_be_typed() {
+        make()
+        store.showFace("password")
+        store.typeEmail("riley@example.test")
+        store.askReset()
+        client.answerResetStart(pressOut("resetStart"), { json: { status: "accepted" } })
+        client.deliver()
+        store.typeNewPassword("quietfox1")
+        store.finishReset()
+        compare(client.called("finishPasswordReset"), 0)
+        compare(focusLog[focusLog.length - 1], "code")
+        store.back()
+        compare(store.codeAsked, false, "forgotten with the reset")
+        compare(store.codeOpen, false)
+    }
+    // With a code handed back (a server that hands the code back), step two is as before: no
+    // field, no line.
+    function test_a_code_handed_back_is_kept_as_before() {
+        make()
+        store.showFace("password")
+        store.typeEmail("riley@example.test")
+        store.askReset()
+        client.answerResetStart(pressOut("resetStart"), { resetCode: secretCode })
+        client.deliver()
+        compare(store.resetStep, 2)
+        compare(store.codeOpen, false)
+        compare(store.codeAsked, false)
+        compare(focusLog[focusLog.length - 1], "newPassword")
+        store.openCode()
+        compare(store.codeAsked, false, "a code typed by choice has no line")
+    }
+
+    // The first account's set-up code, asked for by the server.
+    function test_the_set_up_code_is_asked_for_and_sent() {
+        make()
+        store.showFace("create")
+        store.typeEmail("riley@example.test")
+        store.typePassword("quietfox1")
+        store.createAccount()
+        var first = pressOut("createAccount")
+        compare(client.requestOf(first).setupCodeSent, false, "none sent before it is asked for")
+        compare(client.lastCall("createAccount").args[2].given, false)
+        compare(store.setupCodeAsked, false)
+        verify(client.answerCreate(first, { status: 403, code: "setup_code_required", message: "a set-up code is required" }))
+        client.deliver()
+        compare(store.setupCodeAsked, true)
+        compare(store.setupCodeError, "")
+        compare(store.problem, "")
+        compare(store.emailError, "")
+        compare(store.passwordError, "")
+        compare(store.email, "riley@example.test", "the email is kept")
+        compare(store.password, "quietfox1", "the password is kept")
+        compare(focusLog[focusLog.length - 1], "setupCode")
+        store.typeSetupCode(" ABCD-EFGH-JKMN ")
+        store.submit()
+        var second = pressOut("createAccount")
+        verify(second !== first)
+        compare(client.requestOf(second).setupCodeSent, true)
+        compare(client.lastCall("createAccount").args[2].length, 14, "the code without the spaces around it")
+        verify(client.answerCreate(second, { status: 403, code: "setup_code_wrong", message: "wrong set-up code" }))
+        client.deliver()
+        compare(store.setupCodeError, "That set-up code isn't right.")
+        compare(store.problem, "")
+        compare(focusLog[focusLog.length - 1], "setupCode selected")
+        store.typeSetupCode("ABCD-EFGH-JKMP")
+        compare(store.setupCodeError, "", "typing clears it")
+        store.submit()
+        verify(client.signInWorks(pressOut("createAccount")))
+        client.deliver()
+        compare(store.done, "create")
+        // the account is made: the code and its field go
+        store.opened()
+        compare(store.setupCode, "")
+        compare(store.setupCodeAsked, false)
+    }
+    function test_sign_up_closed_is_said_under_no_field() {
+        make()
+        store.showFace("create")
+        store.typeEmail("riley@example.test")
+        store.typePassword("quietfox1")
+        store.createAccount()
+        client.answerCreate(pressOut("createAccount"), { status: 403, code: "signup_closed", message: "sign-up is closed" })
+        client.deliver()
+        compare(store.problem, "This server isn't taking new accounts. Ask the person who runs it.")
+        compare(store.problemAction, "")
+        compare(store.emailError, "")
+        compare(store.passwordError, "")
+        compare(store.setupCodeAsked, false)
+    }
+    function test_the_set_up_code_goes_with_its_server() {
+        make()
+        store.showFace("create")
+        store.typeEmail("riley@example.test")
+        store.typePassword("quietfox1")
+        store.createAccount()
+        client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" })
+        client.deliver()
+        store.typeSetupCode("ABCD-EFGH-JKMN")
+        store.showFace("server")
+        store.typeAddress("198.51.100.7:44301")
+        store.continueWithServer()
+        client.checkFindsElixir(checkOut(studio), "Studio Server")
+        client.deliver()
+        compare(session.baseUrl, studio)
+        compare(store.setupCodeAsked, false)
+        compare(store.setupCode, "")
+        compare(store.setupCodeError, "")
+    }
+    function test_the_online_account_closed_to_new_accounts() {
+        make()
+        store.typeOnlineAddress("https://account.example.test")
+        store.typeOnlineEmail("riley@example.test")
+        store.typeOnlinePassword("quietfox1")
+        store.onlineCreate()
+        compare(store.busy, "online")
+        verify(online.onlineRefused(403, "signup_closed", "sign-up is closed"))
+        compare(store.onlineProblem, "This server isn't taking new accounts. Ask the person who runs it.")
+        compare(store.onlineEmailError, "")
+    }
+
+    // Too many tries, under no field, with the wait in words; nobody is signed out.
+    function test_too_many_tries_data() {
+        return [
+            { tag: "sign-in", kind: "signIn", retryAfter: "120", words: "Too many tries. Wait 2 minutes and try again." },
+            { tag: "new account", kind: "createAccount", retryAfter: "30", words: "Too many tries. Wait 30 seconds and try again." },
+            { tag: "reset's start", kind: "resetStart", retryAfter: undefined, words: "Too many tries. Wait a moment and try again." },
+            { tag: "reset's end", kind: "resetComplete", retryAfter: "60", words: "Too many tries. Wait 1 minute and try again." }
+        ]
+    }
+    function test_too_many_tries(data) {
+        make({ baseUrl: home, email: sam, registryUrl: "https://account.example.test", kept: [home] })
+        verify(client.hasRefreshToken)
+        if (data.kind === "signIn") {
+            signInFilled()
+            store.signIn()
+        } else if (data.kind === "createAccount") {
+            store.showFace("create")
+            signInFilled()
+            store.createAccount()
+        } else {
+            store.showFace("password")
+            store.typeEmail(sam)
+            store.askReset()
+            if (data.kind === "resetComplete") {
+                client.answerResetStart(pressOut("resetStart"), { resetCode: secretCode })
+                client.deliver()
+                store.typeNewPassword("quietfox1")
+                store.finishReset()
+            }
+        }
+        var reply = { status: 429, code: "too_many_tries", message: "too many tries" }
+        if (data.retryAfter !== undefined) {
+            reply.retryAfter = data.retryAfter
+        }
+        verify(client.answer(pressOut(data.kind), reply))
+        client.deliver()
+        compare(store.busy, "")
+        compare(store.problem, data.words)
+        compare(store.emailError, "")
+        compare(store.passwordError, "")
+        compare(store.codeError, "")
+        compare(store.newPasswordError, "")
+        verify(client.hasRefreshToken, "the kept sign-in stays")
+        compare(session.called("clearAuth"), 0, "nobody is signed out")
+    }
+
+    // The set-up code asked for, then sign-up closed (someone made the first account meanwhile):
+    // the field and its line go before the sentence is shown.
+    function test_sign_up_closed_after_the_set_up_code_was_asked_for() {
+        make()
+        store.showFace("create")
+        store.typeEmail("riley@example.test")
+        store.typePassword("quietfox1")
+        store.createAccount()
+        client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" })
+        client.deliver()
+        store.typeSetupCode("ABCD-EFGH-JKMN")
+        store.submit()
+        client.answerCreate(pressOut("createAccount"), { status: 403, code: "signup_closed", message: "sign-up is closed" })
+        client.deliver()
+        compare(store.setupCodeAsked, false, "the field goes")
+        compare(store.setupCode, "")
+        compare(store.setupCodeError, "")
+        compare(store.problem, "This server isn't taking new accounts. Ask the person who runs it.")
+        compare(store.password, "quietfox1", "what was typed elsewhere stays")
+    }
+    // The set-up code field showing and empty: nothing is sent, the line under the field says
+    // so, and the keyboard goes there.
+    function test_an_empty_set_up_code_is_not_sent() {
+        make()
+        store.showFace("create")
+        store.typeEmail("riley@example.test")
+        store.typePassword("quietfox1")
+        store.createAccount()
+        client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" })
+        client.deliver()
+        compare(client.called("createAccount"), 1)
+        focusLog = []
+        store.typeSetupCode("   ")
+        store.submit()
+        compare(client.called("createAccount"), 1, "nothing sent")
+        compare(store.busy, "")
+        compare(store.setupCodeError, "Type the set-up code.")
+        compare(store.problem, "")
+        compare(focusLog, ["setupCode"])
+        store.typeSetupCode("A")
+        compare(store.setupCodeError, "", "typing clears it")
+    }
+    // Back, or another face, after the set-up code was asked for: the field is still there when
+    // the person comes back to Create, with what was typed in it.
+    function test_the_set_up_code_stays_through_back() {
+        make()
+        store.showFace("create")
+        store.typeEmail("riley@example.test")
+        store.typePassword("quietfox1")
+        store.createAccount()
+        client.answerCreate(pressOut("createAccount"), { status: 403, code: "setup_code_required", message: "a set-up code is required" })
+        client.deliver()
+        store.typeSetupCode("ABCD-EFGH-JKMN")
+        store.back()
+        compare(store.face, "signin")
+        store.showFace("password")
+        store.back()
+        store.showFace("create")
+        compare(store.setupCodeAsked, true)
+        compare(store.setupCode, "ABCD-EFGH-JKMN")
+        store.submit()
+        compare(client.requestOf(pressOut("createAccount")).setupCodeSent, true)
+        compare(client.lastCall("createAccount").args[2].length, 14)
+    }
+    // The online account's sign-in and new account refused for too many tries.
+    function test_the_online_account_too_many_tries() {
+        make()
+        store.typeOnlineAddress("https://account.example.test")
+        store.typeOnlineEmail("riley@example.test")
+        store.typeOnlinePassword("quietfox1")
+        store.onlineCreate()
+        verify(online.onlineRefused(429, "too_many_tries", "too many tries"))
+        compare(store.onlineProblem, "Too many tries. Wait a moment and try again.")
+        compare(store.onlineEmailError, "")
+        store.onlineSignIn()
+        compare(store.busy, "online")
+        verify(online.onlineRefused(429, "too_many_tries", "too many tries"))
+        compare(store.onlineProblem, "Too many tries. Wait a moment and try again.")
+        compare(store.onlinePasswordError, "")
     }
 }

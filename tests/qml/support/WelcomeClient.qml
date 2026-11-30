@@ -40,8 +40,11 @@ import QtQuick
 //     on success. A dropped request: status 0, code "", readable false, message "The request
 //     was dropped.", cancelled true.
 //   - askPasswordReset (sendPasswordResetStart): passwordResetStarted(code, expiresAt) for any
-//     JSON object; ok and readable only when both the code and expires_at are there, and only
-//     then resetCode and expiresAt in detail. finishPasswordReset (sendPasswordResetComplete,
+//     JSON object; ok and readable when it hands back no code and says {"status": "accepted"} (a
+//     server that gives the code through the person who runs it: resetCode "" in detail), or a
+//     code with its expires_at (then resetCode and expiresAt in detail); a code without its
+//     expiry, or any other answer, is neither.
+//     finishPasswordReset (sendPasswordResetComplete,
 //     correction 1): the server's plain "ok" tells passwordResetCompleted and ok; a JSON object
 //     or array tells passwordResetCompleted too but ok false and readable false; a web page or
 //     any other bare value fails with invalid_json (passwordResetFailed and the shared signals).
@@ -50,6 +53,15 @@ import QtQuick
 //     address (as asked), answered, status, isElixir (only for a 2xx), name (trimmed), error,
 //     timedOut. An address that cannot be tidied is answered by itself ("The address is not
 //     valid."), still queued.
+//   - createAccount and signup take a third value, the first account's set-up code: sent (as
+//     setup_code, trimmed) only when it is not empty after trimming; otherwise the request is
+//     exactly the one without it (sendAccountSignIn).
+//   - detail.retryAfterSeconds: the last answer's Retry-After in whole seconds, 0 when it gave
+//     none or a date (retryAfterSecondsOf). The shared requestFailedDetailed's error carries
+//     retryAfterSeconds too, only when it is above 0; and the add-on shop's "set-up needed"
+//     answer (409, "conflict", its own message) has its message said in one plain line there and
+//     on loginFailed and requestFailed (addAnswerWords), on the routes saysSetUpNeededPlainly
+//     names only: none of this stand-in's own requests, so here it always keeps its words.
 //   - setBaseUrl, as sessionManager's baseUrlChanged reaches it (main.cpp; the session has
 //     already emptied the kept sign-in in memory, which ended signInKeptUnanswered): when the
 //     address had been set, everything under way is cut off (cancelOutstandingRequests):
@@ -98,6 +110,7 @@ import QtQuick
 //          { status: 0, error: "Connection refused" }                            no answer
 //          { status: 404, page: "<html>…</html>" }    a body that is not JSON (a web page)
 //          { status: 200, json: [1] }                 any JSON body of the test's own
+//          { status: 429, code: "too_many_tries", message: "…", retryAfter: "120" }  with its header
 //          { profileName: "Riley", role: "member", resetCode: "…", expiresAt: "…" }
 //                                                     changes to the good one
 //   answerRenewal(reply)           the renewal out (its token answer, then its session check)
@@ -111,9 +124,10 @@ import QtQuick
 //   answer two numbers in either order.
 //   outstanding(kind)              numbers out ("" for all), oldest first
 //   waiting()                      numbers waiting for a renewal
-//   requestOf(number)              a copy: { id, kind, stage, path, state, email, address, restoring }
+//   requestOf(number)              a copy: { id, kind, stage, path, state, email, address, restoring,
+//                                  setupCodeSent, setupCodeLength }
 //   calls / called(name) / lastCall(name)   every call made, in order, with its arguments; a
-//                                  password, a new password or a reset code is recorded as
+//                                  password, a new password, a reset code or a set-up code is recorded as
 //                                  { given: true, length: n }, never as text
 //   journal                        when a test gives one array to all four, every call goes there too
 //   nearExpiry                     what accessTokenNearExpiry() says (false)
@@ -268,9 +282,9 @@ QtObject {
         note("signIn", [email, secret(password)])
         return start("signIn", "/api/v1/auth/login", { email: String(email).trim() }, true)
     }
-    function createAccount(email, password) {
-        note("createAccount", [email, secret(password)])
-        return start("createAccount", "/api/v1/auth/signup", { email: String(email).trim() }, true)
+    function createAccount(email, password, setupCode) {
+        note("createAccount", [email, secret(password), secret(setupCode)])
+        return start("createAccount", "/api/v1/auth/signup", { email: String(email).trim(), setupCode: setupCode }, true)
     }
     function askPasswordReset(email) {
         note("askPasswordReset", [email])
@@ -285,9 +299,9 @@ QtObject {
         note("login", [email, secret(password)])
         start("signIn", "/api/v1/auth/login", { email: String(email).trim() }, false)
     }
-    function signup(email, password) {
-        note("signup", [email, secret(password)])
-        start("createAccount", "/api/v1/auth/signup", { email: String(email).trim() }, false)
+    function signup(email, password, setupCode) {
+        note("signup", [email, secret(password), secret(setupCode)])
+        start("createAccount", "/api/v1/auth/signup", { email: String(email).trim(), setupCode: setupCode }, false)
     }
     function startPasswordReset(email) {
         note("startPasswordReset", [email])
@@ -314,7 +328,7 @@ QtObject {
         priv.requests = priv.requests.concat([request])
         return request.id
     }
-    function answerNone() { return { status: 0, code: "", message: "", readable: false } }
+    function answerNone() { return { status: 0, code: "", message: "", readable: false, retryAfterSeconds: 0 } }
     // What the app sends after a sign-in; noted only.
     function fetchLibrary() { note("fetchLibrary", []) }
     function fetchMediaAcquisition(limit) { note("fetchMediaAcquisition", [limit]) }
@@ -322,9 +336,10 @@ QtObject {
 
     function start(kind, path, fields, numbered) {
         priv.last += 1
+        var code = String(fields.setupCode === undefined || fields.setupCode === null ? "" : fields.setupCode).trim()
         var request = { id: priv.last, kind: kind, stage: "request", path: path, state: "new", numbered: numbered,
                         email: fields.email || "", address: "", restoring: false, retry: 0, authorised: false,
-                        last: answerNone() }
+                        last: answerNone(), setupCodeSent: code !== "", setupCodeLength: code.length }
         priv.requests = priv.requests.concat([request])
         submit(request)
         return numbered ? request.id : undefined
@@ -361,6 +376,7 @@ QtObject {
         var status = r.status === undefined ? 200 : Number(r.status)
         var body = bodyOf(r)
         noteAnswer(request, status, body)
+        request.last.retryAfterSeconds = retryAfterOf(r)
         if (status < 200 || status >= 300) {
             var detail = errorDetail(request.path, r, status, body)
             var message = detail.message
@@ -534,7 +550,7 @@ QtObject {
             var code = typeof body.token === "string" ? body.token : ""
             var expiresAt = typeof body.expires_at === "string" ? body.expires_at : ""
             passwordResetStarted(code, expiresAt)
-            request.last.readable = code !== "" && expiresAt !== ""
+            request.last.readable = code === "" ? body.status === "accepted" : expiresAt !== ""
             finish(request, request.last.readable, request.last.readable ? { resetCode: code, expiresAt: expiresAt } : ({}))
             return
         }
@@ -847,7 +863,8 @@ QtObject {
         request.finished = true
         var last = request.last || answerNone()
         var detail = { kind: request.kind, stage: request.stage, status: last.status, code: last.code,
-                       message: last.message, answered: last.status > 0, readable: last.readable, cancelled: false }
+                       message: last.message, answered: last.status > 0, readable: last.readable, cancelled: false,
+                       retryAfterSeconds: last.retryAfterSeconds || 0 }
         var more = extra || ({})
         for (var key in more) {
             detail[key] = more[key]
@@ -856,6 +873,39 @@ QtObject {
     }
     // parseApiErrorPayload.
     function errorDetail(path, r, status, body) {
+        var detail = parsedDetail(path, r, status, body)
+        // addAnswerWords
+        var wait = retryAfterOf(r)
+        if (wait > 0) {
+            detail.retryAfterSeconds = wait
+        }
+        var method = path === "/api/v1/auth/session" ? "GET" : "POST"
+        if (saysSetUpNeededPlainly(method, path)
+                && detail.status === 409 && detail.code === "conflict" && detail.message === shopSetUpNeeded) {
+            detail.message = "This server needs setting up on its own computer before this can be changed. Ask the person who runs it."
+        }
+        return detail
+    }
+    readonly property string shopSetUpNeeded: "marketplace owner setup is ambiguous; trusted local setup is required"
+    // saysSetUpNeededPlainly: the add-on routes, network protection's routes, an add-on's set-up
+    // retried, and the library's delete and restore routes. None of this stand-in's own requests
+    // is one of them.
+    function saysSetUpNeededPlainly(method, path) {
+        var route = String(path).split("?")[0]
+        if (route.indexOf("/api/v1/extensions/") === 0 || route.indexOf("/api/v1/network/protection/") === 0) return true
+        if (method === "POST") {
+            return route === "/api/v1/extension-setup/retry"
+                || /^\/api\/v1\/library\/(items\/[^\/]+\/restore-blocked-episodes|episodes\/[^\/]+\/restore)$/.test(route)
+        }
+        if (method === "DELETE") return /^\/api\/v1\/library\/(items|episodes)\/[^\/]+$/.test(route)
+        return false
+    }
+    // retryAfterSecondsOf: whole seconds only (a date, or nothing, is 0).
+    function retryAfterOf(r) {
+        var text = r.retryAfter === undefined || r.retryAfter === null ? "" : String(r.retryAfter).trim()
+        return /^[0-9]{1,9}$/.test(text) ? Number(text) : 0
+    }
+    function parsedDetail(path, r, status, body) {
         var detail = { endpoint: path }
         if (status > 0) {
             detail.status = status
@@ -960,7 +1010,8 @@ QtObject {
         var request = find(number)
         return request === null ? null : { id: request.id, kind: request.kind, stage: request.stage, path: request.path,
                                            state: request.state, email: request.email, address: request.address,
-                                           restoring: request.restoring }
+                                           restoring: request.restoring, setupCodeSent: request.setupCodeSent === true,
+                                           setupCodeLength: request.setupCodeLength || 0 }
     }
     function note(name, args) {
         calls = calls.concat([{ name: name, args: args }])

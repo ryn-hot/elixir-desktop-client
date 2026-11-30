@@ -307,6 +307,42 @@ TestCase {
         verify(!store.failed)                           // the rows' load was never asked for
     }
 
+    // A status the server refused to give says why in the group's line, in a few plain words
+    // that fit it: the person is not the one who runs the server, or the server needs setting
+    // up. Any other failure keeps its "Could not" words.
+    function test_a_refused_status_says_why_in_the_groups_line_data() {
+        return [
+            { tag: "not the one who runs it, light load", light: true,
+              said: "Only the person who runs this server can do that.", summary: "Only for the person who runs this server" },
+            { tag: "needs setting up, light load", light: true,
+              said: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it.",
+              summary: "Needs setting up on the server's computer" },
+            { tag: "not the one who runs it, full load", light: false,
+              said: "Only the person who runs this server can do that.", summary: "Only for the person who runs this server" },
+            { tag: "needs setting up, full load", light: false,
+              said: "This server needs setting up on its own computer before this can be changed. Ask the person who runs it.",
+              summary: "Needs setting up on the server's computer" },
+            { tag: "any other failure, light load", light: true, said: "Connection refused", summary: "Could not check download protection" },
+            { tag: "any other failure, full load", light: false, said: "Connection refused", summary: "Could not check download protection" }
+        ]
+    }
+    function test_a_refused_status_says_why_in_the_groups_line(data) {
+        var store = makeStore()
+        if (data.light) {
+            store.loadStatus()
+        } else {
+            store.load()
+        }
+        apiClient.answer(data.said)
+        compare(store.summary, data.summary)
+        compare(store.statusWord, "")
+        compare(store.statusTone, "quiet")
+        // the status that comes in later says how downloads stand, as before
+        store.loadStatus()
+        apiClient.serverSays({ status: warp("protected") })
+        compare(store.summary, "Protected by the built-in VPN")
+    }
+
     function test_a_signed_out_answer_is_not_a_failure() {
         var store = makeStore()
         store.load()

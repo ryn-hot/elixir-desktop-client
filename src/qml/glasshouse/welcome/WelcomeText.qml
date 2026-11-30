@@ -47,7 +47,7 @@ Item {
     readonly property string newPasswordLabel: "New password"
     readonly property string haveCode: "Have a reset code?"
     readonly property string codeLabel: "Reset code"
-    readonly property string codePlaceholder: "Paste the code here"
+    readonly property string codePlaceholder: "Type or paste the code"
     readonly property string resetFailed: "That reset didn't work. Start again."
     readonly property string resetRanOut: "This reset ran out. Start again."
     readonly property string passwordChanged: "Password changed. Sign in with your new password."
@@ -241,7 +241,8 @@ Item {
 
     // `detail` is accountRequestFinished's map; `name` and `address` are the server it was sent
     // to. Gives { field, words, action, actionWords }: field is "email", "password", "address",
-    // "code", "newPassword" or "" (the line that belongs to no field); action is "tryAgain",
+    // "code", "newPassword", "setupCode" or "" (the line that belongs to no field); "setupCode"
+    // with no words asks for that field (its line is setupCodeLine); action is "tryAgain",
     // "differentServer", "signInInstead" or "". A request that worked gives empty words.
     function said(detail, name, address) {
         if (detail === undefined || detail === null || typeof detail !== "object") {
@@ -269,6 +270,9 @@ Item {
         if (status >= 500) {
             return line("", who + " has a problem. Try again in a moment.")
         }
+        if (status === 429) {
+            return line("", tooManyTries(detail.retryAfterSeconds))
+        }
         if (detail.readable !== true || status === 404 || (status >= 300 && status < 400)) {
             // A server whose name is known answered as Elixir before: not denied here.
             return nameWords(name) !== "" ? line("", nameWords(name) + " sent an answer Elixir couldn't read.", "differentServer")
@@ -286,6 +290,10 @@ Item {
         }
         if (kind === "createAccount" && status === 400 && code === "bad_request" && message === signupShortMessage) {
             return line("password", tooShort)
+        }
+        if (kind === "createAccount" && Object.prototype.hasOwnProperty.call(setupRefusals, code)) {
+            return setupRefusals[code] === "closed" ? line("", signupClosed)
+                : line("setupCode", setupRefusals[code] === "wrong" ? setupCodeWrong : "")
         }
         if (kind === "resetStart" && status === 400 && code === "bad_request" && message === resetStartEmptyMessage) {
             return line("email", enterEmail)
@@ -374,6 +382,13 @@ Item {
         if (code === "conflict") {
             return { field: "email", words: emailTaken }
         }
+        if (code === "signup_closed" && action === "create") {
+            return { field: "", words: signupClosed }
+        }
+        if (code === "too_many_tries") {
+            // The online account's answers come as their body alone: no wait is known.
+            return { field: "", words: tooManyTries(0) }
+        }
         if (code !== "") {
             return { field: "", words: action === "create" ? onlineRefusedCreate : onlineRefusedSignIn }
         }
@@ -384,5 +399,47 @@ Item {
         var said = String(settingsWords === undefined || settingsWords === null ? "" : settingsWords)
         var which = Object.prototype.hasOwnProperty.call(settingsAccountLines, said) ? settingsAccountLines[said] : ""
         return which === "ranOut" ? accountRanOut : which === "noAddress" ? accountNoAddress : said
+    }
+
+    // ---- a reset started without a code, the set-up code, too many tries ----
+
+    // A reset's start that handed back no code: the line under the Reset code field.
+    readonly property string resetCodeAsk: "Ask the person who runs this server for a reset code."
+    // The first account's set-up code, asked for by the server on the create face.
+    readonly property string setupCodeLabel: "Set-up code"
+    readonly property string setupCodeLine: "This server has no account yet. Type the set-up code shown on the server's computer when it starts."
+    readonly property string setupCodeWrong: "That set-up code isn't right."
+    readonly property string setupCodeEmpty: "Type the set-up code."
+    readonly property string signupClosed: "This server isn't taking new accounts. Ask the person who runs it."
+    // The classic look's "Create account" cannot send a set-up code: its line says where to go.
+    readonly property string classicFirstAccount: "Switch to the new look to make the first account."
+    // The codes the server's sign-up refuses with.
+    readonly property var setupRefusals: ({
+        "signup_closed": "closed",
+        "setup_code_required": "asked",
+        "setup_code_wrong": "wrong"
+    })
+
+    // Too many tries (429), with the wait the server gave in whole seconds when it gave one.
+    function waitWords(seconds) {
+        var n = Number(seconds)
+        if (!(n > 0) || Math.floor(n) !== n) {
+            return "Wait a moment and try again."
+        }
+        if (n < 60) {
+            return "Wait " + n + (n === 1 ? " second" : " seconds") + " and try again."
+        }
+        if (n >= 86400) {
+            return "Wait a day and try again."
+        }
+        var minutes = Math.ceil(n / 60)
+        if (minutes <= 60) {
+            return "Wait " + minutes + (minutes === 1 ? " minute" : " minutes") + " and try again."
+        }
+        var hours = Math.ceil(n / 3600)
+        return "Wait " + hours + (hours === 1 ? " hour" : " hours") + " and try again."
+    }
+    function tooManyTries(seconds) {
+        return "Too many tries. " + waitWords(seconds)
     }
 }

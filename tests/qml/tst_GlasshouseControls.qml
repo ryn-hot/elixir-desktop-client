@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtTest
 import Elixir 1.0
 import "../../src/qml/glasshouse" as Glasshouse
+import "../../src/qml/glasshouse/Plain.js" as Plain
 import "support" as Support
 
 // The controls the rebuilt Settings screen is made of. What matters about them: a control shows
@@ -845,6 +846,30 @@ TestCase {
         ask.run(function() {})                               // nothing was sent: only the app's own words
         tryVerify(function() { return !ask.busy })
         compare(ask.error, "Could not save.")
+    }
+
+    // Two refusals come in words written to be shown as they are: the server's own for a person
+    // who is not the one who runs it, and the app's own for a server that needs setting up. They
+    // are given as they are, not quoted as the server's.
+    function test_a_refusal_written_for_people_is_given_as_it_is() {
+        var owner = "Only the person who runs this server can do that."
+        var setUp = "This server needs setting up on its own computer before this can be changed. Ask the person who runs it."
+        compare(Plain.reason(owner), owner)
+        compare(Plain.reason("  " + owner + " "), owner)
+        compare(Plain.reason(setUp), setUp)
+        compare(Plain.refusal(owner), "owner")
+        compare(Plain.refusal(setUp), "set-up")
+        compare(Plain.refusal("Connection refused"), "")
+        compare(Plain.refusal("Only the person who runs this server can do that, sometimes."), "")
+        compare(Plain.reason("Only the person who runs this server can do that, sometimes."),
+                "The server said: \u201COnly the person who runs this server can do that, sometimes\u201D.")
+        var ask = make(askComponent)
+        ask.run(function() { apiClient.save(1) })
+        apiClient.answer(owner)
+        compare(ask.error, "Could not save. Only the person who runs this server can do that.")
+        ask.run(function() { apiClient.save(1) })
+        apiClient.answer(setUp)
+        compare(ask.error, "Could not save. " + setUp)
     }
 
     function test_a_number_box_keeps_the_keyboard_while_its_change_is_saved() {
