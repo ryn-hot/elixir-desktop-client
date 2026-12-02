@@ -8,6 +8,10 @@ import ".."
 // turns into a small spinner while its read is out. The button keeps the keyboard meanwhile, so
 // the spinner wears its ring.
 //
+// While the frame's one install is under way (or ended unseen), its line sits under the headline:
+// "Installing <name>" with "See steps", which opens the install's sheet through the frame. It
+// takes no room when there is none; a long name is cut inside the column and read whole on hover.
+//
 //   getMore()      "Get more add-ons"
 //   checkAgain()   the refresh button
 Item {
@@ -22,6 +26,8 @@ Item {
     property string staleWords: ""
     property bool showGet: true                // hidden when the page's own panel offers the same
     property bool checking: false              // the refresh button's read is out
+    property var installs: null                // the frame's install store, or null
+    property var frame: null                   // the frame, for "See steps"
 
     signal getMore()
     signal checkAgain()
@@ -69,6 +75,11 @@ Item {
                     elide: Text.ElideNone
                     font.pixelSize: Tokens.fsControl; color: Tokens.orange
                 }
+            }
+            InstallLine {
+                store: root.installs
+                frame: root.frame
+                maxWidth: parent.width
             }
         }
     }

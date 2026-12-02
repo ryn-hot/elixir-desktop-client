@@ -27,17 +27,8 @@ TestCase {
         Item { id: host; anchors.fill: parent }
     }
 
-    // The two groups that hold a classic block, put together as their own files put them
-    // together, with the block stood in for.
-    Component {
-        id: sourcesGroup
-        Settings.SettingsPane {
-            groupId: "sources"
-            Settings.SourcesAddonsPart {}
-            Settings.SourcesRoutingPart {}
-            Settings.SourcesStorePart { storeBlock: Qt.resolvedUrl("support/ClassicBlock.qml") }
-        }
-    }
+    // The group that holds a classic block, put together as its own file puts it together, with
+    // the block stood in for.
     Component {
         id: serverGroup
         Settings.SettingsPane {
@@ -53,7 +44,7 @@ TestCase {
             anchors.fill: parent
             groupSources: ({
                 "library": "LibraryGroup.qml", "playback": "PlaybackGroup.qml", "privacy": "PrivacyGroup.qml",
-                "sources": sourcesGroup, "people": "PeopleGroup.qml", "server": serverGroup, "advanced": "AdvancedGroup.qml"
+                "sources": "SourcesGroup.qml", "people": "PeopleGroup.qml", "server": serverGroup, "advanced": "AdvancedGroup.qml"
             })
         }
     }
@@ -128,7 +119,7 @@ TestCase {
                 seen[built[b]] = true
             }
         }
-        compare(Object.keys(seen).length, 51)
+        compare(Object.keys(seen).length, 59)
     }
 
     function test_every_group_opens_on_a_server_that_says_little() {
@@ -202,7 +193,7 @@ TestCase {
         apiClient.forget()
         var page = makePage()
         var stores = [page.playback, page.protection, page.vpnImport, page.routes, page.find, page.sources,
-                      page.server, page.abilities, page.playing]
+                      page.server, page.abilities, page.playing, page.storeSettings, page.downloadApps]
         var shortened = 0
         for (var s = 0; s < stores.length; ++s) {
             for (var key in stores[s]) {
@@ -434,6 +425,52 @@ TestCase {
             }
         }
         verify(seen > 25, "the walk found the controls: " + seen)
+    }
+
+    // A source of the record's answer, the way the server names it.
+    function source(n) {
+        var hex = ("00000000" + n.toString(16)).slice(-8)
+        return {
+            providerId: hex + "-1111-2222-3333-444444444444",
+            extensionId: "elixir.sample-" + n, extensionName: "Sample source " + n,
+            instanceId: hex + "-5555-6666-7777-888888888888", instanceName: "Sample source " + n,
+            capability: "acquisition.candidate_provider", implementation: "sample",
+            healthState: "healthy", enabled: true, extensionEnabled: true, instanceEnabled: true,
+            mediaTypes: ["movie", "series", "anime"], actions: ["search"], label: "Sample source " + n,
+            lastHealthcheckAt: "2026-11-20T17:45:00Z", readinessPhase: "driver_ready", readinessDetail: null,
+            lastReadinessCheckedAt: "2026-11-20T17:45:00Z", lastError: null, sourceModules: []
+        }
+    }
+    function inSight(pane, row) {
+        var top = row.mapToItem(pane, 0, 0).y
+        return row.visible && row.height > 0 && top >= 0 && top + row.height <= pane.height
+    }
+    // The road to the add-on store's rows: Add-ons & sources is opened at the store's row while
+    // the group's answers are still out. The sources above it come only with their answer and
+    // push the store's rows far down. The row is brought into sight once the group has its
+    // answers and is laid out, and stays where it was put.
+    function test_a_row_wanted_before_its_group_has_its_answers_is_brought_into_sight_after_them() {
+        var page = makePage()
+        verify(page.openRow("sources.store"))
+        compare(page.opened, "sources")
+        var group = pane(page, "sources")
+        var row = findChild(group, "setting:sources.store")
+        verify(row !== null)
+        wait(300)
+        var many = []
+        for (var i = 1; i <= 16; ++i) {
+            many.push(source(i))
+        }
+        apiClient.says({ mediaManagerPreferences: { preferences: {}, sourceSuiteProviders: many } })
+        apiClient.answer(undefined, apiClient.ticketOf("fetchManagerPreferences"))
+        answerAll()
+        waitForRendering(page)
+        verify(group.contentHeight > group.height + 600, "the sources pushed the store's rows far down")
+        tryVerify(function() { return inSight(group, row) }, 6000, "the store's row is in sight")
+        var put = group.contentY
+        wait(400)
+        compare(group.contentY, put, "brought into sight once")
+        compare(group.wantedRow, "")
     }
 
     function test_search_takes_the_person_to_any_row_of_any_real_group() {

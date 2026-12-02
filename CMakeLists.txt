@@ -483,6 +483,35 @@ if(BUILD_TESTING)
             TIMEOUT 120
             LABELS "client;qml;addons")
     endforeach()
+    # The add-on store's page, the install sheet, the store's rows in Settings, the download apps'
+    # rows and the first start: their words, stores, parts and pages, one file each, so a failure
+    # names its file. Each is given the limit after its name, some five times its run time or
+    # more. c10-qml runs them too.
+    foreach(store_test IN ITEMS
+        GlasshouseStoreText:30
+        GlasshouseStorePageStore:30
+        GlasshouseInstallStore:60
+        GlasshouseStoreSettingsStore:30
+        GlasshouseSettingsDownloadApps:30
+        GlasshouseStoreParts:30
+        GlasshouseStore:30
+        GlasshouseInstallSheet:60
+        GlasshouseSettingsStoreRows:60
+        GlasshouseFirstStart:60)
+        string(REPLACE ":" ";" store_test_parts "${store_test}")
+        list(GET store_test_parts 0 store_test_file)
+        list(GET store_test_parts 1 store_test_limit)
+        string(REGEX REPLACE "([a-z])([A-Z])" "\\1-\\2" store_test_name "${store_test_file}")
+        string(TOLOWER "${store_test_name}" store_test_name)
+        add_test(
+            NAME ${store_test_name}-qml
+            COMMAND elixir-client-qml-tests
+                -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_${store_test_file}.qml")
+        set_tests_properties(${store_test_name}-qml PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+            TIMEOUT ${store_test_limit}
+            LABELS "client;qml;addons")
+    endforeach()
     add_test(
         NAME marketplace-packaged-native-qml
         COMMAND elixir-marketplace-real-server-tests packaged_views_have_no_authority_without_login)
@@ -512,12 +541,14 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 30)
     # c10-qml runs every QML test file in one go. That takes longer than the 30 seconds the
     # other tests are given, which went unnoticed while it stopped early on a QML warning. The
-    # rebuilt Settings screen added some twenty files to it, and the add-on pages nine more, so
-    # it is given twenty minutes: room for the add-on pages still to come.
-    set_tests_properties(c10-qml PROPERTIES TIMEOUT 1200)
+    # rebuilt Settings screen added some twenty files to it, the add-on pages nine more and the
+    # add-on store, the install sheet and the first start ten more; it took some ten minutes then,
+    # so it is given thirty.
+    set_tests_properties(c10-qml PROPERTIES TIMEOUT 1800)
     # The sign-in tests wait out several time limits on purpose (a renewal, a log-out that gets
-    # no answer) and take about 30 seconds together.
-    set_tests_properties(a13-auth-transport PROPERTIES TIMEOUT 120)
+    # no answer). With the add-on store's calls they took some 84 seconds, so they are given four
+    # minutes.
+    set_tests_properties(a13-auth-transport PROPERTIES TIMEOUT 240)
     set_tests_properties(
         c10-qml
         c12-live-qml

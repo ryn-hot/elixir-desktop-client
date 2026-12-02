@@ -483,6 +483,9 @@ void insertForwardedPort(QJsonObject &body, int port, const QString &protocol, c
 } // namespace
 
 ApiClient::ApiClient(QObject *parent) : QObject(parent) {
+    // The install's own notice is told when its view differs from the one last told: an empty
+    // store has told nothing yet.
+    m_marketplaceInstallationToldView = marketplaceInstallationView();
     m_marketplaceRuntimeExpiry.setParent(this);
     m_marketplaceRuntimeExpiry.setObjectName("marketplaceRuntimeFreshness");
     m_marketplaceRuntimeExpiry.setSingleShot(true);
@@ -529,7 +532,9 @@ void ApiClient::setAuthToken(const QString &value) {
     }
     m_authToken = accepted;
     if (accepted.isEmpty()) {
-        resetMarketplaceSettings();
+        // The store first, then the add-on slots, both before authTokenChanged, each inside the
+        // window that turns away what a page asks for from their signals.
+        clearMarketplaceState(QStringLiteral("Signed out."));
         // Before authTokenChanged, so that every page that hears of the sign-out reads empty lists.
         clearExtensionsState(QStringLiteral("Signed out."));
     }
@@ -667,6 +672,8 @@ void ApiClient::setSessionState(const QVariantMap &state) {
         && m_capabilityRevision == revision) {
         return;
     }
+    // The same person in a renewed session keeps the last view of an install the server sent.
+    const bool samePerson = !m_homeId.isEmpty() && m_homeId == homeId && m_activeProfileId == profileId;
     m_sessionId = sessionId;
     m_homeId = homeId;
     m_activeProfileId = profileId;
@@ -675,7 +682,9 @@ void ApiClient::setSessionState(const QVariantMap &state) {
     m_homeRole = role;
     m_capabilities = capabilities;
     m_capabilityRevision = revision;
-    resetMarketplaceSettings();
+    // Nothing is turned away here: the person is still signed in, and a page that reads again
+    // because a role or a right changed must be able to.
+    clearMarketplaceState(QString(), samePerson);
     emit sessionStateChanged();
 }
 
@@ -3321,20 +3330,6 @@ void ApiClient::setMarketplaceSettingsLoading(bool loading, bool polling) {
 void ApiClient::supersedeMarketplaceSettingsPoll() {
     if (!m_marketplaceSettingsPolling) return;
     ++m_marketplaceSettingsRequestId;
-    setMarketplaceSettingsLoading(false);
-}
-
-void ApiClient::resetMarketplaceSettings() {
-    ++m_marketplaceConnectionRequestId;
-    m_marketplaceConnectionSaving = false;
-    m_marketplaceConnectionNotice.clear();
-    emit marketplaceConnectionChanged();
-    clearMarketplaceInstallation();
-    clearMarketplaceSearch();
-    ++m_marketplaceSettingsRequestId;
-    m_marketplaceRuntimeExpiry.stop();
-    m_marketplaceSettings.clear();
-    emit marketplaceSettingsChanged();
     setMarketplaceSettingsLoading(false);
 }
 
@@ -6658,7 +6653,9 @@ void ApiClient::cancelOutstandingRequests(const QString &reason) {
     ++m_requestGeneration;
     ++m_extensionsCatalogRequestId;
     ++m_extensionControlRequestId;
-    resetMarketplaceSettings();
+    // Before the requests out are cut, so that their failure handlers find the store's epochs
+    // raised and do nothing.
+    clearMarketplaceState(reason);
     const bool wasRefreshing = m_refreshInFlight;
     m_refreshInFlight = false;
     m_refreshRestoring = false;
@@ -6707,7 +6704,7 @@ void ApiClient::cancelOutstandingRequests(const QString &reason) {
 void ApiClient::clearAuthenticationState(bool clearRefreshToken) {
     m_profileSwitchInFlight = false;
     m_logoutInFlight = false;
-    resetMarketplaceSettings();
+    clearMarketplaceState(QStringLiteral("Signed out."));
     setAuthToken(QString());
     setAccessTokenExpiresAt(QString());
     if (clearRefreshToken) {

@@ -358,6 +358,107 @@ TestCase {
         tryVerify(function() { return formats.flashing }, 2000)
     }
 
+    // A group whose rows come with answers, as Add-ons & sources' do: the store's rows show only
+    // once their own read has answered, and the list above them grows with an answer of its own
+    // that can come later still. The group says it is settled once both are in.
+    Component {
+        id: lateGroup
+        Settings.SettingsPane {
+            id: late
+            property bool rowsAnswered: false
+            property bool listAnswered: false
+            Item { objectName: "lateList"; width: 10; height: late.listAnswered ? 1500 : 120 }
+            Settings.SettingsSection {
+                name: "the-add-on-store"
+                Settings.Setting { name: "sources.store"; when: late.rowsAnswered }
+                Settings.Setting { name: "sources.store-limit"; when: late.rowsAnswered }
+            }
+            Component.onCompleted: {
+                if (late.settled !== undefined) {
+                    late.settled = Qt.binding(function() { return late.rowsAnswered && late.listAnswered })
+                }
+            }
+        }
+    }
+    function makeLatePage() {
+        return makePage({ groupSources: ({
+            "library": standInGroup, "playback": standInGroup, "privacy": standInGroup, "sources": lateGroup,
+            "people": standInGroup, "server": standInGroup, "advanced": standInGroup
+        }) })
+    }
+    function inSight(pane, row) {
+        var top = row.mapToItem(pane, 0, 0).y
+        return row.visible && row.height > 0 && top >= 0 && top + row.height <= pane.height
+    }
+
+    // The wanted row shows after its group has opened, and the group grows above it after that:
+    // the row is held until the group has all it waits for and is laid out, then brought into
+    // sight once and lit.
+    function test_a_row_that_shows_after_its_group_is_brought_into_sight_once_it_is_laid_out() {
+        var page = makeLatePage()
+        verify(page.openRow("sources.store-limit"))
+        var group = pane(page, "sources")
+        var row = child(group, "setting:sources.store-limit")
+        compare(group.wantedRow, "sources.store-limit")      // not there yet: held
+        wait(300)
+        group.rowsAnswered = true                            // the rows' own answer
+        wait(300)
+        group.listAnswered = true                            // the list above them, later
+        waitForRendering(group)
+        tryVerify(function() { return inSight(group, row) }, 2000, "the row is in sight")
+        verify(row.flashing, "lit once it is brought into sight")
+        compare(group.wantedRow, "")
+        var put = group.contentY
+        verify(put > 1000)
+        wait(400)
+        compare(group.contentY, put)                         // once, and left there
+    }
+
+    // The wait for a row ends after five seconds, when the person scrolls, and when another row
+    // is wanted; nothing moves afterwards.
+    function test_the_wait_for_a_row_ends_after_five_seconds_or_at_the_persons_own_scroll() {
+        var page = makeLatePage()
+        verify(page.openRow("sources.store-limit"))
+        var group = pane(page, "sources")
+        var row = child(group, "setting:sources.store-limit")
+        wait(4500)
+        compare(group.wantedRow, "sources.store-limit", "still waited for")
+        tryCompare(group, "wantedRow", "", 1200)              // given up after five seconds
+        group.rowsAnswered = true
+        group.listAnswered = true
+        wait(400)
+        compare(group.contentY, 0)
+        verify(!row.flashing)
+
+        // the person's own scroll of the group ends the wait: here the list is in, and the
+        // rows are not yet
+        group.rowsAnswered = false
+        waitForRendering(group)
+        verify(group.contentHeight > group.height)
+        verify(page.openRow("sources.store-limit"))
+        compare(group.wantedRow, "sources.store-limit")
+        mouseWheel(group, group.width / 2, group.height / 2, 0, -120)
+        tryCompare(group, "wantedRow", "", 1000)
+        var scrolled = group.contentY
+        group.rowsAnswered = true
+        wait(400)
+        compare(group.contentY, scrolled)
+        verify(!row.flashing)
+
+        // another wanted row ends it too
+        group.rowsAnswered = false
+        group.listAnswered = false
+        group.contentY = 0
+        verify(page.openRow("sources.store-limit"))
+        verify(page.openRow("advanced.formats"))
+        compare(group.wantedRow, "")
+        page.openGroup("sources")
+        group.rowsAnswered = true
+        group.listAnswered = true
+        wait(400)
+        verify(!row.flashing)
+    }
+
     function test_search_never_shows_what_the_person_may_not_see() {
         apiClient.homeRole = "viewer"
         apiClient.capabilities = viewerCan
@@ -396,8 +497,8 @@ TestCase {
                 }
             }
         }
-        compare(count, 51)
-        compare(Object.keys(page.index.rows).length, 51)
+        compare(count, 59)
+        compare(Object.keys(page.index.rows).length, 59)
         compare(page.index.row("nothing.here").who, "nobody")
     }
 

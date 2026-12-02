@@ -50,6 +50,9 @@ Item {
     readonly property string emptyWords: "No sources yet. Add-ons you install can add some."
     readonly property string switchOnFailWords: "Could not turn this source on."
     readonly property string switchOffFailWords: "Could not turn this source off."
+    // The line under the list for anyone but the person who runs the server, whose switches
+    // only show how each source is.
+    readonly property string ownerOnlyWords: "Only the person who runs this server can change this."
 
     // One row per source, by name. Every field is ready to show:
     //   id          the server's id for the source; the row's key

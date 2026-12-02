@@ -65,8 +65,8 @@ Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
 `EpisodeNames` beside it.
 The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads, the
-review of downloads, Find & Add, the video player, the sign-in page, Add-ons and one add-on's
-page are rebuilt too (below). Every other page is still the classic
+review of downloads, Find & Add, the video player, the sign-in page, Add-ons, one add-on's
+page, the add-on store with its install sheet, and the first start are rebuilt too (below). Every other page is still the classic
 one in both looks. A rebuilt page asks for its data inside a request
 ticket, keeps its cards and its place when the data arrives again, and builds only the cards
 near the window.
@@ -89,7 +89,8 @@ groups on the left and the one that is open on the right. The classic look keeps
   root). A group is built the first time it is opened and kept. It asks the server for what it
   shows when it comes into sight (`onShown`) and does nothing while it is out of sight.
 - **A store** (`PlaybackStore`, `ProtectionStore`, `VpnImportStore`, `RoutesStore`, `FindStore`,
-  `SourcesStore`, `ServerStore`, `AbilitiesStore`, `PlayingStore`) talks to the server for one
+  `SourcesStore`, `ServerStore`, `AbilitiesStore`, `PlayingStore`, `DownloadAppsStore`, and the
+  add-on store's `addons/StoreSettingsStore`, which the first start shares) talks to the server for one
   part of Settings and turns what it says into plain words and ready-to-show values, once per
   change. The page owns the stores. `loaded` turns true at a store's first good answer and
   stays true; a later refresh that fails changes nothing on screen.
@@ -111,9 +112,12 @@ groups on the left and the one that is open on the right. The classic look keeps
   the sign-in among it) and tells the server in the background with a time limit; the frame
   says so if the server could not be told.
 - **Kept as they are**, until their own screens are rebuilt: the Live TV set-up page is pushed as
-  the classic button pushes it, and the add-on store's connection and the Live TV protection are
-  the classic blocks, loaded only while their group is open. "Manage add-ons…" is shown to the
-  person who runs the server only, and opens the rebuilt Add-ons place (`frame.open("extensions")`).
+  the classic button pushes it, and the Live TV protection is the classic block, loaded only while
+  its group is open. "Manage add-ons…" is shown to the person who runs the server only, and opens
+  the rebuilt Add-ons place (`frame.open("extensions")`). The add-on store's own rows and the
+  download apps' rows are rebuilt (see the add-on store, below).
+- **One row from elsewhere.** `openRow(rowName)` opens the row's group and brings the row into
+  sight once it is shown; the frame's `openSettingsAt(rowName)` uses it.
 
 To add a row: add it to `SettingsIndex.qml`, write the `Setting` in its group or part, and give
 it a test (`tests/qml/tst_GlasshouseSettings*.qml`; `tests/qml/support/` has stand-ins for the
@@ -573,14 +577,15 @@ classic Live TV page still opens the classic add-on page.
   replaced by the add-on's page in one step. Inside the Add-ons place a card pushes the add-on's page on its own stack, and a set's
   page pushes a part's page on its own stack, so Back from a part leads to the set. Downloads'
   "Open the add-on…" calls `openAddon`. A test or a capture plan finds the Add-ons page as the
-  first page of the Add-ons stack (`get(1)`), never by its name alone: the classic page that "Get
-  more add-ons" opens carries the same name.
-- **Kept one click away, as they are**, until their own screens are rebuilt: "Get more add-ons"
-  opens the classic Add-ons page (`views/ExtensionsRouteView.qml`, with what can be installed and
-  the way to the classic store), and "For fixing problems" and "Details for fixing problems" open
-  the classic expert page (`views/AdvancedExtensionsView.qml`), each on the Add-ons stack with
-  Back. So does the "For fixing problems" button of "What's wrong" for an add-on whose copies are
-  all turned off; it sends nothing.
+  first page of the Add-ons stack (`get(1)`), never by its name alone: the classic Add-ons pages
+  carry the same name. "Get more add-ons" and "Get add-ons" push the add-on store on the page's
+  own stack, and a button of an add-on's page that asks for add-ons of a kind pushes the store
+  over that page with that kind (see the add-on store, below).
+- **Kept one click away, as they are**, until their own screens are rebuilt: "For fixing
+  problems" and "Details for fixing problems" open the classic expert page
+  (`views/AdvancedExtensionsView.qml`), on the Add-ons stack with Back. So does the "For fixing
+  problems" button of "What's wrong" for an add-on whose copies are all turned off; it sends
+  nothing.
 - **The files.** `AddonsText` makes every word of both pages and is the one place that turns a
   state or an answer of the server into plain words (`statusOf`, `sentenceOf`, `canTurnOff`,
   `canTurnOn`, `iconOf`, `whatsWrongOf`, `pressFailed`, `summary`, `keySheet` and the rest); it
@@ -668,13 +673,14 @@ classic Live TV page still opens the classic add-on page.
 Tests are `tests/qml/tst_GlasshouseAddons*.qml`, `tst_GlasshouseAddon*.qml` and
 `tst_GlasshouseKeysStore.qml`, each also registered on its own (`ctest -L addons`, which takes in
 `tst_AddonsStandIn.qml` too); `tst_GlasshouseAddons.qml` also puts both real pages in the real
-frame, checks that every file of the folder loads from the app's resources, and counts one
+frame, checks that the files of both pages and of the add-on store's page load from the app's
+resources, and counts one
 status read for an add-on opened in the real frame by every road. The frame's part is in
 `tst_GlasshouseFrame.qml`. The one stand-in client is `tests/qml/support/AddonsClient.qml`,
 written from the corrected C++ (lists that fail `Array.isArray`, fresh reads, lost writes, kept
 values that are live; the emptying at a sign-out, every slot emptied first and then the signals
 in the C++'s order; an old status answer thrown away), pinned by `tst_AddonsStandIn.qml`. The
-whole QML run (`c10-qml`) has 20 minutes.
+whole QML run (`c10-qml`) has 30 minutes.
 
 ### The add-on pages' C++, corrected in both looks
 
@@ -702,6 +708,149 @@ are in `tests/AuthTransportTests.cpp` (registered as `a13-auth-transport`).
 - **A removal from the add-on store is given time.** It has 5 minutes
   (`marketplaceRemovalTimeLimitMs()`) in place of the 15 seconds every other store call keeps;
   when it runs out it ends as nothing answered ("No answer in time.", code `timed_out`).
+
+### The rebuilt add-on store, install sheet and first start
+
+In the new look the add-on store is `src/qml/glasshouse/addons/StorePage.qml`, installing is one
+sheet over every page (`InstallSheet.qml`), and the first start, shown once to the person who runs
+the server, is `FirstStartPage.qml`. They keep the classic pages' names (`objectName:
+"communityMarketplaceView"` and `"marketplaceSetupView"`), so the sidebar lights "Add-ons" for the
+store and the first start takes the whole window. The classic look keeps
+`views/CommunityMarketplaceView.qml`, `views/MarketplaceInstallationPane.qml`,
+`views/MarketplaceSettingsView.qml` and `views/InitialHomeView.qml`, untouched; in the new look
+only the Welcome page's fallback for a stack without a frame still names the classic first-run
+page.
+
+- **Where the store opens.** "Get more add-ons" and "Get add-ons" on the Add-ons page push the
+  store on that page's own stack, showing every kind of add-on; a button of an add-on's page that
+  asks for add-ons of a kind pushes the store over that page with that kind, so Back comes back
+  to it. The frame's page source "store" and `frame.openStore(filter)` (the filter is `{ kind,
+  capability, label }`, plain strings) open it from anywhere else, as `openAddon` does: the list
+  first, the store over it, built while the place is still hidden; no page calls it yet. A test
+  or a capture plan finds the store through its `store`, never by its name alone.
+- **The store's page.** A search field and the kinds of add-on, then one list in up to three
+  groups: "From Elixir" (what Elixir brings itself) and "From your lists" (the entries of the
+  outside lists the server is set up with), each drawn only when it has rows, and "From other
+  people" (the add-on store's search), with "More results", or one line saying why it is empty. Beside it, or under it in a narrow window,
+  "Before you install" and "Have a file from a developer?". One status line says when the store
+  is not set up, not connected, connecting or could not connect, what a failed search said, and
+  an install under way. A row opens "About this add-on" (or, once installed, the add-on's own
+  page); its button starts the install. A refusal of the server shows the add-on pages' panel in
+  place of everything else. The keyboard: once the store has been judged, the search field takes
+  it when the store can be searched; otherwise the page takes it and no control is ringed.
+- **What the store's page promises** (`StorePageStore`). Only in sight, one request of a kind at a
+  time, each with a limit: the store's settings when the page comes into sight, every 5 seconds
+  while it is loading or connecting and every 20 seconds otherwise; the search after a pause in
+  the typing (at once for a kind or Enter), read a quarter of a second after its first answer,
+  every second while the store is still checking and every 25 seconds once ready; the list of
+  installed add-ons only when the client holds none. The rows are three `KeyedListModel`s, changed
+  in place. A refusal is said once and nothing more is asked until "Check again". What the client
+  empties is never taken as an answer: in sight the store starts anew, out of sight it marks what
+  it holds as old and starts anew when it comes back. The page calls `store.letGo()` when it goes.
+- **One install at a time, the frame's.** The frame owns the only `InstallStore`
+  (`frame.installs`) and builds the sheet the first time it is wanted, in its layer
+  `installSheets`; `frame.openInstall(request)` begins an install and opens the sheet (while
+  another runs, the sheet shows that one; a person the install store refuses gets no sheet), and
+  `frame.seeInstall()` opens it again. So an install goes on whichever page the person moves to:
+  the store's status line and the Add-ons page's summary say "Installing <name>" with "See steps"
+  (`InstallLine.qml`). A sign-out or another person throws the install away with what was typed.
+  The sheet shows the steps its kind of install has, four for an add-on from the add-on store
+  and two for one from the server's lists, as rows of a keyed list patched in place; only the
+  open step's inside is built. Every press is its own request ticket, busy on its own button
+  while every other button waits. A press made while the app's own check of the install is out
+  waits, busy, and goes when the check ends if it still fits; after 20 seconds it is let go with
+  words. The install is checked once a second while the sheet is open (an add-on from a list
+  every 2 seconds, a set from a list never) and every 5 seconds while only the store's page is in
+  sight, never otherwise; after a failed check every 5 seconds, and only while the sheet is open;
+  never while a step waits for the person. One failed check never takes the steps away: the sheet says so over the last view the
+  server sent. A typed key lives in its field only: "Continue" hands the store a function that
+  reads and empties the fields at the moment the set-up really goes out, and every close empties
+  them.
+- **The store's rows in Settings** (Add-ons & sources, `SourcesStorePart.qml`, for the person who
+  runs the server only): how the store is connected, with "Try connecting again"; the safe
+  connection; helping run the store; the data limit; paid support; a VPN file of your own; and
+  details for fixing problems, closed at first. Each change is sent at once, alone, under the
+  pressed control's `Ask`, which stays busy on its old value until the server answers; the other
+  rows wait meanwhile. Turning the safe connection on, "Automatic" for helping, and paid support
+  ask first in a sheet that shows what is agreed to (`StoreTermsSheet.qml`); turning the safe
+  connection off asks a question. The VPN file is pasted into one hidden field
+  (`StoreVpnFileSheet.qml`); "Saved" is said only for a save of this visit, because the server's
+  list of protection profiles leaves the store's own file out, and no "Remove…" is offered. The
+  store (`StoreSettingsStore`) reads by the client's light read, which empties nothing other
+  screens show, again 10 seconds after each read while the group is in sight. "Check for new
+  add-ons" and the sources' switches are the owner's too; anyone else sees the switches off with
+  one line saying who can change them.
+- **The download apps' rows** (Downloads & privacy, `settings/PrivacyDownloadAppsPart.qml` with
+  `DownloadAppsStore`, the owner's only): the server's own download speeds, sent at once, and how
+  each of Elixir's download apps is doing, read while the rows are in sight and again every 15
+  seconds.
+- **The first start.** The frame's page source "setup". The frame makes it after a start or a
+  sign-in only for the person the client takes for the one who runs the server
+  (`frame.firstStartWanted()`); everyone else gets the library at once and never sees it. The page
+  checks again, reads the store's settings once, and goes to the library at once unless the
+  server runs the store and its choices are not made yet. Its card offers the safe connection
+  (where the server uses it), helping run the store and the data limit; "Continue" saves them in
+  one request (after the agreement, when helping is chosen and not yet agreed to) and turns the
+  safe connection on after them; "Not now" saves nothing, and the page is offered again at the
+  next start. It starts no search and installs nothing. Refused as not the owner it goes to the
+  library without a word; a server that cannot tell yet who runs it shows the orange panel with
+  "Check again" and "Not now".
+- **Words.** `StoreText.qml` makes every word of the store, the sheet, the store's rows and the
+  first start, and takes the words both share from `AddonsText`; the store's own refusals are
+  turned into plain words in one place (`Plain.storeRefusal`). One sweep in
+  `tst_GlasshouseAddonsText.qml` holds both files to the app's plain words.
+- **Names a test or a capture plan presses** (the full lists are at the top of each file):
+  `communityMarketplaceView`, `storeSearch`, `storeTags`, `storeStatus`, `storeGroup:<group>`,
+  `storeRow:<id>`, `storeRowButton:<id>`, `storeMoreResults`, `storeFileLink`, `storeAboutSheet`,
+  `storeFileSheet`; `installSheet`, `installStep:<n>`, `installCancel`, `installSecondary`,
+  `installPrimary`, `installLine`, `installLineOpen`; `storeConnectionWord`, `storeVpnSwitch`,
+  `storeHelpChoice`, `storeLimitChoice`, `storePaidSwitch`, `storeVpnFileButton`,
+  `storeDetailsToggle`, `storeTermsSheet`, `storeVpnFileSheet`, `downloadSpeedChoice`,
+  `downloadApp:<id>`; `marketplaceSetupView`, `firstStartCard`, `firstStartContinue`,
+  `marketplaceSetupLater`.
+
+Tests are `tests/qml/tst_GlasshouseStore*.qml`, `tst_GlasshouseInstall*.qml`,
+`tst_GlasshouseSettingsStoreRows.qml`, `tst_GlasshouseSettingsDownloadApps.qml` and
+`tst_GlasshouseFirstStart.qml`, each also registered on its own with a limit fitting its run
+(`ctest -L addons`). The frame's part is in `tst_GlasshouseFrame.qml`. They use the one stand-in
+client, `tests/qml/support/AddonsClient.qml`, which now has the store's calls too, in the C++'s
+order (the change in the answer's own turn, a follow-up read under the same ticket, the end of
+the ticket a turn later); the download apps' rows use Settings'
+`tests/qml/support/SettingsClient.qml`.
+
+### The add-on store's C++, corrected in both looks
+
+One new signal and three new properties of `ApiClient` that the install store needs, and
+corrections that reach the classic look too. Their tests are in `tests/AuthTransportTests.cpp`
+(registered as `a13-auth-transport`).
+
+- **The install's own notice.** `marketplaceInstallationViewChanged` is told only when the
+  install's own view changed (the install and its id, whether an install request is out and
+  whether it is the app's own check, its notice, the kept start and decision, the developer's
+  file, the last good view), never by the search, whose every answer still tells
+  `marketplaceInstallationChanged`. It comes after that signal, in the same turn. A page that
+  follows an install listens here.
+- **The app's own check, told from a press.** `marketplaceInstallationPolling` is true while the
+  install read that is out is one a page asked for (`pollMarketplaceInstallation`,
+  `fetchCurrentMarketplaceInstallation`), and false for the read the client sends by itself after
+  a start or a decision. It adds no call and holds no press: the install store holds a press made
+  meanwhile.
+- **The last good view.** `marketplaceInstallationLastGood` and
+  `marketplaceInstallationLastGoodAt` (milliseconds; 0 when there is none) keep the last view of
+  an install the server sent. They are kept when a check fails or cannot be read and across a
+  change of session that keeps the same person; emptied when the server holds no install, at a
+  new start, and when the store is emptied for another person or another server.
+- **A set-up sent again.** A set-up sent again with other values goes out under a new request
+  number, so the server takes it as a new set-up; the very same values keep their number, so a
+  lost answer can be asked for again. The values are told apart by a keyed fingerprint; they
+  themselves are never kept. The classic install pane's corrected set-up is now taken where the
+  server refused it before.
+- **The store's lists emptied.** At a sign-out and a change of server or of profile, the store's
+  settings, its connection's line, the search and the install (its view, its targets, the
+  developer's file) are emptied first, then each change is told once, only where something was
+  held, inside the window that turns away what a page asks for from those signals, as the add-on
+  lists are. At a change of session that keeps the person signed in they are emptied the same
+  way and nothing is turned away.
 
 `src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
 new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar

@@ -1,14 +1,15 @@
 import QtQuick
 import QtQuick.Controls
 import Elixir 1.0
+import "addons"
 
 // The Glasshouse frame: frosted sidebar and toolbar around the app's pages, and toasts at the
 // bottom edge. It is the new look's counterpart of ClassicFrame.qml, and main.qml loads one or
 // the other.
 //
 // Home, the library pages, Settings, a title's page, Downloads, the review page, Find & Add, the
-// player, the sign-in page, Add-ons and one add-on's page are rebuilt for this look; the rest are
-// still classic. What differs is how you move between them:
+// player, the sign-in page, Add-ons, one add-on's page, the add-on store and the first start are
+// rebuilt for this look; the rest are still classic. What differs is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. The classic frame has
@@ -17,9 +18,16 @@ import Elixir 1.0
 //   Clicking the destination you are already in goes back to its first page. For the four
 //   library pages a click on the first page builds it again, as every click did before.
 //
-//   The sign-in page, the first-run setup page and both video players take the whole window.
-//   Sidebar and toolbar are hidden then, so glass is never drawn over video. The sign-in page
-//   (the Welcome card) also runs under the window's own buttons and draws its own ground there.
+//   The sign-in page, the first start and both video players take the whole window. Sidebar and
+//   toolbar are hidden then, so glass is never drawn over video. The sign-in page (the Welcome
+//   card) and the first start also run under the window's own buttons and draw their own ground
+//   there.
+//
+//   The first start (three choices about the add-on store) is made only for the person who runs
+//   the server; everyone else gets the library as the first page, so nobody else ever sees it.
+//
+//   One install of an add-on at a time belongs to the frame, not to a page: its store and its
+//   sheet live here, so an install goes on whichever page the person moves to.
 //
 //   Signing out, or losing the session, throws every stack away. No page of one account is
 //   left for the next. (The classic Settings page signs the person out at the first letter
@@ -134,13 +142,14 @@ Item {
     // The pages, by what they are. A test may put stand-ins in pageSources.
     readonly property var defaultPageSources: ({
         "connect": "welcome/WelcomePage.qml",
-        "setup": "../views/InitialHomeView.qml",
+        "setup": "addons/FirstStartPage.qml",
         "library": "HomePage.qml",
         "live": "../views/LiveView.qml",
         "find_media": "find/FindPage.qml",
         "acquisition": "downloads/DownloadsPage.qml",
         "extensions": "addons/AddonsPage.qml",
         "addon": "addons/AddonPage.qml",
+        "store": "addons/StorePage.qml",
         "settings": "settings/SettingsPage.qml",
         "player": "player/PlayerPage.qml"
     })
@@ -154,14 +163,32 @@ Item {
 
     function isLibrary(id) { return sections[id] !== undefined }
 
-    // The first page of a destination. `gate` asks for Home to begin with the first-run setup
-    // check, as it does at start and after signing in.
+    // True when the client takes the signed-in person for the one who runs the server, the same
+    // test the client makes before it asks for the add-on store's settings. The rights are read
+    // by length and index, as any list from the client.
+    function firstStartWanted() {
+        var rights = apiClient.capabilities
+        var count = rights ? Number(rights.length || 0) : 0
+        var held = ({})
+        for (var i = 0; i < count; ++i) {
+            held[String(rights[i])] = true
+        }
+        return String(apiClient.authToken || "") !== ""
+            && String(apiClient.homeRole || "") === "owner"
+            && String(apiClient.activeProfileType || "") === "account"
+            && held["settings_manage"] === true && held["extensions_manage"] === true
+            && held["server_admin"] === true
+    }
+
+    // The first page of a destination. `gate` asks for Home to begin with the first start, as it
+    // does at start and after signing in; only the person who runs the server gets it, everyone
+    // else the library at once.
     function firstPage(id, stack, gate) {
         if (id === "home" && apiClient.authToken === "") {
             return { source: pageSource("connect"), properties: {
                 stackView: stack, notice: root.authNotice, noticeKind: root.authNoticeKind } }
         }
-        if (id === "home" && gate) {
+        if (id === "home" && gate && firstStartWanted()) {
             return { source: pageSource("setup"), properties: { stackView: stack } }
         }
         if (isLibrary(id)) {
@@ -224,12 +251,14 @@ Item {
     // current to "home" while the old Home still stood would show it again for an instant, and a
     // page shown again asks for what it shows: with the sign-in just gone, or under a new one.
     // Hiding a place ends that binding, so none of them comes back into sight.
-    // The keeper of episode names forgets after that, so nothing asked meanwhile is kept.
+    // The install under way is forgotten next, what was typed in its sheet first, and its sheet
+    // closes. The keeper of episode names forgets after that, so nothing asked meanwhile is kept.
     function resetAll(gate) {
         var old = stacks
         for (var id in old) {
             old[id].visible = false
         }
+        installStore.startAnew()
         playing = ({})
         resetWaiting = false
         openWhenSignedIn = ""
@@ -581,6 +610,120 @@ Item {
         open("extensions")
     }
 
+    // The add-on store, opened in the Add-ons place wherever it was asked for: the list first, the
+    // store over it, so Back leads to the list. A filter, when given, says which of the server's
+    // own add-ons to show first. Pages inside the Add-ons place push the store on their own stack
+    // instead.
+    function openStore(filter) {
+        var f = filter || ({})
+        var plain = { kind: said(f.kind), capability: said(f.capability), label: said(f.label) }
+        if (apiClient.authToken === "") {
+            open("extensions")              // the sign-in page, or the wait for a kept sign-in
+            return
+        }
+        var kept = stacks["extensions"]
+        var top = kept ? kept.currentItem : null
+        if (kept && kept.depth === 3 && top !== null && String(top.objectName) === "communityMarketplaceView"
+                && top.store !== undefined && plain.kind === "" && plain.capability === "") {
+            // The store is already over the list: show it as it was left.
+            if (current !== "extensions") {
+                open("extensions")
+            }
+            return
+        }
+        var properties = { stackView: null, filter: plain }
+        if (current === "extensions" && kept) {
+            // In sight. Pages over the list are swapped for the store in one step, so the list never
+            // comes on top on the way and reads nothing; over the list itself the store slides in.
+            properties.stackView = kept
+            if (kept.depth > 2) {
+                kept.replace(kept.get(2, StackView.DontLoad), pageSource("store"), properties, StackView.Immediate)
+            } else {
+                kept.push(pageSource("store"), properties)
+            }
+            return
+        }
+        if (topName === ownPage["extensions"] && currentStack) {
+            // The list of add-ons is on top here, opened from this place: open() would stay, so
+            // the store goes over that list, on this stack.
+            properties.stackView = currentStack
+            currentStack.push(pageSource("store"), properties)
+            return
+        }
+        // Out of sight. The place is made, or brought back to its list, and the store is put over
+        // the list while the place is still hidden; only then does it come into sight.
+        var stack = ensureStack("extensions")
+        properties.stackView = stack
+        if (stack.depth > 2) {
+            stack.pop(stack.get(1, StackView.DontLoad), StackView.Immediate)
+        }
+        stack.push(pageSource("store"), properties, StackView.Immediate)
+        open("extensions")
+    }
+    function said(value) {
+        return value === undefined || value === null ? "" : String(value)
+    }
+
+    // Settings, at one of its rows: the place is brought back to its first page while out of
+    // sight, then shown, and the row's group opens with the row brought into sight and lit for a
+    // moment. Back leads to where the person was. True when the row's group was opened; a row
+    // the person may not see is looked for and never shown. Afterwards the keyboard is on the
+    // Settings page itself: the page left behind is out of sight, and keys typed there would go
+    // nowhere the person can see.
+    function openSettingsAt(rowName) {
+        if (apiClient.authToken === "") {
+            open("settings")                // the sign-in page, or the wait for a kept sign-in
+            return false
+        }
+        var stack = stacks["settings"]
+        if (stack && current !== "settings" && stack.depth > 2) {
+            stack.pop(stack.get(1, StackView.DontLoad), StackView.Immediate)
+        }
+        open("settings")
+        var opened = false
+        var page = topItem
+        if (page !== null && typeof page.openRow === "function") {
+            opened = page.openRow(said(rowName)) === true
+        }
+        if (page !== null) {
+            page.forceActiveFocus()
+        }
+        return opened
+    }
+
+    // Opens the install sheet for what was pressed: a row of the add-on store, a developer's file,
+    // an add-on or a set from a list. While another install is under way the sheet shows that
+    // one. A person the install store refuses gets no sheet. True when the sheet opened.
+    function openInstall(request) {
+        var before = installRefusals
+        var begun = installStore.begin(request)
+        if (installRefusals !== before) {
+            return false
+        }
+        if (!begun && !installStore.unfinished) {
+            return false
+        }
+        return showInstallSheet()
+    }
+    // Opens the sheet again on the install under way, for "See steps". True when it opened.
+    function seeInstall() {
+        if (installStore.kind === "") {
+            return false
+        }
+        installStore.reopen()
+        return showInstallSheet()
+    }
+    // The sheet is built the first time it is wanted, and kept.
+    function showInstallSheet() {
+        installSheetSlot.active = true
+        var sheet = installSheetSlot.item
+        if (sheet === null) {
+            return false
+        }
+        sheet.open()
+        return true
+    }
+
     function showPlayer() {
         if (currentStack && topName !== "playerView") {
             currentStack.push(pageSource("player"), { stackView: currentStack })
@@ -671,22 +814,24 @@ Item {
         objectName: "glasshousePages"
         clip: true                              // what a page scrolls out of sight takes no clicks under the glass
         x: root.covered ? 0 : Tokens.sidebarW
-        // The sign-in page runs from the window's very top, under the window's buttons; the other
-        // pages that take the whole window start below them.
-        y: !root.covered ? Tokens.toolbarH : root.topName === "connectView" ? 0 : root.topInset
+        // The sign-in page and the first start run from the window's very top, under the window's
+        // buttons; the other pages that take the whole window start below them.
+        y: !root.covered ? Tokens.toolbarH
+           : (root.topName === "connectView" || root.topName === "marketplaceSetupView") ? 0 : root.topInset
         width: parent.width - x
         height: parent.height - y
     }
 
-    // Over the sign-in page the strip under the window's buttons moves the window, as the empty
-    // part of the toolbar does. It draws nothing, and it lies above the pages only for its drag:
-    // the DragHandler takes no press for itself, so a press in the strip still reaches what lies
-    // beneath (the page's hills; the card keeps clear of the strip). Off the Mac it has no height.
+    // Over the sign-in page and the first start the strip under the window's buttons moves the
+    // window, as the empty part of the toolbar does. It draws nothing, and it lies above the pages
+    // only for its drag: the DragHandler takes no press for itself, so a press in the strip still
+    // reaches what lies beneath (the page's hills; the card keeps clear of the strip). Off the Mac
+    // it has no height.
     Item {
         objectName: "glasshouseTitleDrag"
         width: parent.width
         height: root.topInset
-        visible: root.topName === "connectView" && height > 0
+        visible: (root.topName === "connectView" || root.topName === "marketplaceSetupView") && height > 0
         DragHandler { target: null; onActiveChanged: if (active && root.Window.window) root.Window.window.startSystemMove() }
     }
 
@@ -761,6 +906,40 @@ Item {
     ToastHost {
         id: toasts
         source: behind
+    }
+
+    // ---- the one install at a time: its steps, wherever the person is ----
+    readonly property alias installs: installStore
+    InstallStore {
+        id: installStore
+        words: installText
+        // True while the add-on store's page is the page in sight, so the install is checked at
+        // the store's pace. Told from what is on top, here only; the store's page binds nothing.
+        storeInSight: root.topItem !== null && root.topName === "communityMarketplaceView"
+                      && root.topItem.store !== undefined
+    }
+    StoreText { id: installText }
+    // How many times the install store refused the person, so that openInstall knows its own
+    // press was refused.
+    property int installRefusals: 0
+    Connections {
+        target: installStore
+        function onRefused(kind) { root.installRefusals += 1 }
+        // "Open it" in the sheet: the add-on's page, as any road to it.
+        function onOpenAddonAsked(extensionId) { root.openAddon(extensionId) }
+    }
+    // The install sheet is centred on this layer, which fills the frame; the sheet itself is drawn
+    // in the window's overlay, over every page.
+    Item {
+        id: installLayer
+        objectName: "installSheets"
+        anchors.fill: parent
+        Loader {
+            id: installSheetSlot
+            objectName: "installSheetSlot"
+            active: false
+            sourceComponent: InstallSheet { parent: installLayer; store: installStore; frame: root }
+        }
     }
 
     // ---- the classic frame's handlers ----

@@ -49,7 +49,7 @@ Item {
     // Opens an address in the outside browser. Swapped by tests.
     property var openExternally: function(address) { Qt.openUrlExternally(address) }
     property string addonPageUrl: Qt.resolvedUrl("AddonPage.qml")
-    property string classicListUrl: Qt.resolvedUrl("../../views/ExtensionsRouteView.qml")
+    property string storePageUrl: Qt.resolvedUrl("StorePage.qml")
     property string expertPageUrl: Qt.resolvedUrl("../../views/AdvancedExtensionsView.qml")
 
     AddonsText { id: ownWords }
@@ -1141,7 +1141,7 @@ Item {
     // Runs a button of the server's page, in today's order. Gives { road, action, params,
     // missing, words }; road is what happened or what the page must open now:
     //   navigate  another add-on's page was pushed on the stack (nothing sent)
-    //   store     the classic list of what can be installed, with its filter, was pushed
+    //   store     the add-on store, with the kind of add-on asked for, was pushed
     //   opened    an address was opened in the outside browser; renewing: it was not, `words` say why
     //   connect   connecting an account in the browser began (see `setup`)
     //   prompt    the page asks for the values first, then calls sendAction with mergeParams()
@@ -1162,14 +1162,13 @@ Item {
             return { road: "navigate" }
         }
         if (said(a.navigateView) === "extensions_marketplace") {
+            // Over this page on the same stack, so Back comes back here.
             var filters = a.params || ({})
             if (stackView) {
-                stackView.push(classicListUrl, {
+                stackView.push(storePageUrl, {
                     stackView: stackView,
-                    marketplaceKindFilter: said(filters.marketplaceKind),
-                    marketplaceTargetCapabilityFilter: said(filters.marketplaceTargetCapability),
-                    marketplaceFilterLabel: said(filters.marketplaceFilterLabel),
-                    focusMarketplace: true
+                    filter: { kind: said(filters.marketplaceKind), capability: said(filters.marketplaceTargetCapability),
+                              label: said(filters.marketplaceFilterLabel) }
                 })
             }
             return { road: "store" }
@@ -1384,10 +1383,11 @@ Item {
                 write(ask, function() { apiClient.enableExtension(id) }, "extraOn", info, false)
                 return
             }
+            // The list of what can be installed names each entry by `id`.
             var available = copy(apiClient.extensionsAvailable) || []
             for (var a = 0; a < available.length; ++a) {
                 var one = available[a]
-                if (said(one.extension_id) === id && (said(one.download_url) !== "" || said(one.package_path) !== "")) {
+                if (said(one.id) === id && (said(one.download_url) !== "" || said(one.package_path) !== "")) {
                     extraStep = "turnOn"
                     var url = said(one.download_url), path = said(one.package_path)
                     write(ask, function() { apiClient.installExtensionSource(url, path) }, "extraOn", info, false)

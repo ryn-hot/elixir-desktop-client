@@ -681,7 +681,12 @@ Item {
         var stack = stackView
         if (stack) {
             stack.clear()                               // 616
-            stack.push(setupPage, { stackView: stack }) // 617
+            // The frame decides what comes first after a sign-in: the first start for the person
+            // who runs the server, else the library. A stack with no frame gets setupPage.
+            var first = stack.frame && typeof stack.frame.firstPage === "function"
+                ? stack.frame.firstPage("home", stack, true)
+                : { source: setupPage, properties: { stackView: stack } }
+            stack.push(first.source, first.properties)  // 617
         }
     }
     function clearSecrets() {

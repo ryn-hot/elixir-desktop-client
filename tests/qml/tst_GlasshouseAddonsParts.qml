@@ -511,6 +511,42 @@ TestCase {
         compare(headline.truncated, false)
     }
 
+    // The install's line under the headline, from a store that says only what the line reads.
+    Addons.StoreText { id: storeWords }
+    Component {
+        id: lineStoreComponent
+        QtObject {
+            property string lineTone: "busy"
+            property string lineWords: ""
+            property bool lineShown: true
+            property var words: storeWords
+        }
+    }
+    function test_a_long_install_line_is_cut_inside_the_summary_and_read_whole_on_hover() {
+        var longName = "Subtitle Finder with a name that goes on and on well past the room the summary gives to it"
+        var installs = createTemporaryObject(lineStoreComponent, testCase, { lineWords: "Installing " + longName })
+        var summary = make(summaryComponent, { width: 700, headline: "6 add-ons", detail: "4 ready", installs: installs })
+        var line = part(summary, "installLine")
+        verify(shown(line, summary))
+        var column = part(summary, "addonsHeadline").parent
+        var words = part(line, "installLineWords")
+        var open = part(line, "installLineOpen")
+        waitForRendering(summary)
+        var openRight = open.mapToItem(column, open.width, 0).x
+        verify(openRight <= column.width, "See steps ends at " + openRight + ", the column at " + column.width)
+        verify(words.truncated, "the words are cut")
+        compare(line.Accessible.name, "Installing " + longName)
+        // On hover the words are shown whole.
+        mouseMove(words, 10, words.height / 2)
+        tryVerify(function() { return words.ToolTip.visible }, 3000)
+        compare(words.ToolTip.text, "Installing " + longName)
+        // A short line is not cut, and "See steps" sits right after it.
+        installs.lineWords = "Installing Subtitle Finder"
+        waitForRendering(summary)
+        verify(!words.truncated)
+        compare(words.width, words.implicitWidth)
+    }
+
     // ---- the banner ----
 
     function test_banner_tones() {

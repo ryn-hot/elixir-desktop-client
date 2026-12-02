@@ -872,6 +872,62 @@ TestCase {
         compare(ask.error, "Could not save. " + setUp)
     }
 
+    // The add-on store's own routes answer the same two refusals in their own words, which the
+    // client does not rewrite there. They are known in one place and said plainly all the same.
+    // A missing right is not one of them: it is said as it always was.
+    function test_the_stores_own_refusals_are_said_plainly() {
+        var owner = "Only the person who runs this server can do that."
+        var setUp = "This server needs setting up on its own computer before this can be changed. Ask the person who runs it."
+        var storeOwner = "current server owner authorization is required"
+        var storeSetUp = "marketplace owner setup is ambiguous; trusted local setup is required"
+        var lacksRight = "principal lacks the required capability"
+        compare(Plain.storeOwnerSaid, storeOwner)
+        compare(Plain.storeSetUpSaid, storeSetUp)
+        compare(Plain.storeRefusal(storeOwner), "owner")
+        compare(Plain.storeRefusal("  " + storeOwner + " "), "owner")
+        compare(Plain.storeRefusal(storeSetUp), "set-up")
+        compare(Plain.storeRefusal(owner), "owner")
+        compare(Plain.storeRefusal(setUp), "set-up")
+        compare(Plain.storeRefusal(lacksRight), "")
+        compare(Plain.storeRefusal("Connection refused"), "")
+        compare(Plain.storeRefusal(""), "")
+        compare(Plain.storeRefusal(null), "")
+        compare(Plain.storeRefusal(storeOwner + " now"), "")
+        compare(Plain.reason(storeOwner), owner)
+        compare(Plain.reason(storeSetUp), setUp)
+        compare(Plain.reason(lacksRight), "You are not allowed to do this.")
+        // refusal() still knows only the two sentences written for people.
+        compare(Plain.refusal(storeOwner), "")
+        compare(Plain.refusal(storeSetUp), "")
+        var ask = make(askComponent)
+        ask.run(function() { apiClient.save(1) })
+        apiClient.answer(storeSetUp)
+        compare(ask.error, "Could not save. " + setUp)
+    }
+
+    // The words a person must never read, kept in one place, so that every page that would quote
+    // the server's own sentence leaves out one that holds such a word. Plain.reason itself does
+    // not use it: a page decides whether to quote.
+    function test_the_words_a_person_must_never_read_are_kept_in_one_place() {
+        verify(Plain.neverSaid instanceof RegExp)
+        var never = ["an extension", "Marketplace", "an instance", "a blueprint", "reconcile", "the runtime",
+                     "a container", "its manifest", "a capability", "capabilities", "the provider", "an endpoint",
+                     "a token", "the payload", "a plugin", "the shop", "a Plugin", "SHOP"]
+        for (var i = 0; i < never.length; ++i) {
+            verify(Plain.neverSaid.test(never[i]), never[i])
+        }
+        var fine = ["Disk is full.", "The add-on store is not connected right now.", "Your VPN file is saved.",
+                    "Something went wrong on the server.", ""]
+        for (var f = 0; f < fine.length; ++f) {
+            verify(!Plain.neverSaid.test(fine[f]), fine[f])
+        }
+        // Asked many times, it answers the same each time: it keeps no place between questions.
+        for (var n = 0; n < 3; ++n) {
+            verify(Plain.neverSaid.test("a plugin"))
+        }
+        compare(Plain.reason("The plugin could not start."), "The server said: “The plugin could not start”.")
+    }
+
     function test_a_number_box_keeps_the_keyboard_while_its_change_is_saved() {
         var box = make(numberComponent)
         box.committed.connect(function() { box.busy = true })

@@ -579,16 +579,22 @@ TestCase {
         compare(rig.stack.pushed[0].properties.extensionId, client.ids.nzbgeek)
         compare(store.runAction(askA, { id: "self", label: "Open", navigateExtensionId: client.ids.prowlarr }).road, "navigate")
         compare(rig.stack.pushed.length, 1)
-        // The classic list of what can be installed, with its filter.
+        // The add-on store, over this page on the same stack, with the kind of add-on asked for.
         road = store.runAction(askA, { id: "browse_marketplace", label: "Browse", navigateView: "extensions_marketplace",
                                        params: { marketplaceKind: "connector", marketplaceTargetCapability: "indexer.registry",
                                                  marketplaceFilterLabel: "Indexer connectors" } })
         compare(road.road, "store")
-        verify(/views\/ExtensionsRouteView\.qml$/.test(rig.stack.pushed[1].url))
-        compare(rig.stack.pushed[1].properties.marketplaceKindFilter, "connector")
-        compare(rig.stack.pushed[1].properties.marketplaceTargetCapabilityFilter, "indexer.registry")
-        compare(rig.stack.pushed[1].properties.marketplaceFilterLabel, "Indexer connectors")
-        compare(rig.stack.pushed[1].properties.focusMarketplace, true)
+        verify(/glasshouse\/addons\/StorePage\.qml$/.test(rig.stack.pushed[1].url), rig.stack.pushed[1].url)
+        verify(rig.stack.pushed[1].properties.stackView === rig.stack)
+        compare(rig.stack.pushed[1].properties.filter,
+                { kind: "connector", capability: "indexer.registry", label: "Indexer connectors" })
+        compare(rig.stack.pushed[1].properties.focusMarketplace, undefined)
+        compare(rig.stack.pushed[1].properties.marketplaceKindFilter, undefined)
+        compare(Object.keys(rig.stack.pushed[1].properties).sort(), ["filter", "stackView"])
+        // Without a filter the store opens on everything.
+        road = store.runAction(askA, { id: "browse_all", label: "Browse", navigateView: "extensions_marketplace" })
+        compare(road.road, "store")
+        compare(rig.stack.pushed[2].properties.filter, { kind: "", capability: "", label: "" })
         // A link: opened outside, with the sign-in for the app's own page.
         road = store.runAction(askA, { id: "open_service_ui", label: "Open UI", openUrl: "/api/v1/extensions/instances/x/ui/start" })
         compare(road.road, "opened")
@@ -857,6 +863,27 @@ TestCase {
         compare(store.extraNote.extensionId, client.ids.nzbgeek)
         compare(store.extraNote.words, store.text.extraUnavailableWords)
         compare(askKey.error, store.text.extraUnavailableWords)
+    }
+
+    // An extra that is not installed is found in the list of what can be installed by the id the
+    // list carries (its entries have `id`, not `extension_id`), and installed from its source.
+    function test_extra_not_installed_is_installed_from_the_list_by_its_id() {
+        open(client.ids.arrStack, { catalog: arrCatalog(false) })
+        verify(store.addExtra(askKey, client.ids.nzbgeek, []))
+        compare(sentKinds(), ["catalog"])
+        var catalog = arrCatalog(false, false)
+        catalog.available = [
+            { id: "standin.registry.trailers", version: "0.4.0", download_url: "https://registry.example.test/elixir/packages/trailers.elx",
+              package_path: null, trust: "community" },
+            { id: client.ids.nzbgeek, version: "1.2.0", download_url: "https://registry.example.test/elixir/packages/nzbgeek-1.2.0.elx",
+              package_path: null, trust: "community" }]
+        client.catalogArrives(catalog)
+        turns()
+        compare(count("install"), 1)
+        compare(client.lastRequest("install").body.downloadUrl, "https://registry.example.test/elixir/packages/nzbgeek-1.2.0.elx")
+        compare(count("enable"), 0)
+        verify(askKey.busy)
+        compare(store.extraNote.words, "")
     }
 
     // ---- turning off and on, removing ----

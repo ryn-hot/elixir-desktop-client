@@ -23,6 +23,8 @@ TestCase {
     }
 
     Component { id: textComponent; Addons.AddonsText {} }
+    // The add-on store's words: the one sweep below holds them too.
+    Component { id: storeTextComponent; Addons.StoreText {} }
 
     property var text: null
 
@@ -1190,7 +1192,198 @@ TestCase {
     // ---- never on screen ----
 
     function forbiddenWords() {
-        return /extension|marketplace|instance|blueprint|reconcile|runtime|container|manifest|capabilit|provider|endpoint|token|payload/i
+        // Its own list, never the app's, so that a word dropped from the app's list is still caught.
+        return /extension|marketplace|instance|blueprint|reconcile|runtime|container|manifest|capabilit|provider|endpoint|token|payload|plugin|shop/i
+    }
+
+    // Every string the add-on store's words can give, handed to `take` as the sweep below takes
+    // the add-on pages' own: its string properties and tables, and every function over many
+    // inputs, with the server's words it passes through as sent named, to be taken out.
+    function takeStoreWords(take) {
+        var store = createTemporaryObject(storeTextComponent, host)
+        verify(store !== null)
+        for (var name in store) {
+            var v = store[name]
+            if (name === "addons" || name === "parent") {
+                continue
+            }
+            if (typeof v === "string" || (v !== null && typeof v === "object")) {
+                take(v, "StoreText." + name)
+            }
+        }
+        function keysOf(table) {
+            var out = []
+            for (var key in table) {
+                out.push(key)
+            }
+            return out
+        }
+        // The page.
+        take(store.byWords("Harbour Labs"), "byWords", ["Harbour Labs"]); take(store.byWords(""), "byWords")
+        take(store.filterShowing("Indexer connectors"), "filterShowing", ["Indexer connectors"])
+        take(store.filterShowing(""), "filterShowing")
+        take(store.rowName("Subtitle Finder", store.installedWords), "rowName", ["Subtitle Finder"])
+        take(store.installFor("Subtitle Finder"), "installFor", ["Subtitle Finder"])
+        take(store.seeStepsFor("Subtitle Finder"), "seeStepsFor", ["Subtitle Finder"])
+        var kinds = ["notSetUp", "notConnected", "connecting", "retrying", "couldNotConnect", "searching", "searchFailed", "x"]
+        var minutes = [-1, 1, 5, null]
+        for (var k = 0; k < kinds.length; ++k) {
+            for (var m = 0; m < minutes.length; ++m) {
+                take(store.status(kinds[k], { minutes: minutes[m], why: store.searchFailed(failed("Connection refused")) }), "status")
+            }
+        }
+        for (var t = 0; t < store.tagLabels.length; ++t) {
+            take(store.nothingFound("subtitles", store.tagLabels[t]), "nothingFound", ["subtitles"])
+            take(store.nothingFound("", store.tagLabels[t]), "nothingFound")
+        }
+        // Every sentence the store's words know, the refusals, and some they do not.
+        var messages = keysOf(store.storeSentences).concat(keysOf(store.settingsSentences), keysOf(store.noticeKinds), [
+            "No answer in time.", "current server owner authorization is required",
+            "marketplace owner setup is ambiguous; trusted local setup is required", "principal lacks the required capability",
+            "Connection refused", "something broke", "invalid signed direct reference", "invalid marketplace preferences or disclosure version",
+            "marketplace settings are unavailable", "Downloader profile is required.", "Downloader profile response was not an object.",
+            "Installation targets were not supported. Refresh before choosing a target.",
+            "Installation status was not confirmed. The server operation may still be running.", ""])
+        for (var s = 0; s < messages.length; ++s) {
+            var msg = messages[s]
+            var served = [msg, msg.replace(/[.\s]+$/, "")]
+            take(store.storeReason(msg), "storeReason", served)
+            take(store.readReason(msg), "readReason", served)
+            take(store.readReason(failed(msg)), "readReason", served)
+            take(store.searchFailed(failed(msg)), "searchFailed", served)
+            take(store.fileFailed(failed(msg)), "fileFailed", served)
+            take(store.storeFailure(msg), "storeFailure", served)
+            take(store.installNotice(msg), "installNotice", served)
+        }
+        take(store.filePreviewTitle({ name: "Subtitle Finder", version: "2.3.1" }), "filePreviewTitle", ["Subtitle Finder"])
+        // About this add-on.
+        var rows = [
+            { source: "store", id: "elx:harbour-labs/subtitles", name: "Subtitle Finder", publisher: "Harbour Labs", version: "2.3.1",
+              description: "Finds subtitles.", tags: ["movies", "tv", "anime", "live"], supporters: 4096, capped: true, score: 4,
+              state: "install", canInstall: true, dimmed: false },
+            { source: "store", id: "elx:harbour-labs/subtitles", name: "Subtitle Finder", publisher: "Harbour Labs", version: "2.3.1",
+              description: "Finds subtitles.", tags: [], supporters: 1, capped: false, score: null, state: "install", canInstall: false, dimmed: true },
+            { source: "store", id: "elx:harbour-labs/subtitles", name: "Subtitle Finder", publisher: "", version: "", description: "",
+              state: "waiting", canInstall: false },
+            { source: "list", id: "standin.registry.trailers", name: "Trailers", version: "1.4.0", trust: "community", isSet: false,
+              state: "install", canInstall: true },
+            { source: "list", id: "standin.sets.media_kit", name: "Media kit", version: "", trust: "first_party", isSet: true,
+              state: "installing", canInstall: false },
+            { source: "list", id: "standin.sets.media_kit", name: "Media kit", version: "", trust: "first_party", isSet: true,
+              state: "setUp", canInstall: false },
+            { source: "elixir", id: "elixir.modules.nzbget", name: "Usenet downloader", version: "1.0.0", isSet: false,
+              state: "install", canInstall: true }
+        ]
+        for (var r = 0; r < rows.length; ++r) {
+            take(store.about(rows[r]), "about", [rows[r].name, rows[r].publisher || "~", rows[r].description || "~", rows[r].id])
+        }
+        take(store.about(null), "about")
+        take(store.nameFromId("elixir.connectors.prowlarr_public_indexers"), "nameFromId")
+        take(store.nameFromId("standin.registry.trailers"), "nameFromId")
+        take(store.listLine({ id: "standin.registry.trailers", version: "1.4.0" }), "listLine")
+        take(store.listLine({ id: "x", isSet: true }), "listLine")
+        // Installing: the steps, every phase, every permission, every stage, every line.
+        for (var n = 0; n <= 5; ++n) {
+            var marks = ["todo", "done", "busy", "wait", "fail", "x"]
+            for (var mk = 0; mk < marks.length; ++mk) {
+                take(store.stepSpoken(n, marks[mk]), "stepSpoken")
+            }
+            take(store.failWordsOf(n), "failWordsOf")
+            take(store.turnedDown(n), "turnedDown")
+        }
+        var phases = keysOf(store.phaseSentences).concat(["preparing", "awaiting_approval", "cancelled", "stopped", "recovery_required", "odd_phase"])
+        var preparations = keysOf(store.preparationSentences).concat(["cancelled", "failed", "cleanup_failed", "warming_caches", ""])
+        var permissions = keysOf(store.permissionTable).concat(["telepathy.read"])
+        var full = { scope: { runtime_profile: "source-js-v1", permissions: permissions, secret_keys: ["subtitle_service_key"],
+                              runtime: { memory_bytes: 536870912, cpu_millicores: 250, state_bytes: 1048576,
+                                         temporary_mounts: [{ path: "/tmp", bytes: 1048576 }] } },
+                     stack: [{ member: "sonarr", name: "Sonarr", image: "ghcr.io/example/sonarr@sha256:0123456789abcdef", folders: ["{downloads}", "{media}/tv", "{config}"], web_port: 8989 },
+                             { member: "helper", name: "Helper", image: "docker.io/library/helper", folders: [], web_port: null }] }
+        var detailServed = ["telepathy.read", "warming_caches", "odd_phase", "Sonarr", "Helper", "ghcr.io/example/sonarr", "docker.io/library/helper", "2.3.1"]
+        for (var p = 0; p < phases.length; ++p) {
+            for (var q = 0; q < preparations.length; ++q) {
+                var view = { phase: phases[p], preparation: preparations[q] === "" ? null : { phase: preparations[q] },
+                             available_actions: [], initial_request: q % 2 === 0 ? { direct_reference: { x: 1 } } : {}, review: full }
+                take(store.phaseWords(view), "phaseWords", detailServed)
+                take(store.detailsOf(view, { version: "2.3.1", previewId: "" }), "detailsOf", detailServed)
+            }
+        }
+        for (var pw = 0; pw < permissions.length; ++pw) {
+            take(store.permissionWords(permissions[pw]), "permissionWords")
+            for (var step = 1; step <= 4; ++step) {
+                var installKinds = ["store", "direct", "list", "listSet"]
+                for (var ik = 0; ik < installKinds.length; ++ik) {
+                    take(store.doneLineOf(step, { kind: installKinds[ik], abilities: [store.permissionWords(permissions[pw])],
+                                                  keysAsked: pw % 3, keysTyped: pw % 2 }), "doneLineOf")
+                }
+            }
+        }
+        take(store.keyLabel("subtitle_service_key"), "keyLabel")
+        take(store.detailsLine("2.3.1"), "detailsLine"); take(store.detailsLine(""), "detailsLine")
+        take(store.keysLine("Subtitle Finder", 0), "keysLine", ["Subtitle Finder"])
+        take(store.keysLine("Subtitle Finder", 1), "keysLine", ["Subtitle Finder"])
+        take(store.keysLine("Subtitle Finder", 3), "keysLine", ["Subtitle Finder"])
+        take(store.setSettingUp("Media kit"), "setSettingUp", ["Media kit"])
+        take(store.setByItself("Media kit"), "setByItself", ["Media kit"])
+        var stages = keysOf(store.stageTable).concat(["tune_antenna"])
+        for (var st = 0; st < stages.length; ++st) {
+            take(store.stageWords(stages[st]), "stageWords")
+            take(store.stageLine(st + 1, stages.length, stages[st]), "stageLine")
+            take(store.setStopped(stages[st]), "setStopped")
+        }
+        take(store.stageLine(0, 0, ""), "stageLine")
+        take(store.blockedReason("missing_required_secrets"), "blockedReason")
+        take(store.blockedReason("port_taken"), "blockedReason")
+        take(store.planCount(1, 1), "planCount"); take(store.planCount(12, 8), "planCount")
+        take(store.planNeedKey("NZBGeek"), "planNeedKey", ["NZBGeek"])
+        take(store.installedTitle("Subtitle Finder"), "installedTitle", ["Subtitle Finder"])
+        take(store.inPlaceOf("Subtitles"), "inPlaceOf", ["Subtitles"])
+        take(store.copyWords("Subtitles", "3f9a1c2e-77aa", true), "copyWords", ["Subtitles", "3f9a1c2e"])
+        take(store.copyWords("Subtitles", "3f9a1c2e-77aa", false), "copyWords", ["Subtitles"])
+        take(store.copyWords("", "3f9a1c2e-77aa", true), "copyWords", ["3f9a1c2e"])
+        take(store.setUpFor("Media kit"), "setUpFor", ["Media kit"])
+        take(store.rowName("Media kit", store.notSetUpRowWords), "rowName", ["Media kit"])
+        var states = ["opening", "readying", "starting", "working", "stopping", "setRun", "waiting", "choosing", "failed",
+                      "installed", "stopped", "ended", "notReady", "lost", "refused", "unavailable", "idle"]
+        for (var ls = 0; ls < states.length; ++ls) {
+            take(store.lineOf({ unfinished: true, endUnseen: false, state: states[ls], name: "Subtitle Finder" }), "lineOf", ["Subtitle Finder"])
+            take(store.lineOf({ unfinished: false, endUnseen: true, state: states[ls], name: "Subtitle Finder" }), "lineOf", ["Subtitle Finder"])
+        }
+        var refusals = ["owner", "setUp", "set-up", "x"]
+        for (var rf = 0; rf < refusals.length; ++rf) {
+            take(store.refusedWords(refusals[rf]), "refusedWords", ["marketplace-owner-setup"])
+        }
+        // Settings and the first start.
+        var runnings = ["running", "starting", "applying", "waiting_for_protection", "not_connected", "stopping", "stopped", "failed", "unknown"]
+        var catalogs = ["refreshing", "waiting", "paused", "not_started", "unavailable", "unsupported", "odd"]
+        for (var rn = 0; rn < runnings.length; ++rn) {
+            var startups = [null, { configured: true, retry_owner_present: true, retry_after_seconds: 90 },
+                            { configured: true, retry_owner_present: true, retry_after_seconds: null },
+                            { configured: true, retry_owner_present: false, retry_after_seconds: null }]
+            for (var su = 0; su < startups.length; ++su) {
+                take(store.connectionWords({ fresh: true, configured: true, running: runnings[rn], startup: startups[su], revision: su }), "connectionWords")
+            }
+            take(store.connectionWords({ fresh: false, configured: true, running: runnings[rn], startup: null, revision: 1 }), "connectionWords")
+            take(store.connectionWords({ fresh: true, configured: false, running: runnings[rn], startup: null, revision: 1 }), "connectionWords")
+            take(store.vpnStatus({ vpnOn: rn % 2 === 0, vpnAgreed: rn % 3 === 0, running: runnings[rn], fresh: rn !== 8 }), "vpnStatus")
+            var runtime = { participation: { applied_roles: { consumer: true, catalog: rn % 2 === 0, routing: false },
+                                             package_sharing_active: rn % 3 === 0,
+                                             catalog: { phase: catalogs[rn % catalogs.length], observed_seconds: rn * 5, last_peer_page_seconds: rn } } }
+            take(store.helpStatus({ contribution: "auto", applied: true, runtime: runtime, fresh: true }), "helpStatus")
+            take(store.detailsRows({ runtime: runtime, applied: rn % 2 === 0, fresh: true }), "detailsRows")
+        }
+        take(store.detailsRows({ runtime: { participation: null }, applied: false, fresh: true }), "detailsRows")
+        take(store.detailsRows({ runtime: null, applied: false, fresh: false }), "detailsRows")
+        var agreement = "The server's own agreement about the extension marketplace."
+        var uses = ["vpn", "help", "paid", "x"]
+        for (var u = 0; u < uses.length; ++u) {
+            take(store.termsSheet(uses[u], agreement), "termsSheet", [agreement])
+        }
+        verify(store.kindsWords(["movies", "tv", "anime", "live"]) !== "")
+        take(store.kindsWords(["movies", "tv", "anime", "live"]), "kindsWords")
+        take(store.supportWords(1, false), "supportWords"); take(store.supportWords(4096, true), "supportWords")
+        take(store.scoreWords(4), "scoreWords")
+        take(store.tryAgainWithin(1), "tryAgainWithin"); take(store.tryAgainWithin(-1), "tryAgainWithin")
     }
 
     // Every string the file can give, worked out from many inputs; the server's own words that it
@@ -1347,6 +1540,7 @@ TestCase {
         take(text.keyFailExplainer()(failed("Connection refused")), "keyFailExplainer")
         take(text.chooseWords("Quality"), "chooseWords", ["Quality"])
         take(text.sessionExpiredWords, "sessionExpiredWords")
+        takeStoreWords(take)
 
         verify(all.length > 2000, "only " + all.length + " strings")
         for (var a = 0; a < all.length; ++a) {

@@ -425,11 +425,12 @@ QtObject {
             return "It is not installed any more."
         }
         if (kind === "remove") {
-            // The store's removal answers in its own words, which the client does not rewrite.
-            if (message === "current server owner authorization is required") {
+            // The store's removal answers the two refusals in its own words, which the client does
+            // not rewrite.
+            if (Plain.storeRefusal(message) === "owner") {
                 return Plain.ownerOnlySentence
             }
-            if (message === "marketplace owner setup is ambiguous; trusted local setup is required") {
+            if (Plain.storeRefusal(message) === "set-up") {
                 return Plain.setUpSentence
             }
             if (message.indexOf("The extension cannot be uninstalled right now:") === 0) {

@@ -27,6 +27,12 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     flickableDirection: Flickable.VerticalFlick
 
+    // Whether the group has the answers that add rows or change their height. A group whose rows
+    // come with answers says false until they are in, so that a wanted row is brought into sight
+    // where it will stay, not where it was before the rows above it came. A group that waits
+    // for nothing leaves it true.
+    property bool settled: true
+
     // Brings a row into sight and lights it for a moment. False when the group has no such row
     // showing.
     function reveal(name) {
@@ -34,11 +40,34 @@ Flickable {
         if (row === null || row.shown === false) {
             return false
         }
+        // A row that has just shown, or rows above it that have, are placed only when the window
+        // is next drawn: place everything now, so the row's place is where it will be.
+        layOut(column)
         var top = row.mapToItem(column, 0, 0).y
         var most = Math.max(0, contentHeight - height)
         contentY = Math.max(0, Math.min(most, top - 90))
         row.flash()
         return true
+    }
+    // Places the rows of every column inside `item`, the innermost first, since a column's height
+    // is known only once its own rows are placed.
+    function layOut(item) {
+        var kids = item.children
+        for (var i = 0; i < kids.length; ++i) {
+            layOut(kids[i])
+        }
+        if (typeof item.forceLayout === "function") {
+            item.forceLayout()
+        }
+    }
+    // A row that can be brought into sight now: it shows, it has its height, and its group has
+    // the answers it waits for.
+    function rowReady(name) {
+        if (!settled) {
+            return false
+        }
+        var row = find(body, "setting:" + name)
+        return row !== null && row.shown !== false && row.height > 0
     }
     function find(item, wanted) {
         if (item.objectName === wanted) {
@@ -53,21 +82,26 @@ Flickable {
         }
         return null
     }
-    // Brings a row into sight as soon as it shows. A row that waits for the server's answer is
-    // not there yet when its group is opened; a row that only shows after a choice made
-    // elsewhere may never be. So: the row itself the moment it shows, or, once it has had its
-    // chance, the row that brings it out (`instead`). Gives up after a few seconds.
+    // Brings a row into sight once it is there to stay. A row that waits for the server's answer
+    // is not there yet when its group is opened, and rows above it may still come with answers
+    // of their own; a row that only shows after a choice made elsewhere may never be. So: the
+    // row itself once it shows and its group is settled, or, once it has had its chance, the row
+    // that brings it out (`instead`). It is brought into sight once, and the wait gives up after
+    // five seconds. The person's own scroll, or another row wanted, ends it.
     property string wantedRow: ""
     property string wantedInstead: ""
     property int wantedTries: 0
+    property double wantedSince: 0
+    readonly property int wantLimit: 5000
     function want(name, instead) {
         wantedRow = ""
-        if (reveal(name)) {
+        if (rowReady(name) && reveal(name)) {
             return true
         }
         wantedRow = name
         wantedInstead = instead || ""
         wantedTries = 0
+        wantedSince = Date.now()
         return false
     }
     // The person has taken the pane somewhere themselves: do not move it under their hands.
@@ -80,9 +114,9 @@ Flickable {
         running: root.wantedRow !== "" && root.visible
         onTriggered: {
             root.wantedTries += 1
-            if (root.reveal(root.wantedRow)
-                    || (root.wantedTries >= 6 && root.wantedInstead !== "" && root.reveal(root.wantedInstead))
-                    || root.wantedTries >= 40) {
+            if ((root.rowReady(root.wantedRow) && root.reveal(root.wantedRow))
+                    || (root.wantedTries >= 6 && root.wantedInstead !== "" && root.rowReady(root.wantedInstead) && root.reveal(root.wantedInstead))
+                    || Date.now() - root.wantedSince >= root.wantLimit) {
                 root.wantedRow = ""
             }
         }

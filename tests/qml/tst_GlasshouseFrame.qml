@@ -103,6 +103,37 @@ TestCase {
         function runScan(forceMetadata) {}
         function startPlayback(mediaId, fileId) {}
         function startEpisodePlayback(mediaId, episodeId) {}
+
+        // Who is signed in, as the client tells it: by default the person who runs the server,
+        // so the first start is the first page after a gate.
+        property string homeRole: "owner"
+        property string activeProfileType: "account"
+        property string activeProfileId: "profile-1"
+        property var capabilities: ["settings_manage", "extensions_manage", "server_admin"]
+        signal sessionStateChanged()
+        signal profileSelected(string profileId)
+
+        // What the frame's install store reads and calls. Every call is counted; nothing answers
+        // by itself: a test ends a ticket with requestFinished.
+        property bool marketplaceInstallationLoading: false
+        property string marketplaceInstallationNotice: ""
+        property var marketplaceInstallation: null
+        property var marketplaceInstallationLastGood: null
+        property var marketplaceInstallTargets: null
+        property bool marketplaceInstallationHasOriginalStart: false
+        property var marketplaceSearchResults: []
+        property var extensionsInstalled: []
+        property var extensionsStatusItems: []
+        signal marketplaceInstallationViewChanged()     // marketplaceInstallationChanged is the property's own
+        property int targetFetches: 0
+        property int installReads: 0
+        function fetchMarketplaceInstallTargets(extensionId, after) { targetFetches += 1 }
+        function fetchMarketplaceDirectInstallTargets(after) { targetFetches += 1 }
+        function fetchCurrentMarketplaceInstallation() { installReads += 1 }
+        function pollMarketplaceInstallation() { installReads += 1 }
+        // An add-on from a list, which needs no owner: counted, never answered by itself.
+        property int sourceInstalls: 0
+        function installExtensionSource(url, path) { sourceInstalls += 1 }
     }
     QtObject {
         id: sessionManager
@@ -170,6 +201,25 @@ TestCase {
             objectName: "settingsPage"
             readonly property string searchPlaceholder: "Search settings"
             readonly property string searchQuery: lastSearch
+            // The rows asked for, each with what was true at that moment.
+            property var rowsOpened: []
+            function openRow(rowName) {
+                rowsOpened = rowsOpened.concat([{ row: rowName, depth: stackView ? stackView.depth : -1,
+                                                  shown: stackView ? stackView.visible : false }])
+                return testCase.rowAnswer
+            }
+        }
+    }
+    // What the stand-in Settings page answers when a row is asked for: false, as the real page
+    // answers for a row in a group the person may not see.
+    property bool rowAnswer: true
+    // The add-on store's page, by its name and its store.
+    Component {
+        id: storePage
+        Page {
+            objectName: "communityMarketplaceView"
+            property var filter: null
+            readonly property QtObject store: QtObject {}
         }
     }
     Component { id: playerPage; Page { objectName: "playerView" } }
@@ -222,7 +272,7 @@ TestCase {
     readonly property var standIns: ({
         "connect": connectPage, "setup": setupPage, "library": libraryPage, "live": livePage,
         "find_media": findPage, "acquisition": downloadsPage, "extensions": addonsPage,
-        "settings": settingsPage, "player": playerPage, "addon": controlPage
+        "settings": settingsPage, "player": playerPage, "addon": controlPage, "store": storePage
     })
 
     Component {
@@ -258,6 +308,20 @@ TestCase {
         sessionManager.controlPlaneCleared = 0
         playerController.begun = 0
         playerController.ended = 0
+        apiClient.homeRole = "owner"
+        apiClient.activeProfileType = "account"
+        apiClient.activeProfileId = "profile-1"
+        apiClient.capabilities = ["settings_manage", "extensions_manage", "server_admin"]
+        apiClient.marketplaceInstallationLoading = false
+        apiClient.marketplaceInstallationNotice = ""
+        apiClient.marketplaceInstallation = null
+        apiClient.marketplaceInstallationLastGood = null
+        apiClient.marketplaceInstallTargets = null
+        apiClient.targetFetches = 0
+        apiClient.installReads = 0
+        apiClient.sourceInstalls = 0
+        apiClient.marketplaceInstallationHasOriginalStart = false
+        rowAnswer = true
         libraryModel.searchQuery = ""
         libraryModel.setItems([])
     }
@@ -2075,7 +2139,6 @@ TestCase {
     function test_the_sign_in_page_is_the_welcome_page() {
         var frame = makeFrame()
         compare(frame.defaultPageSources.connect, "welcome/WelcomePage.qml")
-        compare(frame.defaultPageSources.setup, "../views/InitialHomeView.qml")    // the first-run page stays classic
         compare(frame.defaultPageSources.player, "player/PlayerPage.qml")
         var warmed = frame.pagesToWarm.map(function(url) { return String(url) })
         verify(warmed.some(function(url) { return url.endsWith("/glasshouse/welcome/WelcomePage.qml") }),
@@ -2217,12 +2280,13 @@ TestCase {
         mouseClick(testWindow, frame.width / 2, 16)
         compare(page.presses, 1)
 
-        // Only over the sign-in page: the first-run page starts below the strip, and no strip is there.
+        // Over the other pages that take the whole window (here a film) the pages start below the
+        // strip, and no drag strip is there.
         apiClient.authToken = "by-hand"
         frame.navigationStack.clear()
-        frame.navigationStack.push(setupPage, { stackView: frame.navigationStack })
+        frame.navigationStack.push(playerPage, { stackView: frame.navigationStack })
         settle(frame)
-        compare(frame.topName, "marketplaceSetupView")
+        compare(frame.topName, "playerView")
         compare(pages.y, 32)
         verify(!drag.visible)
         // Off the Mac (no title bar over the frame) there is no strip at all.
@@ -2253,8 +2317,9 @@ TestCase {
             session: testCase.welcomeSession
             discovery: testCase.welcomeDiscovery
             online: testCase.welcomeOnline
-            // The first-run page the page opens after a sign-in, by its name: the classic one would
-            // ask the frame's stand-in client for what it lacks.
+            // The first page the store opens after a sign-in on a stack with no frame, by its name.
+            // In the frame the frame decides it, so this is never pushed here: a test that sees it
+            // knows the store went past the frame.
             Component.onCompleted: store.setupPage = testCase.setupStandIn
         }
     }
@@ -2408,7 +2473,7 @@ TestCase {
         moment.triggered()
         settle(frame)
         compare(frame.topName, "marketplaceSetupView")
-        verify(frame.topItem.note === undefined, "the page's own first-run page")
+        verify(frame.topItem.note !== undefined, "the frame's own first page, not the Welcome store's setupPage")
         compare(frame.navigationStack.depth, 1)
         compare(Object.keys(frame.stacks).length, 1)
         compare(counter.setups, 1)
@@ -2636,5 +2701,603 @@ TestCase {
         mouseClick(child(frame, "navigation_settings"))
         settle(frame)
         verify(!search.visible)
+    }
+
+    // ---- the add-on store ----
+
+    // Asked for from another place: the Add-ons place opens with the list first and the store
+    // over it, the list never in sight on the way; Back leads to the list, then to where the
+    // person was, as it was left.
+    function test_the_store_opens_in_the_add_ons_place_from_elsewhere_and_never_shows_the_list() {
+        var pages = Object.assign({}, standIns, { "extensions": countedListPage })
+        var frame = makeFrame(pages)
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        frame.open("find_media")
+        settle(frame)
+        var find = frame.topItem
+        listReads = 0
+
+        frame.openStore({ kind: "connector", capability: "indexer.registry", label: "Indexer connectors", extra: "not handed" })
+        compare(listReads, 0, "the list read in the same turn")
+        settle(frame)
+        compare(listReads, 0, "the list came into sight on the way")
+        compare(frame.current, "extensions")
+        compare(frame.navigationStack.depth, 3)
+        compare(addOnsPages(frame), "destinationBase,extensionsView,communityMarketplaceView")
+        var store = frame.topItem
+        verify(store.stackView === frame.navigationStack, "the store was not handed its own stack")
+        compare(JSON.stringify(store.filter), JSON.stringify({ kind: "connector", capability: "indexer.registry", label: "Indexer connectors" }))
+        compare(frame.lit, "extensions")
+        verify(child(frame, "navigation_extensions").selected)
+
+        var back = child(frame, "glasshouseBack")
+        mouseClick(back)
+        settle(frame)
+        compare(frame.topName, "extensionsView")
+        compare(listReads, 1)
+        mouseClick(back)
+        tryCompare(frame, "current", "find_media")
+        settle(frame)
+        verify(frame.topItem === find)
+        verify(frame.stacks["extensions"] === undefined)
+    }
+
+    // A filter is handed as plain strings, and no filter is the empty one.
+    function test_the_store_is_handed_a_plain_filter() {
+        var frame = frameOnHome()
+        frame.openStore()
+        settle(frame)
+        compare(JSON.stringify(frame.topItem.filter), JSON.stringify({ kind: "", capability: "", label: "" }))
+        frame.open("home")
+        settle(frame)
+        frame.openStore({ kind: 7, capability: null, label: undefined })
+        settle(frame)
+        compare(JSON.stringify(frame.topItem.filter), JSON.stringify({ kind: "7", capability: "", label: "" }))
+    }
+
+    // The store already over the list and asked for again without a filter: shown as it was left,
+    // not built again, from elsewhere and in sight alike.
+    function test_the_store_already_open_is_shown_as_it_was() {
+        var frame = frameOnHome()
+        frame.openStore({})
+        settle(frame)
+        var store = frame.topItem
+        store.note = "scrolled to the third group"
+        frame.open("find_media")
+        settle(frame)
+
+        frame.openStore()
+        settle(frame)
+        compare(frame.current, "extensions")
+        verify(frame.topItem === store, "the store was built again")
+        compare(store.note, "scrolled to the third group")
+        compare(frame.navigationStack.depth, 3)
+
+        frame.openStore({ label: "only a label" })
+        settle(frame)
+        verify(frame.topItem === store)
+        compare(frame.navigationStack.depth, 3)
+    }
+
+    // With a filter the store shown is replaced in one step, over the same list; from elsewhere
+    // with a page left over the store, the place is taken back to its list first.
+    function test_the_store_with_a_filter_replaces_the_one_shown() {
+        var frame = frameOnHome()
+        frame.open("extensions")
+        settle(frame)
+        var stack = frame.navigationStack
+        var list = frame.topItem
+        frame.openStore()
+        settle(frame)
+        var first = frame.topItem
+        compare(stack.depth, 3)
+
+        frame.openStore({ kind: "connector", capability: "indexer.registry", label: "Indexer connectors" })
+        settle(frame)
+        verify(frame.navigationStack === stack)
+        compare(stack.depth, 3)
+        verify(stack.get(1, StackView.DontLoad) === list, "the list was built again")
+        verify(frame.topItem !== first)
+        compare(frame.topItem.filter.kind, "connector")
+
+        // An add-on's page over the store, the person elsewhere, a store of another kind asked for.
+        stack.push(controlPage, { stackView: stack, extensionId: "elixir.modules.debrid" })
+        settle(frame)
+        compare(stack.depth, 4)
+        frame.open("home")
+        settle(frame)
+        frame.openStore({ kind: "provider" })
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(addOnsPages(frame), "destinationBase,extensionsView,communityMarketplaceView")
+        verify(stack.get(1, StackView.DontLoad) === list)
+        compare(frame.topItem.filter.kind, "provider")
+        mouseClick(child(frame, "glasshouseBack"))
+        settle(frame)
+        verify(frame.topItem === list)
+    }
+
+    // Signed out, the store asked for does what the Add-ons entry does: the sign-in page, or the
+    // wait for a kept sign-in, which then opens Add-ons.
+    function test_the_store_asked_for_while_signed_out_shows_the_sign_in_page() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = true
+        frame.openStore({ kind: "connector" })
+        wait(50)
+        verify(frame.topItem === settings)
+        compare(apiClient.refreshes, 1)
+        compare(frame.openWhenSignedIn, "extensions")
+        apiClient.authToken = "token-again"
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.topName, "extensionsView")
+
+        frame.open("settings")
+        settle(frame)
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = false
+        frame.openStore()
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.current, "home")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    // The frame alone tells the install store that the store's page is in sight, from what is
+    // on top; the store's page binds nothing.
+    function test_the_frame_tells_the_install_store_when_the_store_is_in_sight() {
+        var frame = frameOnHome()
+        var installs = frame.installs
+        verify(installs !== null && installs !== undefined)
+        var seen = []
+        installs.storeInSightChanged.connect(function() { seen.push(installs.storeInSight) })
+        verify(!installs.storeInSight)                       // Home
+
+        frame.openStore()
+        settle(frame)
+        verify(installs.storeInSight)
+        frame.open("find_media")
+        settle(frame)
+        verify(!installs.storeInSight)
+        frame.open("extensions")
+        settle(frame)
+        verify(installs.storeInSight)
+
+        var stack = frame.navigationStack
+        stack.push(controlPage, { stackView: stack, extensionId: "elixir.modules.debrid" })
+        settle(frame)
+        verify(!installs.storeInSight)                       // an add-on's page over it
+        stack.pop()
+        settle(frame)
+        verify(installs.storeInSight)                        // Back to it
+
+        // One store replaced by another: never false while a store is on top.
+        seen = []
+        frame.openStore({ kind: "connector" })
+        settle(frame)
+        verify(installs.storeInSight)
+        compare(seen.indexOf(false), -1, "the store was said out of sight while one was on top")
+
+        // Two stores on the stack, one under an add-on's page: only what is on top counts.
+        stack.push(controlPage, { stackView: stack, extensionId: "elixir.modules.debrid" })
+        settle(frame)
+        verify(!installs.storeInSight)
+        stack.push(storePage, { stackView: stack, filter: { kind: "", capability: "", label: "" } })
+        settle(frame)
+        verify(installs.storeInSight)
+        stack.pop()
+        settle(frame)
+        verify(!installs.storeInSight)
+        stack.pop()
+        settle(frame)
+        verify(installs.storeInSight)
+        stack.pop()                                          // the store itself goes: the list
+        settle(frame)
+        compare(frame.topName, "extensionsView")
+        verify(!installs.storeInSight)
+
+        // A page by the store's name without a store is not the store.
+        stack.push(marketplacePage, { stackView: stack })
+        settle(frame)
+        verify(!installs.storeInSight)
+    }
+
+    // ---- installing ----
+
+    readonly property var subtitleRequest: ({ kind: "store", extensionId: "sample.subtitle-finder", releaseId: "release-1",
+                                              name: "Subtitle Finder", publisher: "Sample Works", version: "1.2.0",
+                                              downloadUrl: "", packagePath: "", previewId: "" })
+    function installSheetOf(frame) {
+        var slot = child(frame, "installSheetSlot")
+        return slot.item
+    }
+    // Ends the newest ticket the store waits for, as failed.
+    function failLastTicket() {
+        var ticket = apiClient.lastTicket
+        apiClient.requestFinished(ticket, false, { ticket: ticket, ok: false,
+            failures: [{ endpoint: "/api/v1/marketplace/install", message: "The server could not be reached.", followUp: false }] })
+    }
+
+    function test_open_install_opens_the_sheet_once() {
+        var frame = frameOnHome()
+        verify(installSheetOf(frame) === null, "the sheet was built before it was wanted")
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        verify(sheet !== null)
+        compare(String(sheet.objectName), "installSheet")
+        tryCompare(sheet, "opened", true)
+        verify(frame.installs.sheetOpen)
+        compare(frame.installs.kind, "store")
+        compare(frame.installs.name, "Subtitle Finder")
+        compare(apiClient.targetFetches, 1)
+        var shows = 0
+        sheet.aboutToShow.connect(function() { shows += 1 })
+        verify(frame.openInstall(subtitleRequest))           // pressed again: the same sheet, nothing new sent
+        verify(installSheetOf(frame) === sheet)
+        compare(shows, 0)
+        compare(apiClient.targetFetches, 1)
+    }
+
+    function test_open_install_while_one_runs_shows_the_running_one() {
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        failLastTicket()
+        // The client still holds a start it sent and never confirmed, so the install stays.
+        apiClient.marketplaceInstallationHasOriginalStart = true
+        sheet.close()
+        tryCompare(sheet, "opened", false)
+        verify(frame.installs.unfinished, "the install is not under way any more: " + frame.installs.state)
+
+        var other = Object.assign({}, subtitleRequest, { extensionId: "sample.other", name: "Other Thing" })
+        verify(frame.openInstall(other))
+        tryCompare(sheet, "opened", true)
+        compare(frame.installs.name, "Subtitle Finder")      // the running one
+        compare(frame.installs.notice, frame.installs.words.oneAtATime)
+        compare(apiClient.targetFetches, 1)
+    }
+
+    function test_see_install_reads_once() {
+        var frame = frameOnHome()
+        verify(!frame.seeInstall(), "nothing to see")
+        verify(installSheetOf(frame) === null)
+        compare(apiClient.installReads, 0)
+
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        failLastTicket()
+        // The client still holds a start it sent and never confirmed, so the install stays.
+        apiClient.marketplaceInstallationHasOriginalStart = true
+        sheet.close()
+        tryCompare(sheet, "opened", false)
+        apiClient.installReads = 0
+
+        verify(frame.seeInstall())
+        tryCompare(sheet, "opened", true)
+        compare(apiClient.installReads, 1)
+        wait(50)
+        compare(apiClient.installReads, 1)
+    }
+
+    function test_open_install_for_a_refused_person_opens_no_sheet() {
+        apiClient.homeRole = "member"
+        var frame = makeFrame()
+        compare(frame.topName, "homeView")
+        var refusals = []
+        frame.installs.refused.connect(function(kind) { refusals.push(kind) })
+        verify(!frame.openInstall(subtitleRequest))
+        compare(refusals, ["owner"])
+        var sheet = installSheetOf(frame)
+        verify(sheet === null || !sheet.visible, "a sheet opened for someone refused")
+        compare(apiClient.targetFetches, 0)
+    }
+
+    // A store row pressed by someone the install store refuses, while an add-on from a list (which
+    // needs no owner) is still being installed: no sheet, though an install is unfinished.
+    function test_a_store_press_refused_while_a_list_install_runs_opens_no_sheet() {
+        apiClient.homeRole = "member"
+        var frame = makeFrame()
+        compare(frame.topName, "homeView")
+        verify(frame.openInstall({ kind: "list", extensionId: "sample.list", name: "List Thing",
+                                   downloadUrl: "https://example.invalid/x.zip" }))
+        compare(apiClient.sourceInstalls, 1)
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        sheet.close()
+        tryCompare(sheet, "visible", false)
+        verify(frame.installs.unfinished, "the list install is still under way: " + frame.installs.state)
+        var refusals = []
+        frame.installs.refused.connect(function(kind) { refusals.push(kind) })
+        verify(!frame.openInstall(subtitleRequest), "the refused press opened the sheet on the list install")
+        compare(refusals, ["owner"])
+        verify(!installSheetOf(frame).visible, "a sheet opened for someone refused")
+        compare(frame.installs.kind, "list")
+        compare(apiClient.targetFetches, 0)
+    }
+
+    // The sheet is centred on the frame's own layer, which fills the frame; the sheet itself is
+    // drawn in the window's overlay.
+    function test_install_sheet_is_centred_on_the_frames_layer() {
+        var frame = frameOnHome()
+        var layer = child(frame, "installSheets")
+        compare(layer.width, frame.width)
+        compare(layer.height, frame.height)
+        compare(layer.x, 0)
+        compare(layer.y, 0)
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        verify(sheet.parent === layer)
+        tryCompare(sheet, "opened", true)
+        compare(Math.round(sheet.x + sheet.width / 2), Math.round(layer.width / 2))
+    }
+
+    // Throwing every page away starts the install store anew, after every old place is hidden.
+    function test_reset_all_starts_the_install_store_anew() {
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        var homeShownAtForget = []
+        frame.installs.forgetTyped.connect(function() { homeShownAtForget.push(home.visible) })
+
+        frame.resetAll(true)
+        verify(homeShownAtForget.length >= 1, "the install store was not started anew")
+        compare(homeShownAtForget[0], false, "the store was started anew before the old places were hidden")
+        compare(frame.installs.kind, "")
+        compare(frame.installs.state, "idle")
+        verify(!frame.installs.sheetOpen)
+        tryCompare(sheet, "opened", false)
+    }
+
+    // The real order of a restore after a renewal that got no answer: the sign-in goes first, and
+    // the install is forgotten then, by the install store itself; the sign-in comes back and the
+    // restore follows, which changes nothing more about the install, and the person who runs the
+    // server gets the first start.
+    function test_a_restore_after_an_unanswered_renewal_forgets_the_install_at_the_sign_in_loss() {
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        var forgotten = []
+        frame.installs.forgetTyped.connect(function() { forgotten.push(apiClient.authToken === "" ? "signed out" : "signed in") })
+
+        apiClient.hasRefreshToken = true
+        apiClient.signInKeptUnanswered = true
+        apiClient.authToken = ""
+        compare(forgotten.length >= 1 ? forgotten[0] : "", "signed out", "the install was not forgotten at the sign-in's loss")
+        compare(frame.installs.kind, "")
+        compare(frame.installs.state, "idle")
+        verify(!frame.installs.sheetOpen)
+        tryCompare(sheet, "visible", false)
+
+        apiClient.signInKeptUnanswered = false
+        apiClient.authToken = "token"
+        apiClient.sessionRestored()
+        tryCompare(frame, "topName", "marketplaceSetupView")
+        compare(frame.installs.kind, "")
+        compare(frame.installs.state, "idle")
+        verify(!frame.installs.sheetOpen)
+        verify(!sheet.visible && !sheet.opened, "the sheet came back")
+        compare(apiClient.targetFetches, 1, "nothing was asked for again")
+        apiClient.hasRefreshToken = false
+    }
+
+    // "Open it" in the sheet opens the add-on's page through the frame.
+    function test_open_it_in_the_sheet_opens_the_add_ons_page() {
+        var frame = frameOnHome()
+        frame.installs.openAddonAsked("elixir.modules.debrid")
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.topName, "extensionControlView")
+        compare(frame.topItem.extensionId, "elixir.modules.debrid")
+    }
+
+    // ---- the first start and the road to a row of Settings ----
+
+    function test_someone_who_does_not_run_the_server_never_sees_the_first_start_data() {
+        return [
+            { tag: "a member", role: "member", type: "account", rights: ["settings_manage", "extensions_manage", "server_admin"] },
+            { tag: "an admin", role: "admin", type: "account", rights: ["settings_manage", "extensions_manage", "server_admin"] },
+            { tag: "a managed profile of the owner", role: "owner", type: "managed", rights: ["settings_manage", "extensions_manage", "server_admin"] },
+            { tag: "the owner without every right", role: "owner", type: "account", rights: ["settings_manage", "extensions_manage"] },
+            { tag: "nobody known yet", role: "", type: "", rights: [] }
+        ]
+    }
+    function test_someone_who_does_not_run_the_server_never_sees_the_first_start(data) {
+        apiClient.homeRole = data.role
+        apiClient.activeProfileType = data.type
+        apiClient.capabilities = data.rights
+        var frame = makeFrame()
+        compare(frame.topName, "homeView")
+        compare(frame.topItem.sectionFilter, "all")
+        var setups = countSetups(frame)
+        apiClient.sessionRestored()                          // a gate again
+        settle(frame)
+        compare(frame.topName, "homeView")
+        frame.resetAll(true)
+        settle(frame)
+        compare(frame.topName, "homeView")
+        compare(setups.setups, 0)
+        verify(!frame.covered)
+    }
+
+    function test_the_first_start_is_the_new_card() {
+        var frame = makeFrame()
+        compare(frame.defaultPageSources.setup, "addons/FirstStartPage.qml")
+        compare(frame.defaultPageSources.store, "addons/StorePage.qml")
+        compare(frame.topName, "marketplaceSetupView")       // the owner, after a gate
+        verify(frame.firstStartWanted())
+        apiClient.capabilities = ["settings_manage", "server_admin"]
+        verify(!frame.firstStartWanted())
+    }
+
+    // The first start runs from the window's very top, under the window's own buttons, as the
+    // sign-in page does, and the strip there still moves the window.
+    function test_the_first_start_takes_the_whole_window_from_the_top() {
+        var frame = makeFrame()
+        frame.titleBarInset = 32
+        compare(frame.topName, "marketplaceSetupView")
+        verify(frame.covered)
+        var pages = child(frame, "glasshousePages")
+        compare(pages.x, 0)
+        compare(pages.y, 0)
+        compare(pages.height, frame.height)
+        verify(child(frame, "glasshouseTitleDrag").visible)
+        verify(!child(frame, "glasshouseSidebar").visible)
+        verify(!child(frame, "glasshouseToolbar").visible)
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(pages.y, Glasshouse.Tokens.toolbarH)
+        verify(!child(frame, "glasshouseTitleDrag").visible)
+    }
+
+    function test_open_settings_at_a_row_opens_settings_with_that_row() {
+        var frame = withRebuiltSettings()
+        // From Home: Settings comes into sight, and its page opens the row once.
+        verify(frame.openSettingsAt("sources.store"))
+        settle(frame)
+        compare(frame.current, "settings")
+        var page = frame.topItem
+        compare(page.rowsOpened.length, 1)
+        compare(page.rowsOpened[0].row, "sources.store")
+        verify(page.rowsOpened[0].shown, "the row was asked for before Settings was in sight")
+
+        // Settings deep and out of sight: back to its first page while hidden, then shown.
+        var stack = frame.navigationStack
+        stack.push(countedDeepPage, { stackView: stack })
+        settle(frame)
+        var deep = frame.topItem
+        frame.open("home")
+        settle(frame)
+        deep.shownTimes = 0
+        verify(frame.openSettingsAt("sources.store"))
+        settle(frame)
+        compare(deep.shownTimes, 0, "the page over Settings came into sight on the way")
+        verify(frame.topItem === page)
+        compare(page.rowsOpened.length, 2)
+        compare(page.rowsOpened[1].depth, 2)
+
+        // Settings in sight with a page over it: its own Back to the first page, then the row.
+        stack.push(advancedPage, { stackView: stack })
+        settle(frame)
+        verify(frame.openSettingsAt("sources.store"))
+        settle(frame)
+        verify(frame.topItem === page)
+        compare(page.rowsOpened.length, 3)
+
+        // A group the person may not see: Settings opens, and the answer is false. (A row the
+        // person may not see in a group they can see still answers true: its group opens.)
+        rowAnswer = false
+        frame.open("home")
+        settle(frame)
+        verify(!frame.openSettingsAt("sources.store"))
+        settle(frame)
+        compare(frame.current, "settings")
+        compare(page.rowsOpened.length, 4)
+
+        // Signed out: the sign-in page, and false.
+        frame.open("home")
+        settle(frame)
+        apiClient.authToken = ""
+        verify(!frame.openSettingsAt("sources.store"))
+        tryCompare(frame, "topName", "connectView")
+    }
+    // After the road to a row the keyboard is on the Settings page itself, never on the page
+    // left behind, which is out of sight: typed keys would go nowhere the person can see.
+    function test_open_settings_at_a_row_gives_the_settings_page_the_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = withRebuiltSettings()
+        var home = frame.topItem
+        home.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", home)
+        verify(frame.openSettingsAt("sources.store"))
+        settle(frame)
+        var page = frame.topItem
+        compare(page.objectName, "settingsPage")
+        verify(!home.visible)
+        tryCompare(testWindow, "activeFocusItem", page)          // the Settings page holds the keyboard
+
+        // From Settings' own page over it, and for a row in a group the person may not see.
+        frame.navigationStack.push(advancedPage, { stackView: frame.navigationStack })
+        settle(frame)
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        verify(frame.openSettingsAt("sources.store"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page)
+        frame.open("home")
+        settle(frame)
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        rowAnswer = false
+        verify(!frame.openSettingsAt("sources.store"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page)
+    }
+    Component {
+        id: countedDeepPage
+        Page {
+            objectName: "advancedExtensionsView"
+            property int shownTimes: 0
+            onVisibleChanged: if (visible) shownTimes += 1
+        }
+    }
+
+    // After a sign-in the frame decides the first page: the first start for the person who runs
+    // the server, the library for everyone else, who never sees the first start. The real
+    // Welcome page in the frame, signed in by hand. (A stack with no frame keeps the Welcome
+    // store's own first page: tst_GlasshouseWelcomeStore holds that.)
+    function test_after_a_sign_in_the_frame_decides_the_first_page_data() {
+        return [
+            { tag: "the person who runs the server", role: "owner", top: "marketplaceSetupView", setups: 1 },
+            { tag: "anyone else", role: "member", top: "homeView", setups: 0 }
+        ]
+    }
+    function test_after_a_sign_in_the_frame_decides_the_first_page(data) {
+        failOnWarning(/./)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        apiClient.homeRole = data.role
+        standWelcome({ baseUrl: "http://192.0.2.10:44301", email: "sam@example.test" })
+        apiClient.authToken = ""
+        mirrored = true
+        var frame = makeFrame(Object.assign({}, standIns, { connect: realWelcomePage }))
+        var page = frame.topItem
+        compare(page.objectName, "connectView")
+        cardShows(page)
+        var counter = countSetups(frame)
+        var input = textInputOf(findChild(page, "connectAccountPassword"))
+        page.card.reveal(input)
+        waitForRendering(page)
+        mouseClick(input)
+        verify(input.activeFocus, "the password field has the keyboard")
+        keyClick("l"); keyClick("a"); keyClick("m"); keyClick("p")
+        keyClick(Qt.Key_Return)
+        var out = welcomeClient.outstanding("signIn")
+        compare(out.length, 1)
+        verify(welcomeClient.signInWorks(out[0]))
+        welcomeClient.deliver()
+        var moment = findChild(page, "signedInMoment")
+        tryCompare(moment, "running", true)
+        moment.stop()
+        moment.triggered()
+        settle(frame)
+        compare(frame.topName, data.top)
+        compare(frame.navigationStack.depth, 1)
+        compare(counter.setups, data.setups)
+        if (data.top === "homeView") {
+            compare(frame.topItem.sectionFilter, "all")
+            verify(!frame.covered)
+        } else {
+            verify(frame.topItem.note !== undefined, "the frame's own first page")
+        }
+        compare(welcomeClient.called("fetchLibrary"), 1)
+        leaveWelcome(frame)
     }
 }

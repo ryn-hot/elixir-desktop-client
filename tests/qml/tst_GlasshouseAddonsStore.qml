@@ -1050,6 +1050,31 @@ TestCase {
         compare(store.state, "notOwner")
         compare(count("status"), before + 1)
     }
+    // The store's own removal answers the two refusals in its own words: the card says them
+    // plainly and the store reads once, as for any other refusal.
+    function test_a_store_removal_refused_in_its_own_words_says_so_and_reads_once_data() {
+        return [
+            { tag: "not the owner", refuse: "refuseNotOwner", state: "notOwner",
+              words: "Could not remove it. Only the person who runs this server can do that." },
+            { tag: "the server not set up", refuse: "refuseOwnerNotTold", state: "ownerNotTold",
+              words: "Could not remove it. This server needs setting up on its own computer before this can be changed. Ask the person who runs it." }
+        ]
+    }
+    function test_a_store_removal_refused_in_its_own_words_says_so_and_reads_once(data) {
+        shown()
+        verify(store.remove(ids().torrentio))
+        apiClient[data.refuse]("storeUninstall")
+        // The client reads the status under the press's ticket.
+        apiClient.statusArrives(apiClient.sampleStatus())
+        pass()
+        compare(row(ids().torrentio).error, data.words)
+        compare(store.readKind, "afterRefusal")
+        var before = count("status")
+        apiClient[data.refuse]("status")
+        pass()
+        compare(store.state, data.state)
+        compare(count("status"), before)
+    }
 
     // ---- the summary ----
 

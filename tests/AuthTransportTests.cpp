@@ -622,6 +622,265 @@ const QStringList kAddOnSlotSignals{
     "extensionsReconcileRunChanged", "extensionsDesiredBlueprintsChanged",
     "extensionsStatusSummaryChanged", "extensionControlSurfaceChanged",
 };
+
+// ---- for the store pages' calls ----
+
+const QByteArray kCurrentInstallPath = "/api/v1/marketplace/installations/current";
+const QByteArray kInstallPath = QByteArray("/api/v1/marketplace/installations/") + kMarketplaceOperationId.toUtf8();
+const QByteArray kStoreSettingsPath = "/api/v1/marketplace/settings";
+
+// A store server for one install, walked as the server walks it: the search finds one card, its
+// targets offer a new copy, a start is taken, the review asks for one key, and each decision moves
+// the phase on. Every decision's request is kept, in the order it came.
+class StoreWorld {
+public:
+    StoreWorld() {
+        targets.insert("review_available", true);
+        server.setHandler([this](const HttpRequest &request) { return answer(request); });
+        started = server.start();
+    }
+
+    FakeHttpServer server;
+    bool started = false;
+    QJsonObject targets = marketplaceTargetResponse();
+    QJsonObject operation = marketplaceOperationResponse();
+    QList<QJsonObject> actions;
+    bool holdsAnInstall = true;     // false: the current install read answers that there is none
+    int statusCode = 200;           // the answer to an install read
+    int statusDelay = 0;
+    bool statusExtraField = false;  // an install read answers a view with one field too many
+    int actionCode = 200;           // other than 200: a decision is answered so, and changes nothing
+    bool setUpRejected = false;     // a set-up is answered "rejected" and the set-up stays offered
+    int settingsDelay = 0;
+    int targetsCode = 200;          // other than 200: a targets read is answered so
+    bool receiptBroken = false;     // a decision's receipt names another request than the one sent
+
+    HttpResponse answer(const HttpRequest &request) {
+        const QByteArray &path = request.path;
+        if (path == "/api/v1/marketplace/search") {
+            return marketplaceQueryAccepted();
+        }
+        if (path.startsWith("/api/v1/marketplace/search/")) {
+            return {200, jsonBody(marketplaceSearchResponse()), 0};
+        }
+        if (path == "/api/v1/marketplace/install/targets") {
+            if (targetsCode != 200) {
+                return {targetsCode, R"({"code":"internal","message":"targets failed"})", 0};
+            }
+            return {200, jsonBody(targets), 0};
+        }
+        if (path == kStoreSettingsPath) {
+            return {200, jsonBody(marketplaceResponse(3)), settingsDelay};
+        }
+        if (path == "/api/v1/marketplace/connection/retry") {
+            return {200, jsonBody(QJsonObject{{"schema_version", 1}, {"requested", true}}), 0};
+        }
+        if (path == "/api/v1/auth/logout") {
+            return {200, "{}", 0};
+        }
+        if (path == QByteArray("/api/v1/profiles/") + kSecondProfileId.toUtf8() + "/select") {
+            return {200, jsonBody(sessionResponse(kSecondProfileId, "Guest", 2)), 0};
+        }
+        if (path == "/api/v1/marketplace/installations" && request.method == "POST") {
+            const QJsonObject start = QJsonDocument::fromJson(request.body).object();
+            operation.insert("initial_request", start);
+            marketplaceReview(operation);
+            marketplacePhase(operation, "awaiting_approval", QJsonArray{"approve", "cancel"});
+            operation.insert("latest_action", QJsonValue::Null);
+            return {200, jsonBody(QJsonObject{{"schema_version", 1}, {"operation_id", kMarketplaceOperationId}}), 0};
+        }
+        if (request.method == "POST" && path.endsWith("/actions")) {
+            const QJsonObject action = QJsonDocument::fromJson(request.body).object().value("request").toObject();
+            actions.append(action);
+            if (actionCode != 200) {
+                return {actionCode, R"({"code":"unavailable","message":"try later"})", 0};
+            }
+            const QString kind = action.value("action").toString();
+            QString status = QStringLiteral("acknowledged");
+            if (kind == "approve") {
+                marketplacePhase(operation, "awaiting_setup", QJsonArray{"setup", "cancel"});
+            } else if (kind == "setup" && setUpRejected) {
+                status = QStringLiteral("rejected");
+                marketplacePhase(operation, "awaiting_setup", QJsonArray{"setup", "cancel"});
+            } else if (kind == "setup") {
+                marketplacePhase(operation, "awaiting_commit", QJsonArray{"activate", "cancel"});
+            } else if (kind == "activate") {
+                marketplacePhase(operation, "activated", QJsonArray{});
+            } else if (kind == "cancel") {
+                marketplacePhase(operation, "cancelled", QJsonArray{});
+            }
+            const QJsonValue requestId = receiptBroken
+                ? QJsonValue(QStringLiteral("00000000-0000-4000-8000-0000000000ee"))
+                : action.value("mutation_id");
+            const QJsonObject receipt{{"request_id", requestId}, {"kind", kind}, {"status", status}};
+            operation.insert("latest_action", receipt);
+            return {200, jsonBody(QJsonObject{{"schema_version", 1}, {"operation_id", kMarketplaceOperationId}, {"receipt", receipt}}), 0};
+        }
+        if (path == kCurrentInstallPath || path == kInstallPath) {
+            if (statusCode != 200) {
+                return {statusCode, R"({"code":"internal","message":"status failed"})", statusDelay};
+            }
+            QJsonObject view = operation;
+            if (statusExtraField) {
+                view.insert("unexpected", true);
+            }
+            if (path == kInstallPath) {
+                return {200, jsonBody(view), statusDelay};
+            }
+            return {200, jsonBody(QJsonObject{{"schema_version", 1},
+                                              {"operation", holdsAnInstall ? QJsonValue(view) : QJsonValue()}}), statusDelay};
+        }
+        if (path == "/api/v1/library/items" && libraryRefused) {
+            return serverError(401, "unauthorized", "device revoked");
+        }
+        return addOnSlotsAnswer(request);
+    }
+
+    bool libraryRefused = false;    // the library read is refused 401: the sign-in has ended
+};
+
+void signInTheOwner(ApiClient &client, const QString &baseUrl) {
+    client.setBaseUrl(baseUrl);
+    client.setAuthToken(QStringLiteral("owner-token"));
+    client.setAccessTokenExpiresAt(futureTimestamp());
+    client.setSessionState(marketplaceOwnerSession().toVariantMap());
+}
+
+// Finds the card and reads its targets: an install can then be started.
+bool findTheCard(ApiClient &client) {
+    client.startMarketplaceSearch(QStringLiteral("example"), {QStringLiteral("movies")});
+    if (!QTest::qWaitFor([&client]() {
+            return !client.marketplaceSearchLoading() && !client.marketplaceSearchResults().isEmpty();
+        }, 5000)) {
+        return false;
+    }
+    client.fetchMarketplaceInstallTargets(marketplaceCard().value("extension_id").toString());
+    return QTest::qWaitFor([&client]() {
+        return !client.marketplaceInstallationLoading() && !client.marketplaceInstallTargets().isEmpty();
+    }, 5000);
+}
+
+bool installSettlesAt(ApiClient &client, const QString &phase) {
+    return QTest::qWaitFor([&client, &phase]() {
+        return !client.marketplaceInstallationLoading()
+            && client.marketplaceInstallation().value("phase").toString() == phase;
+    }, 5000);
+}
+
+bool startTheInstall(ApiClient &client) {
+    client.startMarketplaceInstallation(marketplaceCard().value("extension_id").toString(),
+                                        marketplaceCard().value("release_id").toString(),
+                                        QStringLiteral("Exact target"));
+    return installSettlesAt(client, QStringLiteral("awaiting_approval"));
+}
+
+// Signs in the owner, finds the card, starts the install and approves it: the set-up is offered.
+bool walkToTheSetUp(ApiClient &client, StoreWorld &world) {
+    signInTheOwner(client, world.server.baseUrl());
+    if (!findTheCard(client) || !startTheInstall(client)) {
+        return false;
+    }
+    client.approveMarketplaceInstallation(false);
+    return installSettlesAt(client, QStringLiteral("awaiting_setup"));
+}
+
+QString mutationOf(const QJsonObject &action) {
+    return action.value("mutation_id").toString();
+}
+
+// Waits until an install read (or decision) out has ended.
+bool installSettles(ApiClient &client) {
+    return QTest::qWaitFor([&client]() { return !client.marketplaceInstallationLoading(); }, 5000);
+}
+
+// Fills every store slot from the world: a search with its card, its targets, the install's view
+// and its last good view, the connection's line and the settings; then leaves a page's check of
+// the install out (answered after 400 ms), so that the read out is the app's own check.
+bool fillEveryStoreSlot(ApiClient &client, StoreWorld &world) {
+    if (!findTheCard(client)) {
+        return false;
+    }
+    client.fetchCurrentMarketplaceInstallation();
+    if (!installSettles(client) || client.marketplaceInstallation().isEmpty()) {
+        return false;
+    }
+    client.retryMarketplaceConnection();
+    if (!QTest::qWaitFor([&client]() {
+            return !client.marketplaceConnectionSaving() && !client.marketplaceSettingsLoading();
+        }, 5000)) {
+        return false;
+    }
+    client.fetchMarketplaceSettings();
+    if (!QTest::qWaitFor([&client]() {
+            return !client.marketplaceSettingsLoading() && !client.marketplaceSettings().isEmpty();
+        }, 5000)) {
+        return false;
+    }
+    world.statusDelay = 400;
+    client.pollMarketplaceInstallation();
+    return client.marketplaceInstallationLoading() && !client.marketplaceConnectionNotice().isEmpty()
+        && !client.marketplaceSearchResults().isEmpty() && !client.marketplaceInstallTargets().isEmpty();
+}
+
+const QStringList kStoreSignals{
+    "marketplaceSettingsChanged", "marketplaceSettingsLoadingChanged", "marketplaceSettingsSaved",
+    "marketplaceConnectionChanged", "marketplaceSearchChanged", "marketplaceSearchResultsChanged",
+    "marketplaceInstallationChanged", "marketplaceInstallationViewChanged",
+};
+
+// The names of the store's signals, of the add-on slots' signals and of authTokenChanged, in the
+// order they came.
+QStringList *recordStoreSignals(ApiClient &client) {
+    QStringList *names = recordAddOnSignals(client);
+    const auto note = [&client, names](auto signal, const char *name) {
+        QObject::connect(&client, signal, &client, [names, name]() { names->append(QString::fromLatin1(name)); });
+    };
+    note(&ApiClient::marketplaceSettingsChanged, "marketplaceSettingsChanged");
+    note(&ApiClient::marketplaceSettingsLoadingChanged, "marketplaceSettingsLoadingChanged");
+    note(&ApiClient::marketplaceSettingsSaved, "marketplaceSettingsSaved");
+    note(&ApiClient::marketplaceConnectionChanged, "marketplaceConnectionChanged");
+    note(&ApiClient::marketplaceSearchChanged, "marketplaceSearchChanged");
+    note(&ApiClient::marketplaceSearchResultsChanged, "marketplaceSearchResultsChanged");
+    note(&ApiClient::marketplaceInstallationChanged, "marketplaceInstallationChanged");
+    note(&ApiClient::marketplaceInstallationViewChanged, "marketplaceInstallationViewChanged");
+    return names;
+}
+
+QStringList storeSignalsIn(const QStringList &names) {
+    QStringList store;
+    for (const QString &name : names) {
+        if (kStoreSignals.contains(name)) {
+            store.append(name);
+        }
+    }
+    return store;
+}
+
+// True when every store getter reads empty.
+bool everyStoreSlotIsEmpty(const ApiClient &client) {
+    return client.marketplaceSettings().isEmpty() && !client.marketplaceSettingsLoading()
+        && !client.marketplaceSettingsPolling() && !client.marketplaceConnectionSaving()
+        && client.marketplaceConnectionNotice().isEmpty() && client.marketplaceSearch().isEmpty()
+        && client.marketplaceSearchResults().isEmpty() && !client.marketplaceSearchLoading()
+        && client.marketplaceSearchAvailableCount() == 0 && client.marketplaceInstallTargets().isEmpty()
+        && client.marketplaceDirectReference().isEmpty() && !client.marketplaceDirectReferenceLoading()
+        && client.marketplaceInstallation().isEmpty() && !client.marketplaceInstallationLoading()
+        && client.marketplaceInstallationNotice().isEmpty() && !client.marketplaceInstallationHasOriginalStart()
+        && !client.marketplaceInstallationHasOriginalAction() && !client.marketplaceInstallationPolling()
+        && client.marketplaceInstallationLastGood().isEmpty() && client.marketplaceInstallationLastGoodAt() == 0;
+}
+
+// "LP": an install request is out and it is the app's own check; "L-": a request is out that is
+// not; "--": none is out. One entry each time the install's own notice is told.
+QStringList *recordInstallViews(ApiClient &client) {
+    auto *seen = new QStringList;
+    QObject::connect(&client, &ApiClient::marketplaceInstallationViewChanged, &client, [&client, seen]() {
+        seen->append(QString(client.marketplaceInstallationLoading() ? "L" : "-")
+                     + QString(client.marketplaceInstallationPolling() ? "P" : "-"));
+    });
+    QObject::connect(&client, &QObject::destroyed, [seen]() { delete seen; });
+    return seen;
+}
 } // namespace
 
 class AuthTransportTests final : public QObject {
@@ -5430,7 +5689,966 @@ private slots:
         QVERIFY(detailed.first().at(1).toMap().value("code").toString() != QStringLiteral("timed_out"));
     }
 
+    // ---- the install's own notice ----
+
+    // The old signal is told at the same places, as often as before the install had its own.
+    void the_old_signal_is_told_as_often_as_before() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QSignalSpy told(&client, &ApiClient::marketplaceInstallationChanged);
+        QVERIFY(findTheCard(client));
+        QVERIFY(startTheInstall(client));
+        client.approveMarketplaceInstallation(false);
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_setup")));
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_commit")));
+        client.activateMarketplaceInstallation();
+        QVERIFY(installSettlesAt(client, QStringLiteral("activated")));
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QCOMPARE(told.count(), 22);
+    }
+
+    void the_install_view_is_not_told_by_the_search() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QSignalSpy old(&client, &ApiClient::marketplaceInstallationChanged);
+        QSignalSpy view(&client, &ApiClient::marketplaceInstallationViewChanged);
+        client.startMarketplaceSearch(QStringLiteral("example"), {QStringLiteral("movies")});
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSearchLoading() && !client.marketplaceSearchResults().isEmpty(), 5000);
+        client.pollMarketplaceSearch();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSearchLoading(), 5000);
+        client.pollMarketplaceSearch();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSearchLoading(), 5000);
+        QCOMPARE(world.server.countPath(QByteArray("/api/v1/marketplace/search/") + kMarketplaceQueryId.toUtf8()), 3);
+        QVERIFY(old.count() >= 4);
+        QCOMPARE(view.count(), 0);
+    }
+
+    void a_status_read_tells_the_view_at_sending_and_at_its_answer() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QStringList order;
+        QObject::connect(&client, &ApiClient::marketplaceInstallationChanged, &client, [&order]() { order.append("changed"); });
+        QObject::connect(&client, &ApiClient::marketplaceInstallationViewChanged, &client, [&order]() { order.append("view"); });
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QCOMPARE(order, (QStringList{"changed", "view", "changed", "view"}));
+    }
+
+    void a_targets_read_tells_the_view_only_through_its_busy_flag() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.startMarketplaceSearch(QStringLiteral("example"), {QStringLiteral("movies")});
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSearchLoading() && !client.marketplaceSearchResults().isEmpty(), 5000);
+        QSignalSpy view(&client, &ApiClient::marketplaceInstallationViewChanged);
+        client.fetchMarketplaceInstallTargets(marketplaceCard().value("extension_id").toString());
+        QVERIFY(installSettles(client));
+        QVERIFY(!client.marketplaceInstallTargets().isEmpty());
+        QCOMPARE(view.count(), 2);
+    }
+
+    void an_unchanged_view_is_not_told_again() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QSignalSpy old(&client, &ApiClient::marketplaceInstallationChanged);
+        QSignalSpy view(&client, &ApiClient::marketplaceInstallationViewChanged);
+        client.approveMarketplaceInstallation(false);
+        client.approveMarketplaceInstallation(false);
+        QCOMPARE(client.marketplaceInstallationNotice(), QStringLiteral("Poll the original permission review before approving."));
+        QCOMPARE(old.count(), 2);
+        QCOMPARE(view.count(), 1);
+    }
+
+    void the_developers_file_running_out_tells_the_view() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QJsonObject publication = marketplacePublication();
+        QVERIFY(!publication.isEmpty());
+        server.setHandler([&publication](const HttpRequest &) -> HttpResponse {
+            return {200, jsonBody(marketplacePublicationPreview(publication, 1)), 0};
+        });
+        ApiClient client;
+        signInTheOwner(client, server.baseUrl());
+        client.previewMarketplaceDirectReference(QString::fromUtf8(QJsonDocument(publication).toJson(QJsonDocument::Compact)));
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceDirectReferenceLoading(), 5000);
+        QVERIFY(!client.marketplaceDirectReference().isEmpty());
+        QSignalSpy view(&client, &ApiClient::marketplaceInstallationViewChanged);
+        QTRY_VERIFY_WITH_TIMEOUT(client.marketplaceDirectReference().isEmpty(), 5000);
+        QTest::qWait(1200);
+        QCOMPARE(view.count(), 1);
+    }
+
+    // ---- a set-up sent again: the same values keep their request number, other values get a new one ----
+
+    void a_set_up_sent_again_with_other_values_goes_under_a_new_number() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        world.setUpRejected = true;
+        ApiClient client;
+        QVERIFY(walkToTheSetUp(client, world));
+        const int before = world.actions.size();
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettles(client));
+        QCOMPARE(client.marketplaceInstallation().value("latest_action").toMap().value("status").toString(), QStringLiteral("rejected"));
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("corrected-value")}});
+        QVERIFY(installSettles(client));
+        QCOMPARE(world.actions.size(), before + 2);
+        QVERIFY(mutationOf(world.actions.at(before)) != mutationOf(world.actions.at(before + 1)));
+        QVERIFY(!client.marketplaceInstallationNotice().contains(QStringLiteral("acknowledgement")));
+        QCOMPARE(client.marketplaceInstallation().value("latest_action").toMap().value("request_id").toString(),
+                 mutationOf(world.actions.at(before + 1)));
+    }
+
+    void the_same_set_up_values_after_a_refused_one_keep_their_number() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        world.setUpRejected = true;
+        ApiClient client;
+        QVERIFY(walkToTheSetUp(client, world));
+        const int before = world.actions.size();
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettles(client));
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettles(client));
+        QCOMPARE(world.actions.size(), before + 2);
+        QCOMPARE(mutationOf(world.actions.at(before + 1)), mutationOf(world.actions.at(before)));
+    }
+
+    void the_very_same_set_up_values_keep_their_number() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        QVERIFY(walkToTheSetUp(client, world));
+        const int before = world.actions.size();
+        world.actionCode = 503;
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettles(client));
+        QVERIFY(client.marketplaceInstallationNotice().startsWith(QStringLiteral("Action was not confirmed.")));
+        world.actionCode = 200;
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_setup")));
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_commit")));
+        QCOMPARE(world.actions.size(), before + 2);
+        QCOMPARE(mutationOf(world.actions.at(before + 1)), mutationOf(world.actions.at(before)));
+    }
+
+    void other_set_up_values_after_a_lost_answer_go_under_a_new_number() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        QVERIFY(walkToTheSetUp(client, world));
+        const int before = world.actions.size();
+        world.actionCode = 503;
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettles(client));
+        world.actionCode = 200;
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_setup")));
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("corrected-value")}});
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_commit")));
+        QCOMPARE(world.actions.size(), before + 2);
+        QVERIFY(mutationOf(world.actions.at(before + 1)) != mutationOf(world.actions.at(before)));
+    }
+
+    void values_sent_back_after_other_values_go_under_a_newer_number() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        world.setUpRejected = true;
+        ApiClient client;
+        QVERIFY(walkToTheSetUp(client, world));
+        const int before = world.actions.size();
+        for (const QString &value : {QStringLiteral("value-a"), QStringLiteral("value-b"), QStringLiteral("value-a")}) {
+            client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), value}});
+            QVERIFY(installSettles(client));
+        }
+        QCOMPARE(world.actions.size(), before + 3);
+        const QString first = mutationOf(world.actions.at(before));
+        const QString second = mutationOf(world.actions.at(before + 1));
+        const QString third = mutationOf(world.actions.at(before + 2));
+        QVERIFY(first != second);
+        QVERIFY(second != third);
+        QVERIFY(first != third);
+    }
+
+    void a_set_up_value_is_never_written_to_the_log_or_a_property() {
+        const QString secret = QStringLiteral("set-up-value-never-kept-7Q2");
+        LogCapture log;
+        StoreWorld world;
+        QVERIFY(world.started);
+        world.setUpRejected = true;
+        ApiClient client;
+        QVERIFY(walkToTheSetUp(client, world));
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), secret}});
+        QVERIFY(installSettles(client));
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), secret}});
+        QVERIFY(installSettles(client));
+        QCOMPARE(world.actions.last().value("credentials").toArray().first().toObject().value("value").toString(), secret);
+        QVERIFY(log.count() > 0);
+        QVERIFY(!log.contains(secret));
+        QVERIFY(!QJsonDocument(QJsonObject::fromVariantMap(client.marketplaceInstallation())).toJson().contains(secret.toUtf8()));
+        QVERIFY(!QJsonDocument(QJsonObject::fromVariantMap(client.marketplaceInstallationLastGood())).toJson().contains(secret.toUtf8()));
+        const QMetaObject *meta = client.metaObject();
+        for (int index = meta->propertyOffset(); index < meta->propertyCount(); ++index) {
+            const QMetaProperty property = meta->property(index);
+            const QByteArray text = QJsonDocument(QJsonArray{QJsonValue::fromVariant(property.read(&client))}).toJson();
+            QVERIFY2(!text.contains(secret.toUtf8()), property.name());
+        }
+    }
+
+    void other_decisions_keep_their_first_number_and_refuse_changed_input() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(findTheCard(client));
+        QVERIFY(startTheInstall(client));
+        world.actionCode = 503;
+        client.approveMarketplaceInstallation(false);
+        QVERIFY(installSettles(client));
+        world.actionCode = 200;
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_approval")));
+        client.approveMarketplaceInstallation(true);
+        QCOMPARE(client.marketplaceInstallationNotice(), QStringLiteral("Retry the original decision or cancel before changing its input."));
+        QCOMPARE(world.actions.size(), 1);
+        client.approveMarketplaceInstallation(false);
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_setup")));
+        QCOMPARE(world.actions.size(), 2);
+        QCOMPARE(mutationOf(world.actions.at(1)), mutationOf(world.actions.at(0)));
+        const QString cancellation = QStringLiteral("a0000000-0000-4000-8000-00000000000a");
+        world.operation.insert("cancellation_request_id", cancellation);
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        client.cancelMarketplaceInstallation();
+        QVERIFY(installSettlesAt(client, QStringLiteral("cancelled")));
+        QCOMPARE(mutationOf(world.actions.last()), cancellation);
+    }
+
+    // ---- the last good view of an install, kept when a check fails ----
+
+    void a_failed_check_keeps_the_last_good_view_with_its_time() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        const qint64 before = QDateTime::currentMSecsSinceEpoch();
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        const qint64 after = QDateTime::currentMSecsSinceEpoch();
+        const QVariantMap first = client.marketplaceInstallation();
+        QVERIFY(!first.isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGood(), first);
+        const qint64 at = client.marketplaceInstallationLastGoodAt();
+        QVERIFY(at >= before && at <= after);
+        world.statusCode = 500;
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QVERIFY(!client.marketplaceInstallationNotice().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGood(), first);
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), at);
+    }
+
+    void an_unreadable_check_keeps_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        const QVariantMap first = client.marketplaceInstallation();
+        const qint64 at = client.marketplaceInstallationLastGoodAt();
+        QVERIFY(at > 0);
+        world.statusExtraField = true;
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QCOMPARE(client.marketplaceInstallationNotice(), QStringLiteral("Installation status was not supported. Retry the original operation."));
+        QCOMPARE(client.marketplaceInstallationLastGood(), first);
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), at);
+    }
+
+    void a_check_after_a_failure_brings_its_own_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        world.statusCode = 500;
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(client.marketplaceInstallationLastGood().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), qint64(0));
+        world.statusCode = 200;
+        const qint64 before = QDateTime::currentMSecsSinceEpoch();
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        const qint64 after = QDateTime::currentMSecsSinceEpoch();
+        QVERIFY(!client.marketplaceInstallation().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGood(), client.marketplaceInstallation());
+        QVERIFY(client.marketplaceInstallationLastGoodAt() >= before && client.marketplaceInstallationLastGoodAt() <= after);
+    }
+
+    void a_check_that_finds_no_install_empties_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(!client.marketplaceInstallationLastGood().isEmpty());
+        world.holdsAnInstall = false;
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QVERIFY(client.marketplaceInstallationLastGood().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), qint64(0));
+    }
+
+    void a_new_start_empties_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        marketplacePhase(world.operation, QStringLiteral("activated"), QJsonArray{});
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(findTheCard(client));
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(!client.marketplaceInstallationLastGood().isEmpty());
+        client.startMarketplaceInstallation(marketplaceCard().value("extension_id").toString(),
+                                            marketplaceCard().value("release_id").toString(),
+                                            QStringLiteral("Exact target"));
+        QVERIFY(client.marketplaceInstallationLoading());
+        QVERIFY(client.marketplaceInstallationLastGood().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), qint64(0));
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_approval")));
+        QCOMPARE(client.marketplaceInstallationLastGood(), client.marketplaceInstallation());
+    }
+
+    void a_session_change_of_the_same_person_keeps_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        const QVariantMap first = client.marketplaceInstallationLastGood();
+        const qint64 at = client.marketplaceInstallationLastGoodAt();
+        QVERIFY(!first.isEmpty());
+        QVariantMap state = marketplaceOwnerSession().toVariantMap();
+        state.insert("capability_revision", 2);
+        state.insert("session_id", "10000000-0000-4000-8000-0000000000aa");
+        client.setSessionState(state);
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGood(), first);
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), at);
+    }
+
+    void a_session_change_to_another_profile_empties_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(!client.marketplaceInstallationLastGood().isEmpty());
+        QVariantMap state = marketplaceOwnerSession().toVariantMap();
+        state.insert("active_profile_id", kSecondProfileId);
+        client.setSessionState(state);
+        QVERIFY(client.marketplaceInstallationLastGood().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), qint64(0));
+    }
+
+    // ---- the app's own check told from a follow-up ----
+
+    void a_read_a_page_asks_for_is_polling() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QStringList *seen = recordInstallViews(client);
+        client.fetchCurrentMarketplaceInstallation();
+        QCOMPARE(*seen, QStringList{"LP"});
+        QVERIFY(installSettles(client));
+        QCOMPARE(*seen, (QStringList{"LP", "--"}));
+        seen->clear();
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QCOMPARE(*seen, (QStringList{"LP", "--"}));
+    }
+
+    void a_follow_up_read_after_a_decision_is_not_polling() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(findTheCard(client));
+        QVERIFY(startTheInstall(client));
+        QStringList *seen = recordInstallViews(client);
+        client.approveMarketplaceInstallation(false);
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_setup")));
+        QCOMPARE(world.server.countPath(kInstallPath), 2);
+        QCOMPARE(*seen, (QStringList{"L-", "--", "L-", "--"}));
+    }
+
+    void a_follow_up_read_after_a_start_is_not_polling() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(findTheCard(client));
+        QStringList *seen = recordInstallViews(client);
+        QVERIFY(startTheInstall(client));
+        QCOMPARE(world.server.countPath(kInstallPath), 1);
+        QCOMPARE(*seen, (QStringList{"L-", "--", "L-", "--"}));
+    }
+
+    void polling_goes_down_before_the_failure_signals() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QStringList *seen = recordInstallViews(client);
+        QStringList atFailure;
+        QObject::connect(&client, &ApiClient::requestFailedDetailed, &client, [&client, &atFailure]() {
+            atFailure.append(QString(client.marketplaceInstallationLoading() ? "L" : "-")
+                             + QString(client.marketplaceInstallationPolling() ? "P" : "-"));
+        });
+        world.statusCode = 500;
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QCOMPARE(*seen, (QStringList{"LP", "--"}));
+        QCOMPARE(atFailure, QStringList{"--"});
+        // An answer that cannot be read is no failure of the request: the view tells it, with
+        // the flag already down.
+        seen->clear();
+        atFailure.clear();
+        world.statusCode = 200;
+        world.statusExtraField = true;
+        client.pollMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QCOMPARE(*seen, (QStringList{"LP", "--"}));
+        QVERIFY(!client.marketplaceInstallationNotice().isEmpty());
+        QCOMPARE(atFailure, QStringList{});
+    }
+
+    void a_read_that_returns_at_once_leaves_polling_as_it_was() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        world.statusDelay = 300;
+        client.pollMarketplaceInstallation();
+        QVERIFY(client.marketplaceInstallationPolling());
+        QSignalSpy old(&client, &ApiClient::marketplaceInstallationChanged);
+        QSignalSpy view(&client, &ApiClient::marketplaceInstallationViewChanged);
+        client.fetchCurrentMarketplaceInstallation();
+        client.pollMarketplaceInstallation();
+        QCOMPARE(old.count(), 0);
+        QCOMPARE(view.count(), 0);
+        QVERIFY(client.marketplaceInstallationPolling());
+        QVERIFY(installSettles(client));
+        QVERIFY(!client.marketplaceInstallationPolling());
+    }
+
+    void a_press_during_a_check_is_dropped_by_the_client_as_today() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(findTheCard(client));
+        QVERIFY(startTheInstall(client));
+        world.statusDelay = 300;
+        client.pollMarketplaceInstallation();
+        QVERIFY(client.marketplaceInstallationPolling());
+        QSignalSpy finished(&client, &ApiClient::requestFinished);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        const quint64 ticket = client.beginRequestTicket();
+        client.approveMarketplaceInstallation(false);
+        client.endRequestTicket(ticket);
+        QVERIFY(client.marketplaceInstallationPolling());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        const QVariantMap result = finished.first().at(2).toMap();
+        QCOMPARE(result.value("notSent").toBool(), true);
+        QCOMPARE(result.value("requests").toInt(), 0);
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(installSettles(client));
+        QVERIFY(world.actions.isEmpty());
+    }
+
+    // ---- the store's slots emptied inside the window that turns requests away ----
+
+    void the_store_slots_are_emptied_inside_the_window_at_a_sign_out() {
+        checkTheStoreSlotsEmptiedBy([](ApiClient &client, StoreWorld &, FakeHttpServer &) {
+            QSignalSpy done(&client, &ApiClient::logoutCompleted);
+            client.logout();
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        }, QStringLiteral("Signed out."), true, 0);
+    }
+
+    void the_store_slots_are_emptied_inside_the_window_at_a_sign_out_that_tells_the_server() {
+        checkTheStoreSlotsEmptiedBy([](ApiClient &client, StoreWorld &, FakeHttpServer &) {
+            QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+            client.signOutTellingServer(5000);
+            QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        }, QStringLiteral("Signed out."), true, 0);
+    }
+
+    void the_store_slots_are_emptied_inside_the_window_at_a_change_of_server() {
+        checkTheStoreSlotsEmptiedBy([](ApiClient &client, StoreWorld &, FakeHttpServer &elsewhere) {
+            client.setBaseUrl(elsewhere.baseUrl());
+        }, QStringLiteral("Server changed."), true, 0);
+    }
+
+    void the_store_slots_are_emptied_inside_the_window_when_the_sign_in_is_forgotten() {
+        // With the sign-in already gone a poll of the settings is not even asked for.
+        checkTheStoreSlotsEmptiedBy([](ApiClient &client, StoreWorld &, FakeHttpServer &) {
+            client.setAuthToken(QString());
+        }, QStringLiteral("Signed out."), false, 0);
+    }
+
+    void the_store_slots_are_emptied_inside_the_window_at_a_change_of_profile() {
+        checkTheStoreSlotsEmptiedBy([](ApiClient &client, StoreWorld &, FakeHttpServer &) {
+            QSignalSpy selected(&client, &ApiClient::profileSelected);
+            client.selectProfile(kSecondProfileId, QString());
+            QTRY_COMPARE_WITH_TIMEOUT(selected.count(), 1, 5000);
+        }, QStringLiteral("Profile changed."), true, 0);
+    }
+
+    void the_store_slots_are_emptied_inside_the_window_when_the_sign_in_runs_out() {
+        checkTheStoreSlotsEmptiedBy([](ApiClient &client, StoreWorld &world, FakeHttpServer &) {
+            QSignalSpy expired(&client, &ApiClient::authExpired);
+            world.libraryRefused = true;
+            client.fetchLibrary();
+            QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        }, QStringLiteral("Signed out."), true, 1);
+    }
+
+    void every_store_slot_is_empty_before_the_first_store_signal() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(fillEveryStoreSlot(client, world));
+        int heard = 0;
+        bool empty = true;
+        for (const auto signal : {&ApiClient::marketplaceSettingsChanged, &ApiClient::marketplaceSettingsLoadingChanged,
+                                  &ApiClient::marketplaceConnectionChanged, &ApiClient::marketplaceSearchChanged,
+                                  &ApiClient::marketplaceSearchResultsChanged, &ApiClient::marketplaceInstallationChanged,
+                                  &ApiClient::marketplaceInstallationViewChanged}) {
+            QObject::connect(&client, signal, &client, [&client, &heard, &empty]() {
+                ++heard;
+                empty = empty && everyStoreSlotIsEmpty(client);
+            });
+        }
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QVERIFY(heard > 0);
+        QVERIFY(empty);
+        QVERIFY(everyStoreSlotIsEmpty(client));
+    }
+
+    void each_store_signal_is_told_at_most_once_and_only_when_held() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchMarketplaceSettings();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSettingsLoading() && !client.marketplaceSettings().isEmpty(), 5000);
+        const QStringList *told = recordStoreSignals(client);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QCOMPARE(storeSignalsIn(*told), QStringList{"marketplaceSettingsChanged"});
+    }
+
+    void empty_store_slots_tell_nothing_at_a_sign_out() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        const QStringList *told = recordStoreSignals(client);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QCOMPARE(storeSignalsIn(*told), QStringList{});
+    }
+
+    void the_store_is_emptied_before_the_add_on_slots_and_before_the_sign_in_goes() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(fillEveryAddOnSlot(client));
+        QVERIFY(fillEveryStoreSlot(client, world));
+        const QStringList *told = recordStoreSignals(client);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        qsizetype lastStore = -1;
+        qsizetype firstAddOn = -1;
+        for (qsizetype index = 0; index < told->size(); ++index) {
+            if (kStoreSignals.contains(told->at(index))) {
+                lastStore = index;
+            } else if (kAddOnSlotSignals.contains(told->at(index)) && firstAddOn < 0) {
+                firstAddOn = index;
+            }
+        }
+        const qsizetype tokenAt = told->indexOf(QStringLiteral("authTokenChanged"));
+        QVERIFY(lastStore >= 0);
+        QVERIFY(firstAddOn >= 0);
+        QVERIFY(tokenAt >= 0);
+        QVERIFY(lastStore < firstAddOn);
+        QVERIFY(firstAddOn < tokenAt);
+    }
+
+    void a_session_change_empties_the_store_and_turns_nothing_away() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchMarketplaceSettings();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSettingsLoading() && !client.marketplaceSettings().isEmpty(), 5000);
+        bool asked = false;
+        QObject::connect(&client, &ApiClient::marketplaceSettingsChanged, &client, [&client, &asked]() {
+            if (!asked) {
+                asked = true;
+                client.pollMarketplaceSettings();
+            }
+        });
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        const int before = world.server.countPath(kStoreSettingsPath);
+        QVariantMap state = marketplaceOwnerSession().toVariantMap();
+        state.insert("capability_revision", 2);
+        client.setSessionState(state);
+        QVERIFY(asked);
+        QTRY_COMPARE_WITH_TIMEOUT(world.server.countPath(kStoreSettingsPath), before + 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!client.marketplaceSettings().isEmpty(), 5000);
+        QCOMPARE(failed.count(), 0);
+    }
+
+    void polling_goes_down_in_the_emptying() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(fillEveryStoreSlot(client, world));
+        QStringList atFirst;
+        QObject::connect(&client, &ApiClient::marketplaceInstallationChanged, &client, [&client, &atFirst]() {
+            if (atFirst.isEmpty()) {
+                atFirst.append(QString(client.marketplaceInstallationLoading() ? "L" : "-")
+                               + QString(client.marketplaceInstallationPolling() ? "P" : "-"));
+            }
+        });
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QCOMPARE(atFirst, QStringList{"--"});
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QTest::qWait(600);
+        QVERIFY(!client.marketplaceInstallationPolling());
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QVERIFY(client.marketplaceInstallationLastGood().isEmpty());
+    }
+
+    // ---- a read asked inside the emptying ----
+
+    void a_read_asked_at_every_install_signal_in_the_emptying_ends() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(fillEveryStoreSlot(client, world));
+        int asked = 0;
+        // The cap keeps a run that loops from overflowing the stack.
+        QObject::connect(&client, &ApiClient::marketplaceInstallationChanged, &client, [&client, &asked]() {
+            if (++asked < 50) {
+                client.fetchCurrentMarketplaceInstallation();
+            }
+        });
+        const int before = world.server.countPath(kCurrentInstallPath);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QVERIFY2(asked < 5, qPrintable(QStringLiteral("asked %1 times").arg(asked)));
+        QTest::qWait(600);
+        QCOMPARE(world.server.countPath(kCurrentInstallPath), before);
+        QVERIFY(everyStoreSlotIsEmpty(client));
+    }
+
+    // ---- a check that finds no install forgets the set-up ----
+
+    void a_check_that_finds_no_install_forgets_the_set_up() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        QVERIFY(walkToTheSetUp(client, world));
+        world.actionCode = 503;
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettles(client));
+        QVERIFY(client.marketplaceInstallationHasOriginalAction());
+        world.actionCode = 200;
+        world.holdsAnInstall = false;
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QVERIFY(!client.marketplaceInstallationHasOriginalAction());
+        // Found again: the same values go out under a new number, as a set-up never sent.
+        world.holdsAnInstall = true;
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettlesAt(client, QStringLiteral("awaiting_setup")));
+        const int before = world.actions.size();
+        client.submitMarketplaceInstallationSetup({{QStringLiteral("api_key"), QStringLiteral("first-value")}});
+        QVERIFY(installSettles(client));
+        QCOMPARE(world.actions.size(), before + 1);
+        QVERIFY(mutationOf(world.actions.at(before)) != mutationOf(world.actions.at(before - 1)));
+    }
+
+    // ---- the last good view and the app's own check, on the other roads ----
+
+    void a_failed_targets_read_keeps_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(findTheCard(client));
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        const QVariantMap first = client.marketplaceInstallationLastGood();
+        const qint64 at = client.marketplaceInstallationLastGoodAt();
+        QVERIFY(!first.isEmpty());
+        world.targetsCode = 500;
+        client.fetchMarketplaceInstallTargets(marketplaceCard().value("extension_id").toString());
+        QVERIFY(installSettles(client));
+        QCOMPARE(client.marketplaceInstallationNotice(),
+                 QStringLiteral("Target checks were not confirmed. No installation was requested."));
+        QCOMPARE(client.marketplaceInstallationLastGood(), first);
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), at);
+    }
+
+    void an_unreadable_receipt_keeps_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(findTheCard(client));
+        QVERIFY(startTheInstall(client));
+        const QVariantMap first = client.marketplaceInstallationLastGood();
+        const qint64 at = client.marketplaceInstallationLastGoodAt();
+        QVERIFY(!first.isEmpty());
+        world.receiptBroken = true;
+        client.approveMarketplaceInstallation(false);
+        QVERIFY(installSettles(client));
+        QCOMPARE(client.marketplaceInstallationNotice(),
+                 QStringLiteral("Action acknowledgement was not supported. Check the original operation before retrying."));
+        QCOMPARE(client.marketplaceInstallationLastGood(), first);
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), at);
+    }
+
+    void a_check_cut_at_the_limit_lowers_polling() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        client.setMarketplaceTimeLimitsForTests(200, 300000);
+        world.statusDelay = 1000;
+        client.pollMarketplaceInstallation();
+        QVERIFY(client.marketplaceInstallationPolling());
+        QVERIFY(installSettles(client));
+        QVERIFY(!client.marketplaceInstallationPolling());
+        QVERIFY(!client.marketplaceInstallationNotice().isEmpty());
+    }
+
+    void a_check_refused_during_a_sign_out_lowers_polling() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        // The sign-out is out and not yet answered: the check is refused at once.
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(!client.marketplaceInstallationPolling());
+        QVERIFY(!client.marketplaceInstallationLoading());
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), QString::fromUtf8(kCurrentInstallPath));
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("Sign-out is in progress."));
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QVERIFY(!client.marketplaceInstallationPolling());
+    }
+
+    void a_late_check_after_a_same_person_session_change_is_dropped() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        const QVariantMap first = client.marketplaceInstallationLastGood();
+        const qint64 at = client.marketplaceInstallationLastGoodAt();
+        QVERIFY(!first.isEmpty());
+        world.statusDelay = 400;
+        // The answer is another view, so a late answer taken would show.
+        marketplacePhase(world.operation, QStringLiteral("activated"), QJsonArray{});
+        client.pollMarketplaceInstallation();
+        QVERIFY(client.marketplaceInstallationPolling());
+        QVariantMap state = marketplaceOwnerSession().toVariantMap();
+        state.insert("capability_revision", 2);
+        client.setSessionState(state);
+        QVERIFY(!client.marketplaceInstallationPolling());
+        QTest::qWait(600);
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QVERIFY(!client.marketplaceInstallationLoading());
+        QVERIFY(!client.marketplaceInstallationPolling());
+        QCOMPARE(client.marketplaceInstallationLastGood(), first);
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), at);
+    }
+
+    void a_same_person_session_change_with_only_a_last_good_view_tells_nothing() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVariantMap state = marketplaceOwnerSession().toVariantMap();
+        state.insert("capability_revision", 2);
+        client.setSessionState(state);
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QVERIFY(!client.marketplaceInstallationLastGood().isEmpty());
+        QSignalSpy old(&client, &ApiClient::marketplaceInstallationChanged);
+        QSignalSpy view(&client, &ApiClient::marketplaceInstallationViewChanged);
+        state.insert("capability_revision", 3);
+        client.setSessionState(state);
+        QCOMPARE(old.count(), 0);
+        QCOMPARE(view.count(), 0);
+        QVERIFY(!client.marketplaceInstallationLastGood().isEmpty());
+    }
+
+    void a_change_of_home_with_the_same_profile_empties_the_last_good_view() {
+        StoreWorld world;
+        QVERIFY(world.started);
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        client.fetchCurrentMarketplaceInstallation();
+        QVERIFY(installSettles(client));
+        QVERIFY(!client.marketplaceInstallationLastGood().isEmpty());
+        QVariantMap state = marketplaceOwnerSession().toVariantMap();
+        QVERIFY(state.value("home_id").toString() != QStringLiteral("60000000-0000-4000-8000-0000000000ff"));
+        state.insert("home_id", QStringLiteral("60000000-0000-4000-8000-0000000000ff"));
+        client.setSessionState(state);
+        QVERIFY(client.marketplaceInstallationLastGood().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), qint64(0));
+    }
+
 private:
+    // Fills every store slot and leaves a page's check of the install out, makes one page ask for
+    // a read of the install from the first install signal it hears, another from the first view
+    // signal, and a third for a poll of the settings, takes `road`, and checks that no request
+    // reached a server, that each was turned away with `reason` (the settings' poll only when
+    // `settingsAsked`), that the late answer of the check fills nothing, and that every slot,
+    // the install's notice with them, is empty at the end.
+    void checkTheStoreSlotsEmptiedBy(const std::function<void(ApiClient &, StoreWorld &, FakeHttpServer &)> &road,
+                                     const QString &reason, bool settingsAsked, int expiredCount) {
+        StoreWorld world;
+        QVERIFY(world.started);
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        signInTheOwner(client, world.server.baseUrl());
+        QVERIFY(fillEveryStoreSlot(client, world));
+        QVERIFY(client.marketplaceInstallationPolling());
+        QVERIFY(!client.marketplaceInstallationLastGood().isEmpty());
+        bool askedInstall = false;
+        bool askedView = false;
+        bool askedSettings = false;
+        QObject::connect(&client, &ApiClient::marketplaceInstallationChanged, &client, [&client, &askedInstall]() {
+            if (!askedInstall) {
+                askedInstall = true;
+                client.fetchCurrentMarketplaceInstallation();
+            }
+        });
+        QObject::connect(&client, &ApiClient::marketplaceInstallationViewChanged, &client, [&client, &askedView]() {
+            if (!askedView) {
+                askedView = true;
+                client.fetchCurrentMarketplaceInstallation();
+            }
+        });
+        QObject::connect(&client, &ApiClient::marketplaceSettingsChanged, &client, [&client, &askedSettings]() {
+            if (!askedSettings) {
+                askedSettings = true;
+                client.pollMarketplaceSettings();
+            }
+        });
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        const int currentBefore = world.server.countPath(kCurrentInstallPath);
+        const int settingsBefore = world.server.countPath(kStoreSettingsPath);
+
+        road(client, world, elsewhere);
+        if (QTest::currentTestFailed()) {
+            return;
+        }
+        QVERIFY(askedInstall);
+        QVERIFY(askedView);
+        QVERIFY(askedSettings);
+        QTest::qWait(600);
+        QCOMPARE(world.server.countPath(kCurrentInstallPath), currentBefore);
+        QCOMPARE(world.server.countPath(kStoreSettingsPath), settingsBefore);
+        QCOMPARE(elsewhere.requests().size(), 0);
+        QStringList storeFailures;
+        for (const QList<QVariant> &failure : failed) {
+            const QString path = failure.at(0).toString();
+            if (path.startsWith(QStringLiteral("/api/v1/marketplace/"))) {
+                storeFailures.append(path + QStringLiteral(" ") + failure.at(1).toString());
+            }
+        }
+        // One for the read asked from the install signal, one for the read asked from the view's.
+        QStringList expected{QString::fromUtf8(kCurrentInstallPath) + QStringLiteral(" ") + reason,
+                             QString::fromUtf8(kCurrentInstallPath) + QStringLiteral(" ") + reason};
+        if (settingsAsked) {
+            expected.append(QString::fromUtf8(kStoreSettingsPath) + QStringLiteral(" ") + reason);
+        }
+        storeFailures.sort();
+        expected.sort();
+        QCOMPARE(storeFailures, expected);
+        QCOMPARE(expired.count(), expiredCount);
+        QVERIFY(!client.marketplaceInstallationPolling());
+        QVERIFY(!client.marketplaceInstallationLoading());
+        QVERIFY(client.marketplaceInstallation().isEmpty());
+        QVERIFY(client.marketplaceInstallationLastGood().isEmpty());
+        QCOMPARE(client.marketplaceInstallationLastGoodAt(), qint64(0));
+        QVERIFY(client.marketplaceInstallTargets().isEmpty());
+        QVERIFY(client.marketplaceSearchResults().isEmpty());
+        QVERIFY(client.marketplaceSearch().isEmpty());
+        QVERIFY(client.marketplaceSettings().isEmpty());
+        QVERIFY(client.marketplaceConnectionNotice().isEmpty());
+        QCOMPARE(client.marketplaceInstallationNotice(), QString());
+        QVERIFY(everyStoreSlotIsEmpty(client));
+    }
+
     // Fills every add-on slot, leaves an add-on's page read and a removal out, takes `road`,
     // and checks that every slot is then empty and told its change exactly once, before
     // authTokenChanged. `cancels`: the road drops what is under way first, which clears the two

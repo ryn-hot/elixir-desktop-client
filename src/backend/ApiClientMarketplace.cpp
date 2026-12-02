@@ -3,6 +3,8 @@
 // for explicit replay; only the server's original owners authorize effects.
 #include "backend/ApiClient.h"
 #include <QJsonDocument>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QUuid>
 #include <cmath>
@@ -517,10 +519,12 @@ void ApiClient::clearMarketplaceInstallation() {
   m_marketplaceInstallationId.clear();
   m_marketplaceInstallationNotice.clear();
   m_marketplaceInstallationLoading = false;
+  m_marketplaceInstallationPolling = false;
   m_marketplaceOriginalStart = {};
   m_marketplaceOriginalAction = {};
+  m_marketplaceSetupFingerprint.clear();
   m_marketplaceActionOperation.clear();
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
 }
 void ApiClient::failMarketplaceInstallationRead(const QString &message) {
   // Keep only the last original operation ID for an explicit retry. Never
@@ -529,8 +533,9 @@ void ApiClient::failMarketplaceInstallationRead(const QString &message) {
   m_marketplaceTargetsQuery.clear();
   m_marketplaceInstallation.clear();
   m_marketplaceInstallationLoading = false;
+  m_marketplaceInstallationPolling = false;
   m_marketplaceInstallationNotice = message;
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
 }
 void ApiClient::fetchMarketplaceInstallTargets(const QString &extensionId,
                                                const QVariantMap &after) {
@@ -569,7 +574,7 @@ void ApiClient::fetchMarketplaceSourceTargets(const QString &extensionId,
   m_marketplaceTargetsQuery.clear();
   m_marketplaceInstallationLoading = true;
   m_marketplaceInstallationNotice.clear();
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
   QJsonObject body{{"schema_version", 1}, {"extension_id", extensionId}};
   if (!page.isEmpty())
     body.insert("after", page);
@@ -585,7 +590,7 @@ void ApiClient::fetchMarketplaceSourceTargets(const QString &extensionId,
                                                .toString())
                    : (query != m_marketplaceSearchId ||
                       !marketplaceSearchFresh())) {
-          emit marketplaceInstallationChanged();
+          tellMarketplaceInstallation();
           return;
         }
         if (!doc.isObject() || !targets(doc.object(), extensionId)) {
@@ -596,7 +601,7 @@ void ApiClient::fetchMarketplaceSourceTargets(const QString &extensionId,
         }
         m_marketplaceInstallTargets = doc.object().toVariantMap();
         m_marketplaceTargetsQuery = query;
-        emit marketplaceInstallationChanged();
+        tellMarketplaceInstallation();
       },
       [this, epoch](const QString &) {
         if (epoch == m_marketplaceInstallationEpoch)
@@ -632,7 +637,7 @@ void ApiClient::clearMarketplaceDirectReference() {
     m_marketplaceTargetsQuery.clear();
     m_marketplaceInstallTargets.clear();
   }
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
 }
 void ApiClient::previewMarketplaceDirectReference(const QString &text) {
   if (m_marketplaceDirectLoading || m_marketplaceInstallationLoading)
@@ -656,7 +661,7 @@ void ApiClient::previewMarketplaceDirectReference(const QString &text) {
   m_marketplaceDirectRequestEpoch = epoch;
   m_marketplaceDirectLoading = true;
   m_marketplaceInstallationNotice.clear();
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
   sendRequest(
       "POST", "/api/v1/marketplace/import", input,
       [this, epoch, input](const QJsonDocument &doc) {
@@ -664,7 +669,7 @@ void ApiClient::previewMarketplaceDirectReference(const QString &text) {
           return;
         m_marketplaceDirectLoading = false;
         if (epoch != m_marketplaceDirectEpoch) {
-          emit marketplaceInstallationChanged();
+          tellMarketplaceInstallation();
           return;
         }
         if (!marketplaceOwner() || !doc.isObject() ||
@@ -686,7 +691,7 @@ void ApiClient::previewMarketplaceDirectReference(const QString &text) {
         }
         m_marketplaceDirectExpiry->start(
             static_cast<int>(m_marketplaceDirectLifetimeMs));
-        emit marketplaceInstallationChanged();
+        tellMarketplaceInstallation();
       },
       [this, epoch](const QString &) {
         if (m_marketplaceDirectRequestEpoch != epoch)
@@ -697,27 +702,42 @@ void ApiClient::previewMarketplaceDirectReference(const QString &text) {
               "Reference checks were not confirmed. Nothing was installed or "
               "made searchable.");
         else
-          emit marketplaceInstallationChanged();
+          tellMarketplaceInstallation();
       });
 }
 void ApiClient::pollMarketplaceInstallation() {
   readMarketplaceInstallation(false);
 }
-void ApiClient::readMarketplaceInstallation(bool current) {
+void ApiClient::readMarketplaceInstallation(bool current, bool followUp) {
   if (m_marketplaceInstallationLoading ||
       (!current && m_marketplaceInstallationId.isEmpty()))
     return;
+  if (m_emptyingExtensions) {
+    // Asked for inside the emptying: turned away by submitRequest with its
+    // reason, heard by its ticket and the failure signal, with no flag raised,
+    // no notice left and nothing told, so a page that asks from a change
+    // signal cannot leave anything behind or ask again without end.
+    sendRequest("GET",
+                installationsPath +
+                    (current ? QStringLiteral("current")
+                             : m_marketplaceInstallationId),
+                {}, {}, {});
+    return;
+  }
   const auto epoch = m_marketplaceInstallationEpoch;
   const auto id = m_marketplaceInstallationId;
   m_marketplaceInstallationLoading = true;
+  // The client's own read after a start or a decision is no check of the app's.
+  m_marketplaceInstallationPolling = !followUp;
   m_marketplaceInstallationNotice.clear();
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
   sendRequest(
       "GET", installationsPath + (current ? "current" : id), {},
       [this, epoch, id, current](const QJsonDocument &doc) {
         if (epoch != m_marketplaceInstallationEpoch)
           return;
         m_marketplaceInstallationLoading = false;
+        m_marketplaceInstallationPolling = false;
         QJsonObject result;
         if (current) {
           if (!doc.isObject() ||
@@ -731,7 +751,15 @@ void ApiClient::readMarketplaceInstallation(bool current) {
           if (operation.isNull()) {
             m_marketplaceInstallation.clear();
             m_marketplaceInstallationId.clear();
-            emit marketplaceInstallationChanged();
+            // The server holds no install: nothing is left to show, and the
+            // last decision and the fingerprint of its set-up values are
+            // forgotten, since there is nothing left to send them again to.
+            m_marketplaceInstallationLastGood.clear();
+            m_marketplaceInstallationLastGoodAt = 0;
+            m_marketplaceOriginalAction = {};
+            m_marketplaceSetupFingerprint.clear();
+            m_marketplaceActionOperation.clear();
+            tellMarketplaceInstallation();
             return;
           }
           result = operation.toObject();
@@ -746,6 +774,7 @@ void ApiClient::readMarketplaceInstallation(bool current) {
         const auto next = result.value("operation_id").toString();
         if (m_marketplaceActionOperation != next) {
           m_marketplaceOriginalAction = {};
+          m_marketplaceSetupFingerprint.clear();
           m_marketplaceActionOperation.clear();
         }
         const auto initial = result.value("initial_request").toObject();
@@ -766,7 +795,10 @@ void ApiClient::readMarketplaceInstallation(bool current) {
           m_marketplaceOriginalStart = initial;
         m_marketplaceInstallation = result.toVariantMap();
         m_marketplaceInstallationId = result.value("operation_id").toString();
-        emit marketplaceInstallationChanged();
+        // The only place a view from the server is taken; kept when a later read fails.
+        m_marketplaceInstallationLastGood = m_marketplaceInstallation;
+        m_marketplaceInstallationLastGoodAt = QDateTime::currentMSecsSinceEpoch();
+        tellMarketplaceInstallation();
       },
       [this, epoch](const QString &) {
         if (epoch == m_marketplaceInstallationEpoch)
@@ -947,7 +979,7 @@ bool ApiClient::marketplaceActionAvailable(const QString &kind) const {
 }
 void ApiClient::marketplaceInstallationMessage(const QString &message) {
   m_marketplaceInstallationNotice = message;
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
 }
 void ApiClient::startMarketplaceInstallation(const QString &extensionId,
                                              const QString &releaseId,
@@ -1066,9 +1098,12 @@ void ApiClient::startMarketplaceSourceInstallation(const QString &extensionId,
   }
   m_marketplaceOriginalStart = request;
   m_marketplaceOriginalAction = {};
+  m_marketplaceSetupFingerprint.clear();
   m_marketplaceActionOperation.clear();
   m_marketplaceInstallation.clear();
   m_marketplaceInstallationId.clear();
+  m_marketplaceInstallationLastGood.clear();
+  m_marketplaceInstallationLastGoodAt = 0;
   sendOriginalMarketplaceStart();
 }
 void ApiClient::retryMarketplaceInstallationStart() {
@@ -1086,7 +1121,7 @@ void ApiClient::sendOriginalMarketplaceStart() {
   const auto epoch = m_marketplaceInstallationEpoch;
   m_marketplaceInstallationLoading = true;
   m_marketplaceInstallationNotice.clear();
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
   sendRequest(
       "POST",
       m_marketplaceOriginalStart.contains("publication")
@@ -1108,8 +1143,8 @@ void ApiClient::sendOriginalMarketplaceStart() {
         }
         m_marketplaceInstallationId =
             doc.object().value("operation_id").toString();
-        emit marketplaceInstallationChanged();
-        pollMarketplaceInstallation();
+        tellMarketplaceInstallation();
+        readMarketplaceInstallation(false, true);
       },
       [this, epoch](const QString &) {
         if (epoch == m_marketplaceInstallationEpoch)
@@ -1229,6 +1264,10 @@ void ApiClient::sendMarketplaceInstallationAction(QJsonObject request,
         "This action is not currently available. Poll the original operation.");
     return;
   }
+  const QByteArray setupInput =
+      kind == "setup"
+          ? marketplaceSetupFingerprint(request.value("credentials").toArray())
+          : QByteArray();
   if (!retry) {
     QJsonValue mutation;
     if (m_marketplaceActionOperation == m_marketplaceInstallationId &&
@@ -1236,7 +1275,13 @@ void ApiClient::sendMarketplaceInstallationAction(QJsonObject request,
             request.value("action")) {
       auto prior = m_marketplaceOriginalAction;
       mutation = prior.take("mutation_id");
-      if (kind != "setup" && prior != request) {
+      if (kind == "setup") {
+        // The very same values keep their number, so that a lost answer can be
+        // asked for again; other values go out under a new number, which the
+        // server takes as a new set-up.
+        if (setupInput != m_marketplaceSetupFingerprint)
+          mutation = QJsonValue();
+      } else if (prior != request) {
         marketplaceInstallationMessage(
             "Retry the original decision or cancel before changing its input.");
         return;
@@ -1256,12 +1301,15 @@ void ApiClient::sendMarketplaceInstallationAction(QJsonObject request,
     marketplaceInstallationMessage("Setup exceeds the 1 MiB request bound.");
     return;
   }
-  if (kind == "setup")
+  if (kind == "setup") {
     m_marketplaceOriginalAction = {
         {"action", QStringLiteral("setup")},
         {"mutation_id", request.value("mutation_id").toString()}};
-  else
+    m_marketplaceSetupFingerprint = setupInput;
+  } else {
     m_marketplaceOriginalAction = request;
+    m_marketplaceSetupFingerprint.clear();
+  }
   m_marketplaceActionOperation = m_marketplaceInstallationId;
   const auto epoch = m_marketplaceInstallationEpoch;
   const auto id = m_marketplaceInstallationId;
@@ -1269,7 +1317,7 @@ void ApiClient::sendMarketplaceInstallationAction(QJsonObject request,
   m_marketplaceInstallationLoading = true;
   m_marketplaceInstallationNotice.clear();
   m_marketplaceInstallation.insert("available_actions", QVariantList{});
-  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallation();
   sendRequest(
       "POST", installationsPath + id + "/actions", body,
       [this, epoch, id, kind, mutation](const QJsonDocument &doc) {
@@ -1291,8 +1339,8 @@ void ApiClient::sendMarketplaceInstallationAction(QJsonObject request,
           return;
         }
         // A request acknowledgement is not an approval, activation or cleanup.
-        emit marketplaceInstallationChanged();
-        pollMarketplaceInstallation();
+        tellMarketplaceInstallation();
+        readMarketplaceInstallation(false, true);
       },
       [this, epoch](const QString &) {
         if (epoch == m_marketplaceInstallationEpoch) {
@@ -1302,4 +1350,163 @@ void ApiClient::sendMarketplaceInstallationAction(QJsonObject request,
               "request; it may already have been handled.");
         }
       });
+}
+
+// ---- The store pages' calls ----
+
+bool ApiClient::marketplaceInstallationPolling() const {
+  return m_marketplaceInstallationPolling;
+}
+QVariantMap ApiClient::marketplaceInstallationLastGood() const {
+  return m_marketplaceInstallationLastGood;
+}
+qint64 ApiClient::marketplaceInstallationLastGoodAt() const {
+  return m_marketplaceInstallationLastGoodAt;
+}
+QVariantMap ApiClient::marketplaceInstallationView() const {
+  return {{"view", m_marketplaceInstallation},
+          {"id", m_marketplaceInstallationId},
+          {"loading", m_marketplaceInstallationLoading},
+          {"polling", m_marketplaceInstallationPolling},
+          {"notice", m_marketplaceInstallationNotice},
+          {"start", marketplaceInstallationHasOriginalStart()},
+          {"action", marketplaceInstallationHasOriginalAction()},
+          {"direct", marketplaceDirectReference()},
+          {"directLoading", m_marketplaceDirectLoading},
+          {"lastGood", m_marketplaceInstallationLastGood},
+          {"lastGoodAt", m_marketplaceInstallationLastGoodAt}};
+}
+void ApiClient::tellMarketplaceInstallationView() {
+  const QVariantMap now = marketplaceInstallationView();
+  if (now == m_marketplaceInstallationToldView)
+    return;
+  m_marketplaceInstallationToldView = now;
+  emit marketplaceInstallationViewChanged();
+}
+void ApiClient::tellMarketplaceInstallation() {
+  emit marketplaceInstallationChanged();
+  tellMarketplaceInstallationView();
+}
+
+QByteArray ApiClient::marketplaceSetupFingerprint(const QJsonArray &credentials) {
+  if (m_marketplaceSetupKey.isEmpty()) {
+    m_marketplaceSetupKey.resize(32);
+    QRandomGenerator::system()->fillRange(
+        reinterpret_cast<quint32 *>(m_marketplaceSetupKey.data()), 8);
+  }
+  // The install and the values, in one fixed order (the keys come sorted from
+  // the map they were given in), so the very same values always give the very
+  // same fingerprint.
+  const QByteArray canonical =
+      QJsonDocument(QJsonObject{{"operation", m_marketplaceInstallationId},
+                                {"credentials", credentials}})
+          .toJson(QJsonDocument::Compact);
+  return QMessageAuthenticationCode::hash(canonical, m_marketplaceSetupKey,
+                                          QCryptographicHash::Sha256);
+}
+
+void ApiClient::clearMarketplaceState(const QString &reason,
+                                      bool keepLastGood) {
+  // Counters and epochs first, always, so that every answer of a request sent
+  // before is ignored.
+  ++m_marketplaceConnectionRequestId;
+  ++m_marketplaceSettingsRequestId;
+  ++m_marketplaceSearchRequestId;
+  ++m_marketplaceInstallationEpoch;
+  m_marketplaceDirectRequestEpoch = ++m_marketplaceDirectEpoch;
+  m_marketplaceRuntimeExpiry.stop();
+  m_marketplaceSearchExpiry.stop();
+  if (m_marketplaceDirectExpiry)
+    m_marketplaceDirectExpiry->stop();
+
+  const bool connection = m_marketplaceConnectionSaving ||
+                          !m_marketplaceConnectionNotice.isEmpty();
+  const bool lastGood = !keepLastGood &&
+                        (!m_marketplaceInstallationLastGood.isEmpty() ||
+                         m_marketplaceInstallationLastGoodAt != 0);
+  const bool installation =
+      !m_marketplaceInstallTargets.isEmpty() ||
+      !m_marketplaceTargetsQuery.isEmpty() ||
+      !m_marketplaceInstallation.isEmpty() ||
+      !m_marketplaceInstallationId.isEmpty() ||
+      !m_marketplaceInstallationNotice.isEmpty() ||
+      m_marketplaceInstallationLoading || m_marketplaceInstallationPolling ||
+      !m_marketplaceOriginalStart.isEmpty() ||
+      !m_marketplaceOriginalAction.isEmpty() ||
+      !m_marketplaceActionOperation.isEmpty() ||
+      !m_marketplaceDirectReference.isEmpty() ||
+      !m_marketplaceDirectPublication.isEmpty() || m_marketplaceDirectLoading ||
+      lastGood;
+  const bool results = !m_marketplaceSearchResults.isEmpty();
+  const bool search = results || !m_marketplaceSearch.isEmpty() ||
+                      !m_marketplaceSearchId.isEmpty() ||
+                      m_marketplaceSearchLoading ||
+                      !m_marketplaceSearchLatest.isEmpty() ||
+                      m_marketplacePrepareCatalog ||
+                      m_marketplaceSearchUntil.isValid();
+  const bool settings = !m_marketplaceSettings.isEmpty();
+  const bool settingsLoading =
+      m_marketplaceSettingsLoading || m_marketplaceSettingsPolling;
+
+  // Every slot emptied, nothing told yet.
+  m_marketplaceConnectionSaving = false;
+  m_marketplaceConnectionNotice.clear();
+  m_marketplaceInstallTargets.clear();
+  m_marketplaceTargetsQuery.clear();
+  m_marketplaceInstallation.clear();
+  m_marketplaceInstallationId.clear();
+  m_marketplaceInstallationNotice.clear();
+  m_marketplaceInstallationLoading = false;
+  m_marketplaceInstallationPolling = false;
+  m_marketplaceOriginalStart = {};
+  m_marketplaceOriginalAction = {};
+  m_marketplaceSetupFingerprint.clear();
+  m_marketplaceActionOperation.clear();
+  m_marketplaceDirectReference.clear();
+  m_marketplaceDirectPublication = {};
+  m_marketplaceDirectAge.invalidate();
+  m_marketplaceDirectLifetimeMs = 0;
+  m_marketplaceDirectLoading = false;
+  if (!keepLastGood) {
+    m_marketplaceInstallationLastGood.clear();
+    m_marketplaceInstallationLastGoodAt = 0;
+  }
+  m_marketplaceSearchId.clear();
+  m_marketplaceSearch.clear();
+  m_marketplaceSearchResults.clear();
+  m_marketplaceSearchLatest.clear();
+  m_marketplaceSearchLoading = false;
+  m_marketplacePrepareCatalog = false;
+  m_marketplaceSearchAge.invalidate();
+  m_marketplaceSearchLifetimeMs = 0;
+  m_marketplaceSearchUntil = {};
+  m_marketplaceSearchReceived = {};
+  m_marketplaceSettings.clear();
+  m_marketplaceSettingsLoading = false;
+  m_marketplaceSettingsPolling = false;
+
+  // Then each change told once, in the order of before, inside the window that
+  // turns requests away when there is a reason. Kept as it was around the
+  // signals, should one of them lead to another emptying.
+  const bool wasEmptying = m_emptyingExtensions;
+  const QString previousReason = m_emptyingReason;
+  if (!reason.isEmpty()) {
+    m_emptyingExtensions = true;
+    m_emptyingReason = reason;
+  }
+  if (connection)
+    emit marketplaceConnectionChanged();
+  if (installation)
+    emit marketplaceInstallationChanged();
+  tellMarketplaceInstallationView();
+  if (results)
+    emit marketplaceSearchResultsChanged();
+  if (search)
+    emit marketplaceSearchChanged();
+  if (settings)
+    emit marketplaceSettingsChanged();
+  if (settingsLoading)
+    emit marketplaceSettingsLoadingChanged();
+  m_emptyingExtensions = wasEmptying;
+  m_emptyingReason = previousReason;
 }

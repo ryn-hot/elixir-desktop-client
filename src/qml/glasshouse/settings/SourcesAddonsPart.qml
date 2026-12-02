@@ -16,6 +16,9 @@ SettingsPart {
     id: root
     readonly property Item store: page !== null ? page.sources : null
     readonly property bool ready: store !== null && store.loaded
+    // A source is turned on and off by the person who runs the server only; anyone else sees how
+    // each one is, and the store's one line under the list.
+    readonly property bool mayChange: page !== null && page.can("owner")
     // The frame of the page's stack, which opens the Add-ons place: the add-ons are looked after
     // there, not on a page over Settings.
     readonly property var frame: page !== null && page.stackView && page.stackView.frame !== undefined
@@ -156,6 +159,7 @@ SettingsPart {
             name: "sources.list"
             when: root.ready
             stacked: true
+            detail: root.mayChange || root.store === null ? "" : root.store.ownerOnlyWords
             Column {
                 objectName: "sourceLines"
                 width: listRow.innerWidth
@@ -193,7 +197,9 @@ SettingsPart {
                         readonly property string about: {
                             var said = [finds, parts, addOn !== "" ? "Part of " + addOn : ""].filter(function(one) { return one !== "" })
                             var first = said.join(" · ")
-                            return switchWhy !== "" ? (first !== "" ? first + "\n" : "") + switchWhy : first
+                            // The way to turn its add-on on is the owner's: not pointed at for anyone else.
+                            var why = root.mayChange ? switchWhy : ""
+                            return why !== "" ? (first !== "" ? first + "\n" : "") + why : first
                         }
                         objectName: "sourceLine:" + instanceId
                         width: parent ? parent.width : 0
@@ -203,7 +209,7 @@ SettingsPart {
                         // when the person decides, not while the model is changing.
                         // Not while a save of the shared record is out: see SourcesStore.setSourceOn.
                         function send(id, wanted) {
-                            if (switchAsk.busy || root.store.switchHeld) {
+                            if (!root.mayChange || switchAsk.busy || root.store.switchHeld) {
                                 return
                             }
                             lastWanted = wanted
@@ -224,7 +230,7 @@ SettingsPart {
                         }
                         Component.onDestruction: if (sentUnder !== 0) over(true)
                         function asked(wanted) {
-                            if (switchAsk.busy || root.store.switchHeld) {
+                            if (!root.mayChange || switchAsk.busy || root.store.switchHeld) {
                                 return
                             }
                             var id = instanceId
@@ -277,7 +283,7 @@ SettingsPart {
                                 anchors.verticalCenter: parent.verticalCenter
                                 label: "Use " + line.name
                                 checked: line.isOn
-                                enabled: line.canSwitch
+                                enabled: line.canSwitch && root.mayChange
                                 busy: switchAsk.busy || root.store.switchHeld; working: switchAsk.slow
                                 onAsked: function(wanted) { line.asked(wanted) }
                             }

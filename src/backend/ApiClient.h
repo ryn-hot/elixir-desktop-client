@@ -789,14 +789,13 @@ private:
     void setMarketplaceSettingsLoading(bool loading, bool polling = false);
     void supersedeMarketplaceSettingsPoll();
     bool updateMarketplaceSettings(const QJsonObject &obj, qint64 elapsedMs = 0);
-    void resetMarketplaceSettings();
     void readMarketplaceSettings(bool preservePreferences);
     void invalidateMarketplaceRuntime();
     bool updateMarketplaceSearch(const QJsonObject &object, qint64 elapsedMs);
     bool marketplaceSearchFresh() const;
     void failMarketplaceSearch();
     void setMarketplaceSearchLifetime(qint64 milliseconds);
-    void readMarketplaceInstallation(bool current);
+    void readMarketplaceInstallation(bool current, bool followUp = false);
     bool marketplaceDirectReferenceFresh() const;
     void fetchMarketplaceSourceTargets(const QString &extensionId, const QVariantMap &cursor, bool direct);
     void startMarketplaceSourceInstallation(const QString &extensionId, const QString &releaseId, const QString &name, const QString &instanceId, bool direct);
@@ -1179,4 +1178,58 @@ private:
     quint64 m_extensionStatusShownId = 0;
     int m_marketplaceUsualLimitMs = 15000;
     int m_marketplaceRemovalLimitMs = 300000;
+
+    // The store pages' calls.
+    // True while the install read that is out is the app's own check: a read a page asked for
+    // (pollMarketplaceInstallation or fetchCurrentMarketplaceInstallation), not the read the client
+    // sends by itself after a start or a decision. A page that holds a press made during such a
+    // check sends it when the check ends. Told with the install's own notice.
+    Q_PROPERTY(bool marketplaceInstallationPolling READ marketplaceInstallationPolling NOTIFY marketplaceInstallationViewChanged)
+    // The last view of an install the server sent, and when it was read (milliseconds since the
+    // epoch; 0 when there is none). Kept when a check fails or cannot be read, and across a change
+    // of the session that keeps the same person; emptied when the server says it holds no install,
+    // at a new start, and when the store is emptied for another person or another server.
+    Q_PROPERTY(QVariantMap marketplaceInstallationLastGood READ marketplaceInstallationLastGood NOTIFY marketplaceInstallationViewChanged)
+    Q_PROPERTY(qint64 marketplaceInstallationLastGoodAt READ marketplaceInstallationLastGoodAt NOTIFY marketplaceInstallationViewChanged)
+
+public:
+    bool marketplaceInstallationPolling() const;
+    QVariantMap marketplaceInstallationLastGood() const;
+    qint64 marketplaceInstallationLastGoodAt() const;
+
+signals:
+    // The install's own view: told only when one of its values changed (the install's view and
+    // its id, whether an install request is out and whether it is the app's own check, the
+    // install's notice, the kept start and decision, the developer's file and its check, the last
+    // good view and its time), never by the search, whose every answer tells
+    // marketplaceInstallationChanged. A page that follows an install listens here. It comes after
+    // marketplaceInstallationChanged, in the same turn.
+    void marketplaceInstallationViewChanged();
+
+private:
+    QVariantMap marketplaceInstallationView() const;
+    void tellMarketplaceInstallationView();
+    // Tells marketplaceInstallationChanged as before, then the view's own signal if it changed.
+    void tellMarketplaceInstallation();
+    QVariantMap m_marketplaceInstallationToldView;
+    bool m_marketplaceInstallationPolling = false;
+    QVariantMap m_marketplaceInstallationLastGood;
+    qint64 m_marketplaceInstallationLastGoodAt = 0;
+
+    // A keyed fingerprint of the last set-up's values, so that the same values can keep their
+    // request number and other values get a new one. The values themselves are never kept; the key
+    // is made once per client from the system's random source and never leaves this object.
+    QByteArray m_marketplaceSetupFingerprint;
+    QByteArray m_marketplaceSetupKey;
+    QByteArray marketplaceSetupFingerprint(const QJsonArray &credentials);
+
+    // Empties the store's slots: its settings and their busy flags, the connection's line, the
+    // search, the install (its view, its targets, the developer's file, the kept start and
+    // decision, whether the read out is the app's own check). Every slot first, then each change
+    // told once, only where something was held. With a reason (a sign-out, a change of server or
+    // of profile), a request a page asks for from inside those signals is turned away with the
+    // reason, as when the add-on slots are emptied. Without one (the session changed while the
+    // person stays signed in) nothing is turned away. The last good view of an install is kept only
+    // when asked to (the same person).
+    void clearMarketplaceState(const QString &reason, bool keepLastGood = false);
 };

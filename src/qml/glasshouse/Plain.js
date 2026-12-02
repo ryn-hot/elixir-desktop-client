@@ -33,6 +33,11 @@ function busyWithSignIn(message) {
     return /sign-?out is in progress|is in progress\.$|waiting for authentication|authentication is being/i.test(text(message))
 }
 
+// Words a person must never read on the app's pages. A page that would quote the server's own
+// sentence leaves out one that holds any of them and says only its own words. reason() does not
+// use it: whether to quote is the page's choice.
+var neverSaid = /extension|marketplace|instance|blueprint|reconcile|runtime|container|manifest|capabilit|provider|endpoint|token|payload|plugin|shop/i
+
 function notAllowed(message) {
     return /required capability|lacks the|forbidden|not allowed|permission/i.test(text(message))
 }
@@ -55,6 +60,25 @@ function refusal(message) {
     return ""
 }
 
+// The add-on store's own routes answer the same two refusals in their own words, which the client
+// does not rewrite there.
+var storeOwnerSaid = "current server owner authorization is required"
+var storeSetUpSaid = "marketplace owner setup is ambiguous; trusted local setup is required"
+
+// "owner" or "set-up" for one of the two refusals, in either the words written for people or the
+// add-on store's own; "" for any other message. A missing right is not one of them.
+function storeRefusal(message) {
+    var plainly = refusal(message)
+    if (plainly !== "") {
+        return plainly
+    }
+    var said = text(message)
+    if (said === storeOwnerSaid) {
+        return "owner"
+    }
+    return said === storeSetUpSaid ? "set-up" : ""
+}
+
 // The reason, as a sentence. "" when there is no message.
 function reason(message) {
     var said = text(message)
@@ -66,6 +90,12 @@ function reason(message) {
         return ownerOnlySentence
     }
     if (refused === "set-up") {
+        return setUpSentence
+    }
+    if (said === storeOwnerSaid) {
+        return ownerOnlySentence
+    }
+    if (said === storeSetUpSaid) {
         return setUpSentence
     }
     if (noAnswer(said)) {

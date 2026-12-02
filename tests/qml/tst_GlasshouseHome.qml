@@ -35,6 +35,11 @@ TestCase {
         signal sessionRestored()
         signal loginSucceeded()
         signal serverToldOfSignOut(bool told, string problem)
+        // what the frame's one install store listens to; nothing is installed here
+        signal marketplaceInstallationChanged()
+        signal marketplaceInstallationViewChanged()
+        signal sessionStateChanged()
+        signal profileSelected(string profileId)
         function fetchMediaAcquisition() {}
         function fetchAcquisitionReleases(state, subscription, limit) {}
         function accessTokenNearExpiry(seconds) { return false }

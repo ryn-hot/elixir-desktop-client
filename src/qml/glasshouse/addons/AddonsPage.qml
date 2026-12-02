@@ -19,10 +19,13 @@ import "../settings" as Settings
 //
 // What the page opens, each on its own stack with Back:
 //   a card, or its "Fix" and the like     the add-on's own page (addonPage, with extensionId)
-//   "Get more add-ons", "Get add-ons"      today's classic Add-ons page, which holds what can be
-//                                          installed and the way to the classic store (morePage)
+//   "Get more add-ons", "Get add-ons"      the add-on store (morePage)
 //   "For fixing problems"                  today's classic expert page (fixingPage)
 //   "Open live TV"                         Live TV, through the frame's own function
+//
+// While the frame's one install is under way, the summary says so under its headline with "See
+// steps", which opens the install's sheet through the frame. The page reads nothing for it: the
+// install's own store, held by the frame, knows how it goes.
 Item {
     id: root
     objectName: "extensionsView"               // the frame lights the sidebar by it
@@ -37,8 +40,13 @@ Item {
 
     // What the page opens. A test may put stand-ins here.
     property var addonPage: Qt.resolvedUrl("AddonPage.qml")
-    property var morePage: Qt.resolvedUrl("../../views/ExtensionsRouteView.qml")
+    property var morePage: Qt.resolvedUrl("StorePage.qml")
     property var fixingPage: Qt.resolvedUrl("../../views/AdvancedExtensionsView.qml")
+
+    // ---- the frame, and its one install ----
+    // The frame that holds this page's stack, or null (a test); its install, or null.
+    readonly property var frame: stackView && stackView.frame !== undefined ? stackView.frame : null
+    readonly property var installs: frame !== null && frame.installs !== undefined ? frame.installs : null
 
     // ---- the store and the words ----
     readonly property bool active: visible && apiClient !== null && apiClient !== undefined
@@ -99,9 +107,10 @@ Item {
         }
         stackView.push(addonPage, { stackView: stackView, extensionId: String(id) })
     }
+    // The add-on store, over this page on its own stack, showing every kind of add-on.
     function openMore() {
         if (stackView) {
-            stackView.push(morePage, { stackView: stackView, openLiveRequested: root.openLiveRequested })
+            stackView.push(morePage, { stackView: stackView, filter: { kind: "", capability: "", label: "" } })
         }
     }
     function openFixing() {
@@ -249,6 +258,8 @@ Item {
                 staleWords: store.staleWords
                 showGet: !store.onlyBuiltIns
                 checking: store.checking
+                installs: root.installs
+                frame: root.frame
                 onGetMore: root.openMore()
                 onCheckAgain: store.checkAgain()
             }

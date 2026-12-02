@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import ".."
+import "../addons"
 
 // The Settings screen of the Glasshouse look: a short list of groups on the left, and the one
 // that is open on the right.
@@ -85,6 +86,21 @@ Item {
     ServerStore { id: serverStore; active: root.showing && !root.searching && root.opened === "server" }
     AbilitiesStore { id: abilitiesStore; active: root.showing && !root.searching && root.opened === "server" }
     PlayingStore { id: playingStore; active: root.showing && !root.searching && root.opened === "advanced" }
+    // The add-on store's own settings, and Elixir's download apps: the owner's only, each read
+    // while its group is open and in sight.
+    readonly property alias storeSettings: storeSettingsStore
+    readonly property alias downloadApps: downloadAppsStore
+    StoreSettingsStore {
+        id: storeSettingsStore
+        repeats: true
+        active: root.showing && !root.searching && root.opened === "sources" && root.can("owner")
+    }
+    // The download apps' part says when it is in sight: its group can be open without it.
+    property bool downloadAppsInSight: false
+    DownloadAppsStore {
+        id: downloadAppsStore
+        active: root.showing && !root.searching && root.opened === "privacy" && root.can("owner") && root.downloadAppsInSight
+    }
 
     // What the list of groups itself says: how downloads are protected and how many sources
     // work, for the people who may see those groups. Asked for when the page opens, before any

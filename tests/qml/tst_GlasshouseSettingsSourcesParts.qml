@@ -9,8 +9,8 @@ import "support" as Support
 // The add-ons, the sources and the add-on store of the rebuilt Settings screen, with their real
 // store, on a stand-in client: what they ask for and when, that a switch waits for the server
 // and turning a source off asks first, that a look for new add-ons that reached no list is not
-// called done, that "Manage add-ons…" opens the Add-ons place and is the owner's, and that the
-// classic store block exists only while it can be seen.
+// called done, that "Manage add-ons…" and "Check for new add-ons" are the owner's, and that the
+// sources' switches are live for the owner only.
 TestCase {
     id: testCase
     name: "GlasshouseSettingsSourcesParts"
@@ -28,19 +28,6 @@ TestCase {
         Item { id: host; anchors.fill: parent }
     }
 
-    // A stand-in for the classic store block: it says when it is made and let go.
-    property int blocksMade: 0
-    property int blocksGone: 0
-    Component {
-        id: standInBlock
-        Item {
-            objectName: "standInStoreBlock"
-            property bool canManage: true
-            implicitHeight: 140
-            Component.onCompleted: testCase.blocksMade += 1
-            Component.onDestruction: testCase.blocksGone += 1
-        }
-    }
     // A stand-in for the page stack: it notes what was pushed, and its frame notes the places
     // it was asked to open.
     property var pushed: []
@@ -65,7 +52,7 @@ TestCase {
         Settings.SettingsPane {
             groupId: "sources"
             Settings.SourcesAddonsPart {}
-            Settings.SourcesStorePart { storeBlock: standInBlock }
+            Settings.SourcesStorePart {}
         }
     }
     // The whole group, as the real one is: with where new titles come from, which reads the same record.
@@ -75,7 +62,7 @@ TestCase {
             groupId: "sources"
             Settings.SourcesAddonsPart {}
             Settings.SourcesRoutingPart {}
-            Settings.SourcesStorePart { storeBlock: standInBlock }
+            Settings.SourcesStorePart {}
         }
     }
     Component { id: emptyGroup; Settings.SettingsPane {} }
@@ -138,8 +125,6 @@ TestCase {
         apiClient.extensionsLastRefreshedAt = ""
         apiClient.extensionsLastRefreshSuccessAt = ""
         apiClient.extensionsLastRefreshError = ""
-        blocksMade = 0
-        blocksGone = 0
         pushed = []
         opened = []
         testWindow.requestActivate()
@@ -196,7 +181,9 @@ TestCase {
                 listed = listed.concat(sections[s].rows)
             }
         }
-        compare(listed, names)
+        // the add-on store's other rows show once the store has answered (their own test)
+        compare(listed, names.concat(["sources.store-vpn", "sources.store-help", "sources.store-limit", "sources.store-paid",
+                                      "sources.store-file", "sources.store-details"]))
         for (var i = 0; i < names.length; ++i) {
             var one = row(page, names[i])
             verify(one.visible, names[i] + " is shown")
@@ -218,11 +205,57 @@ TestCase {
         apiClient.homeRole = "admin"
         var page = makePage()
         verify(row(page, "sources.list").visible)
-        verify(row(page, "sources.check").visible)
+        verify(!row(page, "sources.check").visible)                      // looking for add-ons is the owner's
         verify(!row(page, "sources.manage").visible)                     // Add-ons is the owner's
         verify(!row(page, "sources.store").visible)
         verify(!child(group(page), "section:the-add-on-store").visible)
-        compare(blocksMade, 0)                                // nothing polls out of sight
+        verify(!page.storeSettings.active)                               // nothing is read for the store's rows
+        verify(!child(group(page), "storeSettingsNotice").visible)
+    }
+
+    function test_check_for_new_add_ons_is_the_owners() {
+        apiClient.homeRole = "admin"
+        var page = makePage()
+        compare(page.index.row("sources.check").who, "owner")
+        verify(!row(page, "sources.check").visible)
+        verify(!child(group(page), "section:add-ons").visible)
+        compare(apiClient.sent("refreshExtensionsCatalog"), 0)
+        apiClient.homeRole = "owner"
+        verify(row(page, "sources.check").visible)
+    }
+
+    // The line under the list for anyone but the owner is the sources' store's, with its other words.
+    function test_the_owner_only_line_is_the_sources_stores() {
+        apiClient.homeRole = "admin"
+        var page = makePage([torrentio()])
+        compare(page.sources.ownerOnlyWords, "Only the person who runs this server can change this.")
+        compare(row(page, "sources.list").detail, page.sources.ownerOnlyWords)
+    }
+
+    function test_the_sources_switches_are_live_for_the_owner_only() {
+        apiClient.homeRole = "admin"
+        var page = makePage([torrentio(), streams({ enabled: false, instanceEnabled: false, extensionEnabled: false })])
+        var list = row(page, "sources.list")
+        compare(list.detail, "Only the person who runs this server can change this.")
+        var on = child(line(page, torrentioId), "sourceSwitch:" + torrentioId)
+        var off = child(line(page, streamsId), "sourceSwitch:" + streamsId)
+        verify(on.checked)                                              // each shows how it is
+        verify(!off.checked)
+        verify(!on.enabled)                                             // and is not live
+        verify(!off.enabled)
+        bring(page, "sources.list")
+        mouseClick(on)
+        mouseClick(off)
+        wait(20)
+        verify(!page.sheet.visible)
+        compare(apiClient.sent("setExtensionInstanceEnabled"), 0)
+        // no words point at a row the admin does not see
+        compare(child(line(page, streamsId), "subRowDetail").text, "Finds streams of movies and TV shows")
+        // the owner gets them live, with no such line
+        apiClient.homeRole = "owner"
+        verify(on.enabled)
+        compare(list.detail, "")
+        compare(child(line(page, streamsId), "subRowDetail").text, "Finds streams of movies and TV shows\nTurn its add-on on in Manage add-ons first.")
     }
 
     function test_someone_who_may_not_change_settings_does_not_get_the_group() {
@@ -235,7 +268,6 @@ TestCase {
         verify(page.opened !== "sources")
         compare(apiClient.sent("fetchManagerPreferences"), 0)
         compare(apiClient.sent("fetchExtensionsCatalog"), 0)
-        compare(blocksMade, 0)
     }
 
     function test_the_sources_wait_for_the_server_and_a_failed_load_can_be_tried_again() {
@@ -538,47 +570,11 @@ TestCase {
         verify(row(page, "sources.manage").visible)
         apiClient.homeRole = "admin"
         verify(!row(page, "sources.manage").visible)
-        verify(row(page, "sources.check").visible)                      // the other rows stay the admin's
-        verify(row(page, "sources.list").visible)
+        verify(!row(page, "sources.check").visible)                     // looking for add-ons is the owner's too
+        verify(row(page, "sources.list").visible)                       // the list stays the admin's
         apiClient.homeRole = "owner"
         verify(row(page, "sources.manage").visible)
         compare(opened, [])
-    }
-
-    function test_the_store_block_exists_only_while_it_can_be_seen() {
-        var page = makePage()
-        compare(blocksMade, 1)
-        var frame = child(row(page, "sources.store"), "storeFrame")
-        verify(frame.visible)
-        compare(frame.width, row(page, "sources.store").innerWidth)
-        // the block, the line above it that says it is the classic one, and the frame's own edge
-        var note = child(frame, "keptNote")
-        verify(note.visible)
-        compare(note.text, "This part still has the classic look and works as it did: its buttons act at once, and its choices are saved with its own Save button.")
-        compare(frame.height, note.implicitHeight + 8 + 140 + 28)
-        verify(!child(frame, "keptRefused").visible)
-        page.openGroup("people")
-        tryCompare(testCase, "blocksGone", 1)                                          // out of sight: let go, so it stops asking
-        page.openGroup("sources")
-        compare(blocksMade, 2)
-        page.visible = false
-        tryCompare(testCase, "blocksGone", 2)
-        page.visible = true
-        compare(blocksMade, 3)
-        page.setSearchQuery("add-on")                                   // a search hides the group too
-        tryCompare(testCase, "blocksGone", 3)
-        page.setSearchQuery("")
-        compare(blocksMade, 4)
-    }
-
-    function test_a_store_block_that_will_not_let_this_account_manage_says_so() {
-        var page = makePage()
-        var frame = child(row(page, "sources.store"), "storeFrame")
-        var block = child(frame, "standInStoreBlock")
-        block.canManage = false
-        verify(!child(frame, "keptLoader").visible)
-        verify(child(frame, "keptRefused").visible)
-        compare(child(frame, "keptRefused").text, "This account cannot change the add-on store's connection.")
     }
 
     function test_look_now_keeps_one_width() {

@@ -48,6 +48,101 @@ TicketClient {
         refreshInFlight = false
     }
 
+    // ---- Elixir's own download apps: how hard they work, and how each is doing ----
+    // Written from the real client's two calls. Each is one request of the speed profile. A
+    // speed of nothing but spaces is refused before anything is sent, with the client's own
+    // words, and its ticket ends failed. The seven values are told by ONE
+    // extensionsDownloaderSettingsChanged, and only when one of them differs. No read follows a
+    // change. Unlike the real client, the two lists are handed out as plain arrays: they pass
+    // Array.isArray, two reads give the same array, and a write to an item is kept. On this client
+    // the download apps' store runs only under the Settings page's rows, which read the store's
+    // own values; the store reads the lists by length and index and copies each item, so nothing
+    // here depends on the difference. Its reading of the lists is held by the download apps' own
+    // tests, on a client that hands them out as the real one does.
+    //     apiClient.answerDownloaders(apiClient.sampleDownloaders())   // the newest read or change
+    // As with the real client, the values are told in the answer's own turn and the ticket ends a
+    // turn later.
+    property string extensionsDownloaderProfile: ""
+    property string extensionsDownloaderDefaultProfile: ""
+    property string extensionsDownloaderProfileSource: ""
+    property string extensionsDownloaderProfileUpdatedAt: ""
+    property int extensionsDownloaderPendingUpdateCount: 0
+    property var extensionsDownloaderProfileOptions: []
+    property var extensionsDownloaderTelemetry: []
+    signal extensionsDownloaderSettingsChanged()
+    readonly property string downloaderProfilePath: "/api/v1/extensions/downloaders/profile"
+    function fetchDownloaderProfile() { note("fetchDownloaderProfile", []) }
+    function updateDownloaderProfile(profile) {
+        var chosen = String(profile === undefined || profile === null ? "" : profile).trim().toLowerCase()
+        note("updateDownloaderProfile", [chosen])
+        if (chosen === "") {
+            var ticket = openTicket
+            requestFailed(downloaderProfilePath, "Downloader profile is required.")
+            if (ticket !== 0) {
+                Qt.callLater(function() { root.answer("Downloader profile is required.", ticket, root.downloaderProfilePath) })
+            }
+        }
+    }
+    // Answers the newest download apps' read or change still waiting, or the ticket named, with
+    // the server's camelCase body. Returns the ticket, 0 when none was waiting.
+    function answerDownloaders(body, ticket) {
+        var which = ticket !== undefined && ticket !== null ? ticket : 0
+        for (var i = calls.length - 1; which === 0 && i >= 0; --i) {
+            if ((calls[i].name === "fetchDownloaderProfile" || calls[i].name === "updateDownloaderProfile")
+                    && waiting.indexOf(calls[i].ticket) >= 0) {
+                which = calls[i].ticket
+            }
+        }
+        if (which === 0 || waiting.indexOf(which) < 0) {
+            return 0
+        }
+        var given = JSON.parse(JSON.stringify(body || ({})))
+        var values = {
+            extensionsDownloaderProfile: String(given.profile || ""),
+            extensionsDownloaderDefaultProfile: String(given.defaultProfile || ""),
+            extensionsDownloaderProfileSource: String(given.source || ""),
+            extensionsDownloaderProfileUpdatedAt: String(given.updatedAt || ""),
+            extensionsDownloaderPendingUpdateCount: Number(given.pendingUpdateCount) || 0,
+            extensionsDownloaderProfileOptions: (given.profiles instanceof Array) ? given.profiles : [],
+            extensionsDownloaderTelemetry: (given.downloaders instanceof Array) ? given.downloaders : []
+        }
+        var changed = false
+        for (var name in values) {
+            if (JSON.stringify(root[name]) !== JSON.stringify(values[name])) {
+                root[name] = values[name]
+                changed = true
+            }
+        }
+        if (changed) {
+            extensionsDownloaderSettingsChanged()
+        }
+        Qt.callLater(function() { root.answer(undefined, which) })
+        return which
+    }
+    // The sample server's answer, trimmed: two speeds, two download apps.
+    function sampleDownloaders() {
+        function app(id, name, change) {
+            var one = { name: name, extensionId: "elixir.modules." + name.toLowerCase(), instanceId: id, instanceName: "default",
+                        healthState: "healthy", syncState: "up_to_date", downloadRateBps: null, activeItems: null,
+                        telemetryError: null }
+            for (var key in change) {
+                one[key] = change[key]
+            }
+            return one
+        }
+        return {
+            profile: "balanced", defaultProfile: "balanced", source: "config", updatedAt: null, pendingUpdateCount: 1,
+            profiles: [
+                { id: "balanced", label: "Balanced",
+                  description: "Current default tuning. Strong throughput without pushing CPU, disk, or network limits as hard." },
+                { id: "aggressive", label: "Aggressive",
+                  description: "Higher concurrency and cache sizes for faster downloading on stronger hardware and networks." }],
+            downloaders: [
+                app("85c34e30", "NZBGet", { healthState: "unhealthy", syncState: "pending_bootstrap" }),
+                app("25dc0b1c", "qBittorrent", { downloadRateBps: 15800000, activeItems: 3 })]
+        }
+    }
+
     // ---- playback and the library ----
     property var playbackInteractionPreferences: ({})
     function fetchPlaybackInteractionPreferences() { note("fetchPlaybackInteractionPreferences", []) }

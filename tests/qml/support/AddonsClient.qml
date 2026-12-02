@@ -59,6 +59,48 @@ import QtQuick
 //     again (never on the store's own removal, which also has a 403 of its own words).
 //   - a key's value is never kept here: the notes of a request hold "<hidden>" in its place,
 //     and only a fingerprint of it, for timesSent(value).
+// And the add-on store's half, written from the client's store calls the same way:
+//   - the store's settings are ONE answer (marketplaceSettings), emptied whole by
+//     fetchMarketplaceSettings before it reads, and by a failed save; a poll never empties; 30 s
+//     after a good answer (settingsRunOut()) the live part goes: runtime_fresh false,
+//     runtime_status "unknown", runtime, startup and provider_setup removed,
+//     participation_applied false. A poll is for the owner only; a read or a save supersedes a
+//     poll that is out, whose late answer is then thrown away.
+//   - the search is ONE slot: a new search clears the cards and the targets first and tells
+//     marketplaceInstallationChanged; every search answer tells it too; a start or read while one
+//     is out sends and says nothing; a bad search input fails with no request and no failure
+//     signal; cards keep their places and new ones go to the foot; the latest page's order comes
+//     only by acceptMarketplaceSearchResults; an answer lives valid_for_seconds (searchRunsOut()).
+//   - the install is ONE view with ONE busy flag for every install request; a press during any
+//     install request, a page's check included, sends and says nothing (a set-up says "Setup is
+//     not available..."), so a page must hold it itself; marketplaceInstallationPolling is up
+//     only while a read a page asked for is out, never for a start's or a decision's follow-up
+//     read; a failed read empties the view and keeps the last good one
+//     (marketplaceInstallationLastGood, with when it was read) and the install's id, telling its
+//     two signals before the two failure signals and the ticket's end a turn later; a read asked
+//     for inside the emptying is turned away with no flag raised, no notice and nothing told;
+//     every install step tells
+//     marketplaceInstallationChanged and, only when the view changed,
+//     marketplaceInstallationViewChanged.
+//   - a set-up sent again with the very same values keeps its request number; other values get
+//     a new one (compared with the last set-up sent). Every other decision keeps its first number
+//     and refuses changed input.
+//   - an answer the client would not take is not taken, with the client's words.
+//   - the store's refusals keep the server's words on its routes (403 forbidden "current server
+//     owner authorization is required"; 409 conflict on set-up; on the two connection routes 403
+//     forbidden "principal lacks the required capability").
+//   - at a sign-out, a forgotten sign-in, a change of server or of profile the store's slots are
+//     emptied first and each change told once, only where held, inside the turning-away window,
+//     before the add-on slots; at a change of the session, without the window, and the same
+//     person (the same home and profile) keeps the last good view.
+//   - a set-up's values and the store's VPN file are never kept: the notes hold "<hidden>" and a
+//     fingerprint.
+//   - the person is the owner by default, as the client's own owner check sees it (homeRole
+//     "owner", activeProfileType "account", the rights settings_manage, extensions_manage and
+//     server_admin, with secrets_manage for keys); changeSession(state) and a change of person
+//     set all of them.
+//   - the protection profiles list is ONE map, networkProtectionProfiles, replaced whole by each
+//     answer; networkProtectionChanged is told only when the map differs.
 //
 // Every call notes itself in `calls`; every request sent is in `requests` (kind, method, path,
 // body, id, ticket, followUp), oldest first; a request turned away before it went is in
@@ -66,7 +108,10 @@ import QtQuick
 // catalogRefresh, enable, disable, createInstance, retry, uninstall, storeUninstall, reset,
 // instances, runs, desired, reconcile (the latest run), reconcileNow, controlSurface,
 // saveSettings, action, accountSetup, accountSetupCheck, secrets, createSecret, updateSecret,
-// deleteSecret, logout, selectProfile.
+// deleteSecret, logout, selectProfile; and the store's: storeSettings (with polling),
+// storeSave, storeProvider, storeRetry, storeWireguard, storeSearch, storeSearchRead,
+// storeTargets (with direct), storeImport, storeStart (with direct), storeCurrent, storeStatus,
+// storeAction (with action and mutationId), profiles, plan, planConfirm, runDetail.
 //
 // The answers are the test's to give, as FindClient's are: each helper answers the newest
 // request of its kind still out, or the one `which` names (a request's own id, or its key: the
@@ -115,9 +160,48 @@ import QtQuick
 //     changeServer(url, options)             another server's address
 //     selectProfile(id, pin) / profileSelectAnswers(token, role, which) / profileSelectFails(...)
 //     forgetSignIn()                         the sign-in forgotten without a cancel
+//     changeSession(state)                   the session's keys as the server gives them
+//                                            (setSessionState); profileSelectAnswers takes them
+//                                            as a fourth argument
 // And for a test that needs slots held before it starts: setAddOns({ name: value, ... }), each
 // group told once as the client tells it. Samples: ids, sampleStatus(), sampleDegradedStatus(),
 // sampleCatalog(), sampleInstances(), sampleSecrets(), sampleSurface(id), sampleReset().
+//
+// The store's helpers, each answering the newest request of its kind still out, or the one
+// `which` names (its id, or its key: the query id, the install id, the action's kind):
+//     storeSettingsArrive(answer, which)     a settings read (fetch or poll)
+//     storeSaved(answer, which) / storeSaveFails(words, which, detail)   a save of the settings
+//     storeProviderSaved(answer, which)      the safe connection's save (a whole settings answer)
+//     storeRetryAnswers(requested, which)    { schema_version 1, requested }
+//     storeWireguardSaved(answer, which)     the VPN file's import (profile, checks, blocker)
+//     storeSearchStarted(queryId, which) / storeSearchArrives(view, which)
+//     storeTargetsArrive(answer, which) / storeImportArrives(preview, which)
+//     storeStartAnswers(operationId, which)
+//     storeInstallationArrives(view, which)  by id, or current (wrapped by the helper)
+//     storeNoInstallation(which)             current with no install
+//     storeActionAnswers(which, status)      a receipt echoing the request's number and kind;
+//     storeActionAnswersWith(answer, which)  one that does not
+//     storeTimedOut(kind, which)             nothing answered within the store's limit
+//     storeRequestFails(kinds, words, which, detail)   any store request but a save fails
+//     installCheckGivesUp(which)             a read of the install (by id or current) given up
+//                                            at the client's limit: "Operation canceled", no status
+//     installCheckFails(words, which, detail)   the same read failed with the server's error
+//                                            (by default "Internal Server Error", 500)
+//     listInstallWorks(id, name, asSet, which)   an add-on from a list got, and the three reads
+//                                            that follow it answered (the catalogue with its row)
+//     profilesArrive(answer, which)          the protection profiles
+//     refuseLacksRight(kind, which)          only storeRetry and storeProvider
+//     storePlanArrives(plan, which) / storePlanConfirmed(runId, status, which) /
+//     storeRunDetailArrives(detail, which)   a set from a list
+//     settingsRunOut() / searchRunsOut() / directRunsOut()   the client's three timers, each
+//                                            only when armed; true when it ran
+//     setStore({ name: value, ... })         store slots held before a test starts
+// Store samples: sampleStoreSettings(), sampleStoreSettingsFresh(), sampleStoreSettingsNotSetUp(),
+// sampleStoreSearch(queryId), sampleStoreTargets(extensionId), sampleInstallation(phase, fields),
+// sampleSetInstallation(phase), sampleImportPreview(), sampleImportPublication(), samplePlan(),
+// sampleCatalogAfterListInstall(id, name, asSet) (the installed row's kind "blueprint" or "module"),
+// samplePlanWithConflict(), sampleSetRun(stage), sampleProtectionProfiles() (the server's list
+// leaves the add-on store's own VPN file out, so no sample holds it).
 //
 // Where this stand-in still differs from the real client, and so proves nothing:
 //   - FindClient's list: a property read twice gives the same object here; the order of
@@ -134,9 +218,77 @@ import QtQuick
 //   - During the emptying, between the slots emptied and a slot's own turn to tell: a map handed
 //     out before (the plan, a run, the latest reconcile run, the add-on's page) still lists its
 //     old keys, each reading undefined, where the client's read gives an empty map; and the
-//     page's flag still reads raised until its turn, where the client's reads lowered.
+//     page's flag still reads raised until its turn, where the client's reads lowered. So with
+//     the store's settings' busy flag (marketplaceSettingsLoading): its change signal is the
+//     client's own, so it reads raised until its turn.
+//   - The store's properties have their own change signals here too, listed in
+//     storeSignalsNotOnClient; the real client tells them only through the store's eight
+//     signals (marketplaceSettingsChanged, marketplaceSettingsLoadingChanged,
+//     marketplaceSettingsSaved, marketplaceConnectionChanged, marketplaceSearchChanged,
+//     marketplaceSearchResultsChanged, marketplaceInstallationChanged,
+//     marketplaceInstallationViewChanged), the profiles through networkProtectionChanged and
+//     the person through sessionStateChanged.
+//   - The store's answers are checked for the keys and kinds the client checks, not for every
+//     rule of a review, a developer's file or a card's support; a test hands only answers the
+//     client takes, unless it means to test a refusal. Time does not pass: the three timers run
+//     out only when a test says so, and a request's size limits are not played.
+//   - changeSession(state) empties the store first and then sets the person, telling
+//     sessionStateChanged once for each of the role, the profile's kind, the profile's name and
+//     the rights that changed; the real client sets the person first and tells it once for the
+//     whole change. A store that reads the person on that signal must give the same answer when
+//     told twice.
 FindClient {
     id: root
+
+    // ---- the person, as the client's own owner check reads it ----
+    capabilities: ["settings_view", "settings_manage", "extensions_manage", "server_admin", "library_scan",
+                   "live_manage", "secrets_manage"]
+    property string activeProfileType: "account"
+    property string homeId: ""
+    property string activeProfileId: ""
+    property string sessionId: ""
+    property double capabilityRevision: 0
+    property int sessionTold: 0
+    onActiveProfileTypeChanged: sessionStateChanged()
+    onSessionStateChanged: sessionTold += 1
+
+    // ---- what the add-on store's pages read (ApiClient.h) ----
+    // The change signals of marketplaceSettings, marketplaceSettingsLoading, marketplaceSearch,
+    // marketplaceSearchResults and marketplaceInstallation are the client's own signals of the
+    // same names; every other property's change signal is this stand-in's alone.
+    property var marketplaceSettings: ({})
+    property bool marketplaceSettingsLoading: false
+    property bool marketplaceSettingsPolling: false
+    property bool marketplaceConnectionSaving: false
+    property string marketplaceConnectionNotice: ""
+    property var marketplaceSearch: ({})
+    property var marketplaceSearchResults: []
+    property bool marketplaceSearchLoading: false
+    property int marketplaceSearchAvailableCount: 0
+    property var marketplaceInstallTargets: ({})
+    property var marketplaceDirectReference: ({})
+    property bool marketplaceDirectReferenceLoading: false
+    property var marketplaceInstallation: ({})
+    property bool marketplaceInstallationLoading: false
+    property string marketplaceInstallationNotice: ""
+    property bool marketplaceInstallationHasOriginalStart: false
+    property bool marketplaceInstallationHasOriginalAction: false
+    property bool marketplaceInstallationPolling: false
+    property var marketplaceInstallationLastGood: ({})
+    property double marketplaceInstallationLastGoodAt: 0
+    property var networkProtectionProfiles: ({})
+    signal marketplaceSettingsSaved()
+    signal marketplaceConnectionChanged()
+    signal marketplaceInstallationViewChanged()
+    readonly property var storeSignalsNotOnClient: [
+        "marketplaceSettingsPollingChanged", "marketplaceConnectionSavingChanged", "marketplaceConnectionNoticeChanged",
+        "marketplaceSearchLoadingChanged", "marketplaceSearchAvailableCountChanged", "marketplaceInstallTargetsChanged",
+        "marketplaceDirectReferenceChanged", "marketplaceDirectReferenceLoadingChanged",
+        "marketplaceInstallationLoadingChanged", "marketplaceInstallationNoticeChanged",
+        "marketplaceInstallationHasOriginalStartChanged", "marketplaceInstallationHasOriginalActionChanged",
+        "marketplaceInstallationPollingChanged", "marketplaceInstallationLastGoodChanged",
+        "marketplaceInstallationLastGoodAtChanged", "networkProtectionProfilesChanged", "activeProfileTypeChanged",
+        "homeIdChanged", "activeProfileIdChanged"]
 
     // ---- what the add-on pages read (ApiClient.h) ----
     property var extensionsStatusItems: []
@@ -192,8 +344,22 @@ FindClient {
     readonly property var addOnViewed: ["extensionsStatusItems", "extensionsRuntimeStatus", "extensionUninstallingIds",
                                         "extensionsInstances", "extensionsSecrets", "extensionsPlan",
                                         "extensionsPlanConflicts", "extensionsRun", "extensionsRunSteps", "extensionsRuns",
-                                        "extensionsReconcileRun", "extensionsDesiredBlueprints", "extensionControlSurface"]
-    Component.onCompleted: addOnViewed.forEach(function(name) { root.keep(name, root[name]) })
+                                        "extensionsReconcileRun", "extensionsDesiredBlueprints", "extensionControlSurface",
+                                        "marketplaceSettings", "marketplaceSearch", "marketplaceSearchResults",
+                                        "marketplaceInstallTargets", "marketplaceDirectReference", "marketplaceInstallation",
+                                        "marketplaceInstallationLastGood", "networkProtectionProfiles"]
+    Component.onCompleted: {
+        addOnViewed.forEach(function(name) { root.keep(name, root[name]) })
+        toldView = viewNow()
+    }
+    onMarketplaceSettingsChanged: adopt("marketplaceSettings")
+    onMarketplaceSearchChanged: adopt("marketplaceSearch")
+    onMarketplaceSearchResultsChanged: adopt("marketplaceSearchResults")
+    onMarketplaceInstallTargetsChanged: adopt("marketplaceInstallTargets")
+    onMarketplaceDirectReferenceChanged: adopt("marketplaceDirectReference")
+    onMarketplaceInstallationChanged: adopt("marketplaceInstallation")
+    onMarketplaceInstallationLastGoodChanged: adopt("marketplaceInstallationLastGood")
+    onNetworkProtectionProfilesChanged: adopt("networkProtectionProfiles")
     onExtensionsStatusItemsChanged: adopt("extensionsStatusItems")
     onExtensionsRuntimeStatusChanged: adopt("extensionsRuntimeStatus")
     onExtensionUninstallingIdsChanged: adopt("extensionUninstallingIds")
@@ -893,6 +1059,21 @@ FindClient {
     // ---- how a request ends ----
     function answerOf(request, body) {
         switch (request.kind) {
+        case "storeSettings": case "storeSave": return storeSettingsAnswer(request, body)
+        case "storeProvider": return storeProviderAnswer(request, body)
+        case "storeRetry": return storeRetryAnswer(request, body)
+        case "storeWireguard": return storeWireguardAnswer(request, body)
+        case "storeSearch": return storeSearchAnswer(request, body)
+        case "storeSearchRead": return storeSearchReadAnswer(request, body)
+        case "storeTargets": return storeTargetsAnswer(request, body)
+        case "storeImport": return storeImportAnswer(request, body)
+        case "storeStart": return storeStartAnswer(request, body)
+        case "storeCurrent": case "storeStatus": return storeInstallationAnswer(request, body)
+        case "storeAction": return storeActionAnswer(request, body)
+        case "profiles": return profilesAnswer(request, body)
+        case "plan": return planAnswer(request, body)
+        case "planConfirm": return planConfirmAnswer(request, body)
+        case "runDetail": return runDetailAnswer(request, body)
         case "status": return statusAnswer(request, body)
         case "enable": case "disable": return toggleAnswer(request, body)
         case "createInstance": return instanceAnswer(request, body)
@@ -919,6 +1100,9 @@ FindClient {
     // Each request's own failure handler, which runs before the two failure signals
     // (emitRequestError).
     function failureOf(request) {
+        if (request.kind.indexOf("store") === 0 && request.kind !== "storeUninstall") {
+            return failedStoreRequest(request)
+        }
         switch (request.kind) {
         case "uninstall":
             setUninstalling(request.extensionId, false)
@@ -1021,7 +1205,7 @@ FindClient {
     // and a server that cannot tell yet who its owner is.
     function refuseNotOwner(kind, which) {
         var request = pick([kind], which)
-        if (request !== null && request.kind === "storeUninstall") {
+        if (request !== null && request.kind.indexOf("store") === 0) {
             return fail(request, "current server owner authorization is required", { status: 403, code: "forbidden" })
         }
         return fail(request, ownerOnlySentence, { status: 403, code: "owner_only" })
@@ -1031,13 +1215,14 @@ FindClient {
     }
 
     // ---- a sign-out, a change of server, a change of profile ----
-    // cancelOutstandingRequests: the page's flag lowered and the marks cleared first, with the
-    // sign-in still held (what is asked for there goes, and is cut off with the rest: Qt's
+    // cancelOutstandingRequests: the store's slots emptied inside the window first; then the
+    // page's flag lowered and the marks cleared, with the sign-in still held (what is asked for there goes, and is cut off with the rest: Qt's
     // "Operation canceled", no status); then everything out is dropped (FindClient's
     // dropEverything); then the add-on slots are emptied. Returns the tickets to end.
     function cancelOutstanding(reason, options) {
         catalogRequestId += 1
         controlRequestId += 1
+        emptyStoreSlots(reason, false)
         signingOut = false
         profileSwitching = false
         cutting = true
@@ -1157,9 +1342,12 @@ FindClient {
     }
     // clearAuthenticationState and setAuthToken(""): the slots are emptied while the sign-in is
     // still held, then it goes.
+    // The store is emptied first, whatever is held (it tells nothing when nothing is), then the
+    // add-on slots; at the end the person goes as setSessionState with nothing leaves it.
     function forgetSignIn() {
         signingOut = false
         profileSwitching = false
+        emptyStoreSlots("Signed out.", false)
         if (authToken !== "") {
             emptyAddOnSlots("Signed out.")
         }
@@ -1168,6 +1356,11 @@ FindClient {
         keep("capabilities", [])
         homeRole = ""
         activeProfileName = ""
+        activeProfileType = ""
+        homeId = ""
+        activeProfileId = ""
+        sessionId = ""
+        capabilityRevision = 0
     }
     // signOutTellingServer (and logout with no sign-in).
     function signOut(options) {
@@ -1242,11 +1435,19 @@ FindClient {
         if (has(body, "role")) {
             homeRole = text(body.role)
         }
+        if (isObject(request.sessionState)) {
+            changeSession(request.sessionState)
+        }
         profileSwitching = false
         profileSelected(request.profileId)
     }
-    function profileSelectAnswers(token, role, which) {
-        return succeed(pick(["selectProfile"], which), { token: text(token), role: text(role) })
+    // With `state`, the session's keys the answer brings are taken after the sign-in and the role.
+    function profileSelectAnswers(token, role, which, state) {
+        var request = pick(["selectProfile"], which)
+        if (request !== null && isObject(state)) {
+            request.sessionState = copy(state)
+        }
+        return succeed(request, { token: text(token), role: text(role) })
     }
     function profileSelectFails(words, which, detail) { return fail(pick(["selectProfile"], which), words, detail) }
 
@@ -1372,6 +1573,2291 @@ FindClient {
         }
     }
 
+    // ======================== the add-on store ========================
+    // The client's own members, read by every check and published to the properties above before
+    // any signal (mirror()). Nothing here ever holds a set-up value or a VPN file.
+    property var marketplaceHeld: ({
+        settings: {}, settingsLoading: false, settingsPolling: false, runtimeArmed: false,
+        connectionSaving: false, connectionNotice: "",
+        searchId: "", search: {}, results: [], latest: [], searchLoading: false, prepareCatalog: false,
+        searchFresh: false, searchArmed: false,
+        targets: {}, targetsQuery: "",
+        installation: {}, installationId: "", installNotice: "", installLoading: false, installPolling: false,
+        originalStart: {}, originalAction: {}, actionOperation: "", setupPrint: "",
+        direct: {}, directPublication: {}, directFresh: false, directLoading: false,
+        lastGood: {}, lastGoodAt: 0
+    })
+    // The client's counters and epochs: an answer to an older request is thrown away by these.
+    property double storeSettingsRequestId: 0
+    property double storeConnectionRequestId: 0
+    property double storeSearchRequestId: 0
+    property double storeInstallEpoch: 0
+    property double storeDirectEpoch: 0
+    property double storeDirectRequestEpoch: 0
+    property var toldView: null
+    // The store's limits: every request 15 seconds, the developer's file 150 seconds (the removal
+    // keeps its own 5 minutes). Time does not pass here: storeTimedOut plays a limit running out.
+    readonly property int storeTimeLimitMs: 15000
+    readonly property int storeImportTimeLimitMs: 150000
+
+    readonly property var actionKinds: ["approve", "retry_stage", "setup", "activate", "cancel"]
+    readonly property var installPhases: ["queued", "capturing_target", "selecting_source", "preparing", "awaiting_approval",
+                                          "staging", "awaiting_setup", "installing", "awaiting_commit", "activating",
+                                          "cancelling", "activated", "cancelled", "stopped", "recovery_required"]
+    readonly property string settingsPath: "/api/v1/marketplace/settings"
+    readonly property string installationsPath: "/api/v1/marketplace/installations/"
+
+    // ---- the person: marketplaceOwner, word for word ----
+    function marketplaceOwner() {
+        var rights = capabilities || []
+        return text(homeRole) === "owner" && text(activeProfileType) === "account"
+            && rights.indexOf("settings_manage") >= 0 && rights.indexOf("extensions_manage") >= 0
+            && rights.indexOf("server_admin") >= 0
+    }
+    function hasRight(name) {
+        return (capabilities || []).indexOf(name) >= 0
+    }
+    // setSessionState: the server's keys; nothing different, nothing done. Else the store is
+    // emptied (without the window: the person is still signed in), keeping the last good view of
+    // the same person (the same home and profile), then the person is set and told.
+    function changeSession(state) {
+        var given = isObject(state) ? state : ({})
+        var next = { session: text(given.session_id), home: text(given.home_id), profile: text(given.active_profile_id),
+                     name: text(given.active_profile_name), type: text(given.active_profile_type), role: text(given.role),
+                     rights: (given.capabilities instanceof Array) ? copy(given.capabilities) : [],
+                     revision: whole(given.capability_revision) }
+        if (next.session === sessionId && next.home === homeId && next.profile === activeProfileId
+                && next.name === activeProfileName && next.type === activeProfileType && next.role === homeRole
+                && same(next.rights, raw.capabilities) && next.revision === capabilityRevision) {
+            return
+        }
+        var samePerson = homeId !== "" && homeId === next.home && activeProfileId === next.profile
+        emptyStoreSlots("", samePerson)
+        var told = sessionTold
+        sessionId = next.session
+        capabilityRevision = next.revision
+        homeId = next.home
+        activeProfileId = next.profile
+        homeRole = next.role
+        activeProfileType = next.type
+        activeProfileName = next.name
+        if (!same(next.rights, raw.capabilities)) {
+            setCapabilities(next.rights)
+        }
+        if (sessionTold === told) {
+            sessionStateChanged()
+        }
+    }
+
+    // ---- what the client's getters give, from its members ----
+    function searchNow() {
+        var held = marketplaceHeld
+        return filled(held.search) && !held.searchFresh ? { phase: "stale" } : held.search
+    }
+    function resultsNow() {
+        return marketplaceHeld.searchFresh ? marketplaceHeld.results : []
+    }
+    function directFreshNow() {
+        var held = marketplaceHeld
+        return marketplaceOwner() && filled(held.direct) && filled(held.directPublication) && held.directFresh
+    }
+    function directNow() {
+        return directFreshNow() ? marketplaceHeld.direct : ({})
+    }
+    function targetsNow() {
+        var held = marketplaceHeld
+        if (held.targetsQuery.indexOf("direct:") === 0) {
+            return directFreshNow() && held.targetsQuery === "direct:" + text(held.direct.reference_id)
+                   && text(held.targets.extension_id) === text(held.direct.extension_id) ? held.targets : ({})
+        }
+        if (!held.searchFresh || held.targetsQuery !== held.searchId) {
+            return ({})
+        }
+        var cards = resultsNow()
+        for (var i = 0; i < cards.length; ++i) {
+            if (text(cards[i].extension_id) === text(held.targets.extension_id)) {
+                return held.targets
+            }
+        }
+        return ({})
+    }
+    function hasOriginalStartNow() {
+        var start = marketplaceHeld.originalStart
+        return filled(start) && (has(start, "publication") || !has(start, "direct_reference"))
+    }
+    // The install's own view: the values whose change tells marketplaceInstallationViewChanged.
+    function viewNow() {
+        var held = marketplaceHeld
+        return { view: copy(held.installation), id: held.installationId, loading: held.installLoading,
+                 polling: held.installPolling, notice: held.installNotice, start: hasOriginalStartNow(),
+                 action: filled(held.originalAction), direct: copy(directNow()), directLoading: held.directLoading,
+                 lastGood: copy(held.lastGood), lastGoodAt: held.lastGoodAt }
+    }
+    // Every property but the five whose change signal is the client's own is set to what its
+    // getter gives now; those five get only the client's copy (raw), which every value handed out
+    // reads, and are told by retell() at the client's signal. The settings' busy flag is set
+    // where the client sets it (setSettingsLoading).
+    function mirror() {
+        var held = marketplaceHeld
+        raw.marketplaceSettings = copy(held.settings)
+        raw.marketplaceSearch = copy(searchNow())
+        raw.marketplaceSearchResults = copy(resultsNow())
+        raw.marketplaceInstallation = copy(held.installation)
+        hold("marketplaceInstallTargets", targetsNow())
+        hold("marketplaceDirectReference", directNow())
+        hold("marketplaceInstallationLastGood", held.lastGood)
+        marketplaceConnectionSaving = held.connectionSaving
+        marketplaceConnectionNotice = held.connectionNotice
+        marketplaceSearchLoading = held.searchLoading
+        marketplaceSearchAvailableCount = held.searchFresh ? held.latest.length : 0
+        marketplaceDirectReferenceLoading = held.directLoading
+        marketplaceInstallationLoading = held.installLoading
+        marketplaceInstallationPolling = held.installPolling
+        marketplaceInstallationNotice = held.installNotice
+        marketplaceInstallationHasOriginalStart = hasOriginalStartNow()
+        marketplaceInstallationHasOriginalAction = filled(held.originalAction)
+        marketplaceInstallationLastGoodAt = held.lastGoodAt
+        marketplaceSettingsPolling = held.settingsPolling
+    }
+    // A fresh view of the client's copy: the property changes, which is the client's signal.
+    function retell(name) {
+        var fresh = view(function() { return root.raw[name] }, [])
+        shown[name] = fresh
+        root[name] = fresh
+    }
+    function tellSettings() { mirror(); retell("marketplaceSettings") }
+    function tellSearch() { mirror(); retell("marketplaceSearch") }
+    function tellResults() { mirror(); retell("marketplaceSearchResults") }
+    function tellConnection() { mirror(); marketplaceConnectionChanged() }
+    // marketplaceInstallationChanged alone: what the search tells.
+    function tellInstallOnly() { mirror(); retell("marketplaceInstallation") }
+    // An install step: the old signal, then the view's own only when the view changed.
+    function tellInstall() {
+        tellInstallOnly()
+        tellView()
+    }
+    function tellView() {
+        var now = viewNow()
+        if (toldView !== null && same(now, toldView)) {
+            return
+        }
+        toldView = now
+        marketplaceInstallationViewChanged()
+    }
+    // setMarketplaceSettingsLoading: told once when either flag changed.
+    function setSettingsLoading(loading, polling) {
+        var held = marketplaceHeld
+        var poll = loading && polling === true
+        if (held.settingsLoading === loading && held.settingsPolling === poll) {
+            return
+        }
+        held.settingsLoading = loading
+        held.settingsPolling = poll
+        mirror()
+        if (marketplaceSettingsLoading !== loading) {
+            marketplaceSettingsLoading = loading
+        } else {
+            marketplaceSettingsLoadingChanged()
+        }
+    }
+    function supersedeSettingsPoll() {
+        if (!marketplaceHeld.settingsPolling) {
+            return
+        }
+        storeSettingsRequestId += 1
+        setSettingsLoading(false)
+    }
+
+    // ---- the client's checks of an answer ----
+    function isUuid(value) {
+        return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+    }
+    function isDigest(value) {
+        return typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value)
+    }
+    function isRevision(value, minimum) {
+        return typeof value === "number" && isFinite(value) && Math.floor(value) === value
+            && value >= (minimum || 0) && value <= 9007199254740991
+    }
+    function keysAre(object, expected) {
+        return isObject(object) && JSON.stringify(Object.keys(object).sort()) === JSON.stringify(expected.slice().sort())
+    }
+    // The length in UTF-8 bytes, as the client counts a limit.
+    function bytes(value) {
+        var count = 0
+        var given = String(value)
+        for (var i = 0; i < given.length; ++i) {
+            var code = given.charCodeAt(i)
+            if (code < 0x80) {
+                count += 1
+            } else if (code < 0x800) {
+                count += 2
+            } else if (code >= 0xd800 && code <= 0xdbff) {
+                count += 4
+                i += 1
+            } else {
+                count += 3
+            }
+        }
+        return count
+    }
+    function preferencesOk(preferences) {
+        function disclosure(value) { return value === null || value === 1 }
+        return keysAre(preferences, ["schema_version", "contribution", "metering", "contribution_disclosure_version",
+                                     "paid_support_consent", "issuer_disclosure_version"])
+            && preferences.schema_version === 1
+            && ["auto", "on", "off"].indexOf(preferences.contribution) >= 0
+            && ["unknown", "metered", "unmetered"].indexOf(preferences.metering) >= 0
+            && disclosure(preferences.contribution_disclosure_version) && disclosure(preferences.issuer_disclosure_version)
+            && typeof preferences.paid_support_consent === "boolean"
+            && (!preferences.paid_support_consent || preferences.issuer_disclosure_version === 1)
+    }
+    // validMarketplaceRuntime's phase list and participation_applied.
+    function runtimeOk(object) {
+        var phase = object.runtime_status
+        if (!has(object, "runtime")) {
+            return phase === "not_connected" && !has(object, "participation_applied")
+        }
+        var runtime = isObject(object.runtime) ? object.runtime : ({})
+        if (["not_connected", "starting", "running", "applying", "waiting_for_protection", "stopping", "stopped", "failed"]
+                .indexOf(phase) < 0 || runtime.phase !== phase || typeof object.participation_applied !== "boolean") {
+            return false
+        }
+        if (runtime.participation === null || runtime.participation === undefined) {
+            return !object.participation_applied
+        }
+        return isObject(runtime.participation) && phase !== "not_connected"
+    }
+    // updateMarketplaceSettings' checks.
+    function settingsOk(object) {
+        if (!isObject(object)) {
+            return false
+        }
+        if (has(object, "provider_setup")) {
+            var setup = object.provider_setup
+            if (!keysAre(setup, ["consent_current", "consent_version", "enabled", "revision", "schema_version"])
+                    || setup.schema_version !== 1 || !isRevision(setup.revision)
+                    || typeof setup.enabled !== "boolean" || typeof setup.consent_current !== "boolean"
+                    || setup.consent_version !== "elixir-marketplace-warp-v1"
+                    || (setup.consent_current && (!setup.enabled || setup.revision === 0))
+                    || (setup.revision === 0 && setup.enabled)) {
+                return false
+            }
+        }
+        if (has(object, "startup")) {
+            var startup = object.startup
+            var delay = isObject(startup) ? startup.retry_after_seconds : undefined
+            if (!keysAre(startup, ["configured", "retry_after_seconds", "retry_owner_present"])
+                    || typeof startup.configured !== "boolean" || typeof startup.retry_owner_present !== "boolean"
+                    || (delay !== null && (!isRevision(delay) || delay > 300))
+                    || (!startup.configured && startup.retry_owner_present)
+                    || (!startup.retry_owner_present && delay !== null)) {
+                return false
+            }
+        }
+        var settings = isObject(object.settings) ? object.settings : ({})
+        if (!isRevision(settings.revision) || !preferencesOk(settings.preferences)
+                || object.contribution_disclosure_version !== 1 || object.issuer_disclosure_version !== 1
+                || typeof object.runtime_status !== "string" || object.runtime_status === ""
+                || object.runtime_status.length > 64 || !runtimeOk(object)) {
+            return false
+        }
+        var texts = ["contribution_disclosure", "issuer_disclosure"]
+        for (var i = 0; i < texts.length; ++i) {
+            var words = object[texts[i]]
+            if (typeof words !== "string" || words === "" || words.length > 4096) {
+                return false
+            }
+        }
+        return true
+    }
+    function controlsOk(object, kind) {
+        if (!isObject(object) || object.kind !== kind) {
+            return false
+        }
+        if (kind === "absent") {
+            return keysAre(object, ["kind"])
+        }
+        if (!isRevision(object.extension_revision, 1)) {
+            return false
+        }
+        if (kind === "new_instance") {
+            return keysAre(object, ["kind", "extension_revision"])
+        }
+        return keysAre(object, ["kind", "extension_revision", "instance_revision"]) && isRevision(object.instance_revision, 1)
+    }
+    function identityOk(value) {
+        return typeof value === "string" && value.length <= 121 && /^elx:[a-z2-7]{52}\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
+    }
+    // originalRequest: the start a view carries and the one the client sends.
+    function originalRequestOk(object) {
+        if (!isObject(object)) {
+            return false
+        }
+        var base = copy(object)
+        if (has(base, "direct_reference")) {
+            if (!isDigest(base.direct_reference)) {
+                return false
+            }
+            delete base.direct_reference
+        }
+        if (has(base, "upload_source")) {
+            if (!has(object, "direct_reference") || base.upload_source !== true) {
+                return false
+            }
+            delete base.upload_source
+        }
+        if (!keysAre(base, ["schema_version", "query_id", "extension_id", "release_id", "target", "expected_revision",
+                            "mutation_id", "controls"])
+                || object.schema_version !== 1 || !isUuid(object.query_id) || !isUuid(object.mutation_id)
+                || !isDigest(object.release_id) || !identityOk(object.extension_id) || !isRevision(object.expected_revision)) {
+            return false
+        }
+        var target = object.target
+        if (isObject(target) && target.kind === "existing") {
+            return keysAre(target, ["kind", "instance_id"]) && isUuid(target.instance_id) && object.expected_revision > 0
+                && controlsOk(object.controls, "existing")
+        }
+        return keysAre(target, ["kind", "name"]) && target.kind === "new" && typeof target.name === "string"
+            && target.name !== "" && bytes(target.name) <= 128 && !/[\u0000-\u001f\u007f-\u009f]/.test(target.name)
+            && object.expected_revision === 0
+            && (controlsOk(object.controls, "absent") || controlsOk(object.controls, "new_instance"))
+    }
+    function publicationOk(object) {
+        return keysAre(object, ["schema_version", "publisher", "release", "head"]) && object.schema_version === 1
+            && isObject(object.publisher) && isObject(object.release) && isObject(object.head)
+    }
+    // directRequest and outboundStart.
+    function startOk(object) {
+        if (!has(object, "publication")) {
+            return !has(object, "direct_reference") && originalRequestOk(object)
+        }
+        if (!keysAre(object, ["schema_version", "request_id", "publication", "accepted_reference", "accept_unqualified",
+                              "target", "expected_revision", "mutation_id", "controls"])
+                || !publicationOk(object.publication) || !isDigest(object.accepted_reference)
+                || object.accept_unqualified !== true) {
+            return false
+        }
+        var payload = isObject(object.publication.release.payload) ? object.publication.release.payload : ({})
+        return originalRequestOk({ schema_version: object.schema_version, query_id: object.request_id,
+                                   extension_id: payload.extension_id, release_id: object.accepted_reference,
+                                   target: object.target, expected_revision: object.expected_revision,
+                                   mutation_id: object.mutation_id, controls: object.controls })
+    }
+    function directPreviewOk(object, input) {
+        var payload = isObject(input.release) && isObject(input.release.payload) ? input.release.payload : ({})
+        if (!keysAre(object, ["schema_version", "reference_id", "extension_id", "release_id", "publisher_id", "name",
+                              "publisher", "version", "description", "media_tags", "runtime_profile", "stable",
+                              "signatures_verified", "security_tracked", "metadata_only", "discovery_qualified",
+                              "source_verified", "install_available", "valid_for_seconds", "warning"])
+                || object.schema_version !== 1 || !isDigest(object.reference_id) || !isDigest(object.release_id)
+                || object.extension_id !== payload.extension_id || object.name !== payload.display_name
+                || object.publisher !== payload.publisher_name || object.version !== payload.version
+                || object.description !== payload.description || !same(object.media_tags, payload.media_tags)
+                || object.runtime_profile !== payload.runtime_profile || object.signatures_verified !== true
+                || object.metadata_only !== true || typeof object.stable !== "boolean"
+                || typeof object.security_tracked !== "boolean" || !isRevision(object.valid_for_seconds, 1)
+                || object.valid_for_seconds > 300) {
+            return false
+        }
+        return object.discovery_qualified === false && object.source_verified === false && object.install_available === false
+    }
+    function targetsOk(object, extensionId) {
+        var fields = ["schema_version", "extension_id", "new_instance", "instances", "next_cursor", "installation_ready"]
+        if (has(object, "review_available")) {
+            fields.push("review_available")
+        }
+        if (!keysAre(object, fields) || object.schema_version !== 1 || object.extension_id !== extensionId
+                || object.installation_ready !== false
+                || (has(object, "review_available") && typeof object.review_available !== "boolean")
+                || !(object.instances instanceof Array) || object.instances.length > 20) {
+            return false
+        }
+        var fresh = object.new_instance
+        var absent = isObject(fresh) && controlsOk(fresh.controls, "absent")
+        if (!keysAre(fresh, ["expected_revision", "controls"]) || fresh.expected_revision !== 0
+                || (!absent && !controlsOk(fresh.controls, "new_instance"))) {
+            return false
+        }
+        var seen = []
+        for (var i = 0; i < object.instances.length; ++i) {
+            var row = object.instances[i]
+            if (!keysAre(row, ["instance_id", "name", "enabled", "expected_revision", "controls", "pending"])
+                    || !isUuid(row.instance_id) || seen.indexOf(row.instance_id) >= 0
+                    || typeof row.name !== "string" || row.name === "" || bytes(row.name) > 128
+                    || typeof row.enabled !== "boolean" || typeof row.pending !== "boolean"
+                    || !isRevision(row.expected_revision, 1)
+                    || (row.controls !== null && (row.pending || !controlsOk(row.controls, "existing")))) {
+                return false
+            }
+            seen.push(row.instance_id)
+        }
+        if (object.next_cursor !== null && (!isObject(object.next_cursor) || object.instances.length !== 20)) {
+            return false
+        }
+        return !absent || (seen.length === 0 && object.next_cursor === null)
+    }
+    function receiptOk(value) {
+        if (value === null) {
+            return true
+        }
+        return keysAre(value, ["request_id", "kind", "status"]) && isUuid(value.request_id)
+            && actionKinds.indexOf(value.kind) >= 0
+            && ["queued", "running", "acknowledged", "rejected", "recovery_required", "unconfirmed"].indexOf(value.status) >= 0
+    }
+    // view: the exact sixteen keys and their kinds; a review's own rules are not played.
+    function installViewOk(object, expectedId) {
+        if (!keysAre(object, ["schema_version", "review_id", "approval_revision", "operation_id", "release_id", "phase",
+                              "preparation", "review", "configured_instance", "revision", "available_actions",
+                              "latest_action", "activation_request_id", "cancellation_request_id",
+                              "installation_ready", "initial_request"])
+                || object.schema_version !== 1 || !isUuid(object.operation_id)
+                || (expectedId !== "" && object.operation_id !== expectedId) || !isDigest(object.release_id)
+                || typeof object.installation_ready !== "boolean" || installPhases.indexOf(object.phase) < 0
+                || !(object.available_actions instanceof Array) || object.available_actions.length > 5
+                || !receiptOk(object.latest_action)) {
+            return false
+        }
+        if (!originalRequestOk(object.initial_request) || object.initial_request.release_id !== object.release_id) {
+            return false
+        }
+        var ids = ["configured_instance", "activation_request_id", "cancellation_request_id"]
+        for (var i = 0; i < ids.length; ++i) {
+            if (object[ids[i]] !== null && !isUuid(object[ids[i]])) {
+                return false
+            }
+        }
+        if ((object.revision !== null && !isRevision(object.revision))
+                || (object.approval_revision !== null && !isRevision(object.approval_revision))) {
+            return false
+        }
+        var actions = []
+        for (var a = 0; a < object.available_actions.length; ++a) {
+            var action = object.available_actions[a]
+            if (actionKinds.indexOf(action) < 0 || actions.indexOf(action) >= 0) {
+                return false
+            }
+            actions.push(action)
+        }
+        var latest = isObject(object.latest_action) ? object.latest_action.status : ""
+        if (actions.length > 0 && (latest === "queued" || latest === "running"
+                                   || ["activated", "cancelled", "stopped"].indexOf(object.phase) >= 0)) {
+            return false
+        }
+        if (object.review === null) {
+            if (object.review_id !== null || actions.indexOf("approve") >= 0) {
+                return false
+            }
+        } else if (!isObject(object.review) || !isDigest(object.review_id)) {
+            return false
+        }
+        if (actions.indexOf("approve") >= 0 && !isRevision(object.approval_revision)) {
+            return false
+        }
+        var preparation = object.preparation
+        return preparation === null || (isObject(preparation) && isUuid(preparation.preparation_id)
+                                        && preparation.release_id === object.release_id)
+    }
+    function cardOk(card) {
+        if (!isObject(card) || !identityOk(card.extension_id) || !isDigest(card.release_id)
+                || card.metadata_only !== true || card.ranking_partial !== true) {
+            return false
+        }
+        var limits = { name: 128, publisher: 128, version: 64, description: 1024 }
+        for (var field in limits) {
+            if (typeof card[field] !== "string" || card[field] === "" || bytes(card[field]) > limits[field]) {
+                return false
+            }
+        }
+        var support = isObject(card.support) ? card.support : ({})
+        var count = support.verified_supporters
+        if (!isRevision(count) || count < 5 || count > 4096 || !isRevision(support.weighted_score)
+                || support.weighted_score < count || support.weighted_score > 4 * count
+                || typeof support.capped !== "boolean" || support.capped !== (count === 4096)
+                || support.discovery_qualified !== true || support.is_global_total !== false) {
+            return false
+        }
+        return tagsOk(card.media_tags)
+    }
+    function tagsOk(tags) {
+        if (!(tags instanceof Array) || tags.length > 3) {
+            return false
+        }
+        var seen = []
+        for (var i = 0; i < tags.length; ++i) {
+            if (["anime", "movies", "tv", "live"].indexOf(tags[i]) < 0 || seen.indexOf(tags[i]) >= 0) {
+                return false
+            }
+            seen.push(tags[i])
+        }
+        return seen.indexOf("live") < 0 || seen.length === 1
+    }
+    function newUuid() {
+        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) {
+            var r = Math.floor(Math.random() * 16)
+            return (c === "x" ? r : (r & 0x3) | 0x8).toString(16)
+        })
+    }
+
+    // ---- the settings: fetchMarketplaceSettings, pollMarketplaceSettings, saveMarketplaceSettings ----
+    function fetchMarketplaceSettings() {
+        record("fetchMarketplaceSettings", [])
+        readSettings(false)
+    }
+    function pollMarketplaceSettings() {
+        record("pollMarketplaceSettings", [])
+        if (authToken === "" || !marketplaceOwner()) {
+            return
+        }
+        readSettings(true)
+    }
+    function readSettings(polling) {
+        var held = marketplaceHeld
+        if (held.settingsLoading && (polling || !held.settingsPolling)) {
+            return
+        }
+        supersedeSettingsPoll()
+        if (!polling) {
+            held.settings = {}
+            tellSettings()
+        }
+        setSettingsLoading(true, polling)
+        storeSettingsRequestId += 1
+        send("storeSettings", "GET", settingsPath, ({}), { key: "settings", polling: polling, settingsId: storeSettingsRequestId })
+    }
+    // The answer taken whole, with runtime_fresh, and its 30-second timer armed; a catalogue
+    // progress that is refreshing or waiting and older than 30 seconds reads unavailable.
+    function takeSettings(object) {
+        if (!settingsOk(object)) {
+            return false
+        }
+        var settings = copy(object)
+        var catalog = isObject(settings.runtime) && isObject(settings.runtime.participation)
+                      && isObject(settings.runtime.participation.catalog) ? settings.runtime.participation.catalog : null
+        if (catalog !== null && (catalog.phase === "refreshing" || catalog.phase === "waiting")
+                && (catalog.observed_seconds === null || catalog.observed_seconds > 30)) {
+            catalog.phase = "unavailable"
+        }
+        settings.runtime_fresh = true
+        marketplaceHeld.settings = settings
+        marketplaceHeld.runtimeArmed = true
+        tellSettings()
+        return true
+    }
+    // invalidateMarketplaceRuntime.
+    function invalidateRuntime() {
+        var held = marketplaceHeld
+        held.runtimeArmed = false
+        if (!filled(held.settings)) {
+            return
+        }
+        held.settings.runtime_fresh = false
+        held.settings.runtime_status = "unknown"
+        delete held.settings.runtime
+        delete held.settings.startup
+        delete held.settings.provider_setup
+        held.settings.participation_applied = false
+        tellSettings()
+    }
+    function storeSettingsAnswer(request, body) {
+        if (request.settingsId !== storeSettingsRequestId) {
+            return
+        }
+        setSettingsLoading(false)
+        if (request.kind === "storeSettings") {
+            if (!takeSettings(body)) {
+                invalidateRuntime()
+                requestFailed(settingsPath, "Marketplace settings were not a supported response. Reload before editing.")
+            }
+            return
+        }
+        if (!takeSettings(body)) {
+            marketplaceHeld.settings = {}
+            tellSettings()
+            requestFailed(settingsPath, "Save was not confirmed. Reload before retrying.")
+            return
+        }
+        marketplaceSettingsSaved()
+    }
+    function saveMarketplaceSettings(preferences) {
+        record("saveMarketplaceSettings", [copy(preferences)])
+        var held = marketplaceHeld
+        if (held.settingsLoading && !held.settingsPolling) {
+            return
+        }
+        var snapshot = isObject(held.settings.settings) ? held.settings.settings : ({})
+        var chosen = isObject(preferences) ? copy(preferences) : null
+        if (!isRevision(snapshot.revision) || snapshot.revision >= 9007199254740991 || !preferencesOk(chosen)) {
+            requestFailed(settingsPath, "Reload valid marketplace settings and review the disclosures before saving.")
+            return
+        }
+        var body = { expected_revision: snapshot.revision, mutation_id: newUuid(), preferences: chosen }
+        supersedeSettingsPoll()
+        setSettingsLoading(true)
+        storeSettingsRequestId += 1
+        send("storeSave", "PATCH", settingsPath, body, { key: "save", settingsId: storeSettingsRequestId })
+    }
+
+    // ---- the connection: saveMarketplaceProviderSetup, retryMarketplaceConnection, saveMarketplaceWireguard ----
+    function saveMarketplaceProviderSetup(enabled, consentVersion) {
+        record("saveMarketplaceProviderSetup", [enabled === true, text(consentVersion)])
+        var held = marketplaceHeld
+        if (held.connectionSaving || (held.settingsLoading && !held.settingsPolling) || authToken === ""
+                || !marketplaceOwner() || !hasRight("secrets_manage") || held.settings.runtime_fresh !== true) {
+            return
+        }
+        var on = enabled === true
+        var setup = held.settings.provider_setup
+        var settingsRevision = isObject(held.settings.settings) ? held.settings.settings.revision : 0
+        if (!keysAre(setup, ["schema_version", "revision", "enabled", "consent_current", "consent_version"])
+                || !isRevision(setup.revision) || !(settingsRevision >= 1)
+                || (on ? text(consentVersion) !== "elixir-marketplace-warp-v1" : text(consentVersion) !== "")) {
+            held.connectionNotice = "Save marketplace choices and review current VPN consent before continuing."
+            tellConnection()
+            return
+        }
+        storeConnectionRequestId += 1
+        var expected = setup.revision
+        var body = { schema_version: 1, expected_revision: expected, mutation_id: newUuid(), enabled: on,
+                     consent_version: on ? text(consentVersion) : null }
+        supersedeSettingsPoll()
+        held.connectionSaving = true
+        held.connectionNotice = "Saving VPN choice; protection is not confirmed."
+        tellConnection()
+        send("storeProvider", "PATCH", "/api/v1/marketplace/connection/provider", body,
+             { key: "provider", connectionId: storeConnectionRequestId, expected: expected, enabled: on })
+    }
+    function storeProviderAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.connectionId !== storeConnectionRequestId) {
+            return
+        }
+        held.connectionSaving = false
+        var setup = isObject(body) && isObject(body.provider_setup) ? copy(body.provider_setup) : ({})
+        var supported = marketplaceOwner() && isObject(body) && takeSettings(body)
+        if (request.connectionId !== storeConnectionRequestId) {
+            return
+        }
+        if (!supported || setup.revision !== request.expected + 1 || setup.enabled !== request.enabled
+                || (request.enabled && setup.consent_current !== true)) {
+            invalidateRuntime()
+            held.connectionNotice = "VPN choice was not confirmed. Reload status before retrying."
+        } else {
+            held.connectionNotice = request.enabled
+                ? "VPN consent saved. The server will connect using its retained marketplace identity; wait for protected status."
+                : "Disconnect requested. The marketplace identity is retained for reconnecting; stopped is not confirmed yet."
+        }
+        tellConnection()
+        pollMarketplaceSettings()
+    }
+    function retryMarketplaceConnection() {
+        record("retryMarketplaceConnection", [])
+        var held = marketplaceHeld
+        if (held.connectionSaving || authToken === "" || !marketplaceOwner() || !hasRight("secrets_manage")) {
+            return
+        }
+        held.connectionSaving = true
+        held.connectionNotice = "Requesting a connection retry; protection is not confirmed."
+        storeConnectionRequestId += 1
+        tellConnection()
+        send("storeRetry", "POST", "/api/v1/marketplace/connection/retry", { schema_version: 1 },
+             { key: "retry", connectionId: storeConnectionRequestId })
+    }
+    function storeRetryAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.connectionId !== storeConnectionRequestId) {
+            return
+        }
+        held.connectionSaving = false
+        if (!marketplaceOwner() || !keysAre(body, ["schema_version", "requested"]) || body.schema_version !== 1
+                || typeof body.requested !== "boolean") {
+            held.connectionNotice = "Connection retry was not confirmed. Check live status."
+        } else {
+            held.connectionNotice = body.requested
+                ? "Retry requested. Existing cleanup and protection checks must finish first."
+                : "No configured connection recovery task is running. Check the server's startup configuration."
+        }
+        tellConnection()
+        pollMarketplaceSettings()
+    }
+    // The file goes out once and is never kept: the notes hold "<hidden>" and its fingerprint.
+    function saveMarketplaceWireguard(config) {
+        record("saveMarketplaceWireguard", ["<hidden>"])
+        var held = marketplaceHeld
+        if (held.connectionSaving || authToken === "" || !marketplaceOwner() || !hasRight("secrets_manage")) {
+            return
+        }
+        var material = text(config).trim()
+        if (material === "" || bytes(material) > 256 * 1024 || material.indexOf("\u0000") >= 0) {
+            held.connectionNotice = "Paste a bounded, dedicated WireGuard configuration."
+            tellConnection()
+            return
+        }
+        held.connectionSaving = true
+        held.connectionNotice = "Saving connection configuration; protection is not confirmed."
+        storeConnectionRequestId += 1
+        tellConnection()
+        send("storeWireguard", "POST", "/api/v1/network/protection/import/wireguard",
+             { profileId: "marketplace-network", name: "Marketplace connection", purpose: "marketplace_network",
+               strict: true, config: "<hidden>" },
+             { key: "wireguard", connectionId: storeConnectionRequestId, hidden: [fingerprint(material)] })
+    }
+    function storeWireguardAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.connectionId !== storeConnectionRequestId) {
+            return
+        }
+        held.connectionSaving = false
+        var profile = isObject(body) && isObject(body.profile) ? body.profile : ({})
+        if (!marketplaceOwner() || !isObject(body) || profile.id !== "marketplace-network"
+                || profile.scope !== "marketplace_network" || profile.kind !== "wireguard_config"
+                || profile.strict !== true || profile.enabled !== true || body.blocker !== null) {
+            held.connectionNotice = "Connection configuration was not confirmed. Check the server before retrying."
+        } else {
+            held.connectionNotice = "Configuration saved. Connection readiness is shown above; the server must select this "
+                                  + "saved marketplace profile. Downloader and extension-HTTP profiles are unchanged."
+        }
+        tellConnection()
+        pollMarketplaceSettings()
+    }
+
+    // ---- searching: startMarketplaceSearch, pollMarketplaceSearch, acceptMarketplaceSearchResults ----
+    function setSearchLifetime(milliseconds) {
+        marketplaceHeld.searchFresh = milliseconds > 0
+        marketplaceHeld.searchArmed = true
+    }
+    function clearSearch() {
+        var held = marketplaceHeld
+        var hadResults = held.results.length > 0
+        held.targets = {}
+        held.targetsQuery = ""
+        tellInstallOnly()
+        storeSearchRequestId += 1
+        held.searchId = ""
+        held.search = {}
+        held.results = []
+        held.latest = []
+        held.searchLoading = false
+        held.searchArmed = false
+        held.prepareCatalog = false
+        held.searchFresh = false
+        if (hadResults) {
+            tellResults()
+        }
+        tellSearch()
+    }
+    function failSearch() {
+        var held = marketplaceHeld
+        var hadResults = held.results.length > 0
+        held.targets = {}
+        held.targetsQuery = ""
+        tellInstallOnly()
+        held.searchLoading = false
+        held.results = []
+        held.latest = []
+        held.search = { phase: "unavailable" }
+        setSearchLifetime(300000)
+        if (hadResults) {
+            tellResults()
+        }
+        tellSearch()
+    }
+    function clearMarketplaceSearch() {
+        record("clearMarketplaceSearch", [])
+        clearSearch()
+    }
+    function startMarketplaceSearch(words, tags, cursor, prepareCatalog) {
+        var chosen = []
+        var given = tags || []
+        for (var t = 0; t < given.length; ++t) {
+            chosen.push(text(given[t]))
+        }
+        var after = text(cursor)
+        var prepare = prepareCatalog === true
+        record("startMarketplaceSearch", [text(words), chosen, after, prepare])
+        var held = marketplaceHeld
+        if (held.searchLoading) {
+            return
+        }
+        clearSearch()
+        held.prepareCatalog = prepare
+        var phrase = text(words)
+        if ((prepare && (phrase !== "" || chosen.length > 0 || after !== ""))
+                || bytes(phrase) > 256 || chosen.length > 3 || after.length > 128
+                || (after !== "" && !/^[A-Za-z0-9_-]+$/.test(after)) || !tagsOk(chosen)) {
+            failSearch()
+            return
+        }
+        var body = { query: { text: phrase, tags: chosen, limit: 20 } }
+        if (after !== "") {
+            body.cursor = after
+        }
+        if (prepare) {
+            body.prepare_catalog = true
+        }
+        held.searchLoading = true
+        held.search = { phase: "checking" }
+        setSearchLifetime(60000)
+        tellSearch()
+        send("storeSearch", "POST", "/api/v1/marketplace/search", body, { key: "search", searchId: storeSearchRequestId })
+    }
+    function storeSearchAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.searchId !== storeSearchRequestId) {
+            return
+        }
+        if (!isObject(body) || body.schema_version !== 1 || !isUuid(text(body.query_id).toLowerCase())) {
+            failSearch()
+            return
+        }
+        held.searchId = text(body.query_id)
+        held.searchLoading = false
+        tellSearch()
+        pollMarketplaceSearch()
+    }
+    function pollMarketplaceSearch() {
+        record("pollMarketplaceSearch", [])
+        var held = marketplaceHeld
+        if (held.searchLoading || held.searchId === "") {
+            return
+        }
+        held.searchLoading = true
+        if (!held.searchFresh && held.results.length > 0) {
+            tellResults()
+        }
+        tellSearch()
+        send("storeSearchRead", "GET", "/api/v1/marketplace/search/" + encoded(held.searchId), ({}),
+             { key: held.searchId, searchId: storeSearchRequestId, queryId: held.searchId })
+    }
+    function storeSearchReadAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.searchId !== storeSearchRequestId || request.queryId !== held.searchId) {
+            return
+        }
+        held.searchLoading = false
+        if (!isObject(body) || !updateSearch(body)) {
+            failSearch()
+        }
+    }
+    // updateMarketplaceSearch, without the preparation block's deeper rules.
+    function updateSearch(object) {
+        var held = marketplaceHeld
+        if (held.prepareCatalog !== isObject(object.preparation)) {
+            return false
+        }
+        if (object.schema_version !== 1 || object.query_id !== held.searchId
+                || ["checking", "ready", "unavailable", "stale"].indexOf(object.phase) < 0
+                || object.metadata_only !== true || object.ranking_partial !== true || object.network_complete !== false
+                || !(object.results instanceof Array) || object.results.length > 20
+                || !isRevision(object.valid_for_seconds) || object.valid_for_seconds > 300
+                || (has(object, "local_page_complete") && typeof object.local_page_complete !== "boolean")
+                || (has(object, "searching_peers") && (typeof object.searching_peers !== "boolean"
+                                                      || (object.searching_peers && object.phase !== "checking")))) {
+            return false
+        }
+        var counts = ["checked", "omitted", "pending"]
+        for (var c = 0; c < counts.length; ++c) {
+            if (!isRevision(object[counts[c]]) || object[counts[c]] > 20) {
+                return false
+            }
+        }
+        var next = object.next_cursor
+        if (next !== null && (typeof next !== "string" || next.length > 128 || !/^[A-Za-z0-9_-]+$/.test(next))) {
+            return false
+        }
+        var latest = [], ids = []
+        for (var i = 0; i < object.results.length; ++i) {
+            var card = object.results[i]
+            if (!cardOk(card) || ids.indexOf(card.extension_id) >= 0) {
+                return false
+            }
+            ids.push(card.extension_id)
+            latest.push(copy(card))
+        }
+        var stable = []
+        if (held.results.length === 0) {
+            stable = latest
+        } else {
+            var shown = []
+            for (var o = 0; o < held.results.length; ++o) {
+                for (var l = 0; l < latest.length; ++l) {
+                    if (held.results[o].extension_id === latest[l].extension_id) {
+                        stable.push(latest[l])
+                        shown.push(latest[l].extension_id)
+                        break
+                    }
+                }
+            }
+            for (var n = 0; n < latest.length; ++n) {
+                if (shown.indexOf(latest[n].extension_id) < 0) {
+                    stable.push(latest[n])
+                }
+            }
+        }
+        var resultsChanged = !same(held.results, stable) || !held.searchFresh
+        held.search = copy(object)
+        held.results = stable
+        held.latest = latest
+        setSearchLifetime(object.valid_for_seconds * 1000)
+        if (!filled(targetsNow())) {
+            held.targets = {}
+            held.targetsQuery = ""
+        }
+        tellInstallOnly()
+        if (resultsChanged || !held.searchFresh) {
+            tellResults()
+        }
+        tellSearch()
+        return true
+    }
+    function acceptMarketplaceSearchResults() {
+        record("acceptMarketplaceSearchResults", [])
+        var held = marketplaceHeld
+        if (!held.searchFresh) {
+            tellResults()
+            tellSearch()
+            return
+        }
+        if (!same(held.results, held.latest)) {
+            held.results = copy(held.latest)
+            tellResults()
+        }
+        tellSearch()
+    }
+
+    // ---- installing: the targets, the developer's file, the start, the reads, the decisions ----
+    // failMarketplaceInstallationRead: the view and the targets emptied, the last good view kept.
+    function failInstallRead(message) {
+        var held = marketplaceHeld
+        held.targets = {}
+        held.targetsQuery = ""
+        held.installation = {}
+        held.installLoading = false
+        held.installPolling = false
+        held.installNotice = message
+        tellInstall()
+    }
+    function installMessage(message) {
+        marketplaceHeld.installNotice = message
+        tellInstall()
+    }
+    function fetchMarketplaceInstallTargets(extensionId, after) {
+        record("fetchMarketplaceInstallTargets", [text(extensionId), copy(after || ({}))])
+        fetchTargets(text(extensionId), after, false)
+    }
+    function fetchMarketplaceDirectInstallTargets(after) {
+        record("fetchMarketplaceDirectInstallTargets", [copy(after || ({}))])
+        fetchTargets(text(directNow().extension_id), after, true)
+    }
+    function fetchTargets(extensionId, after, direct) {
+        var held = marketplaceHeld
+        if (held.installLoading) {
+            return
+        }
+        var listed = false
+        var cards = resultsNow()
+        for (var i = 0; i < cards.length; ++i) {
+            listed = listed || text(cards[i].extension_id) === extensionId
+        }
+        var page = isObject(after) ? copy(after) : ({})
+        if (direct) {
+            listed = directFreshNow() && text(held.direct.extension_id) === extensionId
+        }
+        var pageOk = keysAre(page, ["instance_id", "extension_revision"]) && isUuid(page.instance_id)
+                     && isRevision(page.extension_revision, 1)
+        if ((direct && !marketplaceOwner()) || !listed || (filled(page) && !pageOk)) {
+            failInstallRead("Search again and choose a checked listing before inspecting installation targets.")
+            return
+        }
+        var query = direct ? "direct:" + text(held.direct.reference_id) : held.searchId
+        held.targets = {}
+        held.targetsQuery = ""
+        held.installLoading = true
+        held.installNotice = ""
+        tellInstall()
+        var body = { schema_version: 1, extension_id: extensionId }
+        if (filled(page)) {
+            body.after = page
+        }
+        send("storeTargets", "POST", "/api/v1/marketplace/install/targets", body,
+             { key: extensionId, epoch: storeInstallEpoch, query: query, extensionId: extensionId, direct: direct })
+    }
+    function storeTargetsAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.epoch !== storeInstallEpoch) {
+            return
+        }
+        held.installLoading = false
+        if (request.direct ? (!directFreshNow() || request.query !== "direct:" + text(held.direct.reference_id))
+                           : (request.query !== held.searchId || !held.searchFresh)) {
+            tellInstall()
+            return
+        }
+        if (!isObject(body) || !targetsOk(body, request.extensionId)) {
+            failInstallRead("Installation targets were not supported. Refresh before choosing a target.")
+            return
+        }
+        held.targets = copy(body)
+        held.targetsQuery = request.query
+        tellInstall()
+    }
+    function clearDirect() {
+        var held = marketplaceHeld
+        storeDirectEpoch += 1
+        held.direct = {}
+        held.directPublication = {}
+        held.directFresh = false
+        if (held.targetsQuery.indexOf("direct:") === 0) {
+            held.targetsQuery = ""
+            held.targets = {}
+        }
+        tellInstall()
+    }
+    function clearMarketplaceDirectReference() {
+        record("clearMarketplaceDirectReference", [])
+        clearDirect()
+    }
+    function previewMarketplaceDirectReference(pasted) {
+        record("previewMarketplaceDirectReference", [text(pasted)])
+        var held = marketplaceHeld
+        if (held.directLoading || held.installLoading) {
+            return
+        }
+        clearDirect()
+        if (!marketplaceOwner() || bytes(text(pasted)) > 65536) {
+            installMessage("A current owner and a signed developer reference of at most 64 KiB are required.")
+            return
+        }
+        var input = null
+        try {
+            input = JSON.parse(text(pasted))
+        } catch (unreadable) {
+            input = null
+        }
+        if (!isObject(input) || !publicationOk(input)) {
+            installMessage("Paste the signed publication.json object, not a URL, package or verification claim.")
+            return
+        }
+        storeDirectRequestEpoch = storeDirectEpoch
+        held.directLoading = true
+        held.installNotice = ""
+        tellInstall()
+        send("storeImport", "POST", "/api/v1/marketplace/import", input,
+             { key: "import", epoch: storeDirectEpoch, input: copy(input) })
+    }
+    function storeImportAnswer(request, body) {
+        var held = marketplaceHeld
+        if (storeDirectRequestEpoch !== request.epoch) {
+            return
+        }
+        held.directLoading = false
+        if (request.epoch !== storeDirectEpoch) {
+            tellInstall()
+            return
+        }
+        if (!marketplaceOwner() || !isObject(body) || !directPreviewOk(body, request.input)) {
+            installMessage("The signed reference preview was not supported. Nothing was installed.")
+            return
+        }
+        held.directPublication = copy(request.input)
+        held.direct = copy(body)
+        held.directFresh = true
+        tellInstall()
+    }
+    function directRunsOut() {
+        if (!marketplaceHeld.directFresh) {
+            return false
+        }
+        clearDirect()
+        return true
+    }
+    function startMarketplaceInstallation(extensionId, releaseId, name, instanceId) {
+        record("startMarketplaceInstallation", [text(extensionId), text(releaseId), text(name), text(instanceId)])
+        startSource(text(extensionId), text(releaseId), text(name), text(instanceId), false)
+    }
+    function startMarketplaceDirectInstallation(name, instanceId, accepted) {
+        record("startMarketplaceDirectInstallation", [text(name), text(instanceId), accepted === true])
+        if (accepted !== true || !directFreshNow()) {
+            installMessage("Review the exact developer reference and explicitly accept its unqualified adoption before installing.")
+            return
+        }
+        var direct = marketplaceHeld.direct
+        startSource(text(direct.extension_id), text(direct.release_id), text(name), text(instanceId), true)
+    }
+    function startSource(extensionId, releaseId, name, instanceId, direct) {
+        var held = marketplaceHeld
+        if (held.installLoading) {
+            return
+        }
+        if (!marketplaceOwner()) {
+            installMessage("Only the current server owner can manage an installation.")
+            return
+        }
+        var selected = targetsNow()
+        var listed = false
+        var cards = resultsNow()
+        for (var i = 0; i < cards.length; ++i) {
+            listed = listed || (text(cards[i].extension_id) === extensionId && text(cards[i].release_id) === releaseId)
+        }
+        if (direct) {
+            listed = directFreshNow() && held.targetsQuery === "direct:" + text(held.direct.reference_id)
+                     && extensionId === text(held.direct.extension_id) && releaseId === text(held.direct.release_id)
+        }
+        if (!listed || text(selected.extension_id) !== extensionId || selected.review_available !== true
+                || selected.installation_ready !== false) {
+            installMessage("Installation review is not enabled for this checked listing on this server.")
+            return
+        }
+        var terminal = ["activated", "cancelled", "stopped"].indexOf(text(held.installation.phase)) >= 0
+        if ((held.installationId !== "" && !terminal) || (filled(held.originalStart) && held.installationId === "")) {
+            installMessage("Check or retry the original installation before starting another request.")
+            return
+        }
+        var target = {}, observed = {}, expected = undefined
+        if (instanceId === "") {
+            target = { kind: "new", name: name }
+            observed = isObject(selected.new_instance) ? copy(selected.new_instance.controls) : ({})
+            expected = isObject(selected.new_instance) ? selected.new_instance.expected_revision : undefined
+        } else {
+            var rows = selected.instances || []
+            for (var r = 0; r < rows.length; ++r) {
+                if (rows[r].instance_id === instanceId && !rows[r].pending && isObject(rows[r].controls)) {
+                    target = { kind: "existing", instance_id: instanceId }
+                    observed = copy(rows[r].controls)
+                    expected = rows[r].expected_revision
+                    break
+                }
+            }
+        }
+        var request = { schema_version: 1, query_id: held.targetsQuery, extension_id: extensionId, release_id: releaseId,
+                        target: target, expected_revision: expected === undefined ? null : expected,
+                        controls: observed, mutation_id: newUuid() }
+        if (direct) {
+            delete request.query_id
+            delete request.extension_id
+            delete request.release_id
+            request.request_id = newUuid()
+            request.publication = copy(held.directPublication)
+            request.accepted_reference = text(held.direct.reference_id)
+            request.accept_unqualified = true
+        }
+        if (!startOk(request)) {
+            installMessage("Refresh and choose an available target with a name of at most 128 UTF-8 bytes.")
+            return
+        }
+        held.originalStart = request
+        held.originalAction = {}
+        held.actionOperation = ""
+        held.setupPrint = ""
+        held.installation = {}
+        held.installationId = ""
+        held.lastGood = {}
+        held.lastGoodAt = 0
+        sendOriginalStart()
+    }
+    function retryMarketplaceInstallationStart() {
+        record("retryMarketplaceInstallationStart", [])
+        if (marketplaceHeld.installLoading) {
+            return
+        }
+        if (!marketplaceOwner() || !startOk(marketplaceHeld.originalStart)) {
+            installMessage("Reconnect to the original operation before retrying.")
+            return
+        }
+        sendOriginalStart()
+    }
+    function sendOriginalStart() {
+        var held = marketplaceHeld
+        held.installLoading = true
+        held.installNotice = ""
+        tellInstall()
+        var direct = has(held.originalStart, "publication")
+        send("storeStart", "POST", direct ? installationsPath + "direct" : installationsPath.slice(0, -1),
+             copy(held.originalStart), { key: "start", epoch: storeInstallEpoch, direct: direct })
+    }
+    function storeStartAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.epoch !== storeInstallEpoch) {
+            return
+        }
+        held.installLoading = false
+        if (!keysAre(body, ["schema_version", "operation_id"]) || body.schema_version !== 1 || !isUuid(body.operation_id)) {
+            failInstallRead("Start acknowledgement was not supported. Check the original operation before retrying.")
+            return
+        }
+        held.installationId = body.operation_id
+        tellInstall()
+        readInstallation(false, true)
+    }
+    function fetchCurrentMarketplaceInstallation() {
+        record("fetchCurrentMarketplaceInstallation", [])
+        readInstallation(true, false)
+    }
+    function pollMarketplaceInstallation() {
+        record("pollMarketplaceInstallation", [])
+        readInstallation(false, false)
+    }
+    // readMarketplaceInstallation(current, followUp): a read a page asks for raises the polling
+    // flag with loading; the read the client sends by itself after a start or a decision does not.
+    function readInstallation(current, followUp) {
+        var held = marketplaceHeld
+        if (held.installLoading || (!current && held.installationId === "")) {
+            return
+        }
+        if (emptying) {
+            // Asked for inside the emptying: turned away inside the send with its reason, heard by
+            // its ticket and the two failure signals, with no flag raised, no notice left and
+            // nothing told (the request carries no handler of its own).
+            send(current ? "storeCurrent" : "storeStatus", "GET", installationsPath + (current ? "current" : held.installationId),
+                 ({}), { key: current ? "current" : held.installationId, epoch: storeInstallEpoch,
+                         operationId: held.installationId, followUpRead: followUp === true, noHandler: true })
+            return
+        }
+        var id = held.installationId
+        held.installLoading = true
+        held.installPolling = !followUp
+        held.installNotice = ""
+        tellInstall()
+        send(current ? "storeCurrent" : "storeStatus", "GET", installationsPath + (current ? "current" : id), ({}),
+             { key: current ? "current" : id, epoch: storeInstallEpoch, operationId: id, followUpRead: followUp === true })
+    }
+    function storeInstallationAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.epoch !== storeInstallEpoch) {
+            return
+        }
+        held.installLoading = false
+        held.installPolling = false
+        var result = body
+        if (request.kind === "storeCurrent") {
+            if (!keysAre(body, ["schema_version", "operation"]) || body.schema_version !== 1) {
+                failInstallRead("Current installation response was not supported.")
+                return
+            }
+            if (body.operation === null) {
+                held.installation = {}
+                held.installationId = ""
+                held.lastGood = {}
+                held.lastGoodAt = 0
+                tellInstall()
+                return
+            }
+            result = body.operation
+        }
+        if (!isObject(result) || !installViewOk(result, request.kind === "storeCurrent" ? "" : request.operationId)) {
+            failInstallRead("Installation status was not supported. Retry the original operation.")
+            return
+        }
+        if (held.actionOperation !== result.operation_id) {
+            held.originalAction = {}
+            held.actionOperation = ""
+            held.setupPrint = ""
+        }
+        var initial = result.initial_request
+        var start = held.originalStart
+        var sameDirect = has(start, "publication") && initial.direct_reference === start.accepted_reference
+                         && initial.query_id === start.request_id && !has(initial, "upload_source")
+                         && initial.mutation_id === start.mutation_id && same(initial.target, start.target)
+                         && same(initial.controls, start.controls) && initial.expected_revision === start.expected_revision
+        if (!sameDirect) {
+            held.originalStart = copy(initial)
+        }
+        held.installation = copy(result)
+        held.installationId = result.operation_id
+        held.lastGood = copy(result)
+        held.lastGoodAt = Date.now()
+        tellInstall()
+    }
+    function actionAvailable(kind) {
+        var held = marketplaceHeld
+        var offered = held.installation.available_actions || []
+        return !held.installLoading && marketplaceOwner() && held.installationId !== ""
+            && text(held.installation.operation_id) === held.installationId && offered.indexOf(kind) >= 0
+    }
+    function approveMarketplaceInstallation(automaticUpdates) {
+        record("approveMarketplaceInstallation", [automaticUpdates === true])
+        var value = marketplaceHeld.installation
+        if (!isDigest(value.review_id) || !isRevision(value.approval_revision) || value.approval_revision >= 9007199254740991) {
+            installMessage("Poll the original permission review before approving.")
+            return
+        }
+        var keys = isObject(value.review) && isObject(value.review.scope) && (value.review.scope.secret_keys instanceof Array)
+                   ? value.review.scope.secret_keys : []
+        if (keys.length > 0 && !hasRight("secrets_manage")) {
+            installMessage("Secret-management permission is required to approve this extension.")
+            return
+        }
+        sendAction({ action: "approve", review_id: value.review_id, expected_revision: value.approval_revision,
+                     automatic_updates: automaticUpdates === true }, false, null)
+    }
+    // A key's value goes out once and is never kept: the request holds "<hidden>", and only a
+    // fingerprint of the install and the values together decides whether the number is kept.
+    function submitMarketplaceInstallationSetup(values) {
+        var given = isObject(values) ? values : ({})
+        var noted = {}
+        for (var key in given) {
+            noted[key] = given[key] === null ? null : "<hidden>"
+        }
+        record("submitMarketplaceInstallationSetup", [noted])
+        if (!actionAvailable("setup")) {
+            installMessage("Setup is not available. Poll the original operation.")
+            return
+        }
+        var scope = isObject(marketplaceHeld.installation.review) && isObject(marketplaceHeld.installation.review.scope)
+                    ? marketplaceHeld.installation.review.scope : ({})
+        var names = (scope.secret_keys instanceof Array) ? scope.secret_keys : []
+        var keys = Object.keys(given).sort()
+        if (keys.length > 64 || names.length > 64 || (names.length > 0 && !hasRight("secrets_manage"))) {
+            installMessage("Setup needs bounded inputs and current secret-management permission.")
+            return
+        }
+        var shown = [], real = [], prints = []
+        for (var i = 0; i < keys.length; ++i) {
+            var name = keys[i]
+            if (names.indexOf(name) < 0 || !/^[A-Za-z0-9_.-]{1,64}$/.test(name)) {
+                installMessage("A setup key is outside the original permission review.")
+                return
+            }
+            var value = given[name]
+            if (value === null) {
+                shown.push({ operation: "remove", key: name })
+                real.push({ operation: "remove", key: name })
+            } else if (typeof value === "string" && bytes(value) <= 65536) {
+                shown.push({ operation: "set", key: name, value: "<hidden>", rotatable: false })
+                real.push({ operation: "set", key: name, value: value, rotatable: false })
+                prints.push(fingerprint(value))
+            } else {
+                installMessage("Each setup value must be a string of at most 64 KiB.")
+                return
+            }
+        }
+        var print = fingerprint(canonical({ operation: marketplaceHeld.installationId, credentials: real }))
+        real = null
+        sendAction({ action: "setup", credentials: shown }, false, { print: print, prints: prints })
+    }
+    function activateMarketplaceInstallation() {
+        record("activateMarketplaceInstallation", [])
+        sendAction({ action: "activate" }, false, null)
+    }
+    function cancelMarketplaceInstallation() {
+        record("cancelMarketplaceInstallation", [])
+        sendAction({ action: "cancel" }, false, null)
+    }
+    function retryMarketplaceInstallationStage() {
+        record("retryMarketplaceInstallationStage", [])
+        sendAction({ action: "retry_stage" }, false, null)
+    }
+    function retryMarketplaceInstallationAction() {
+        record("retryMarketplaceInstallationAction", [])
+        var held = marketplaceHeld
+        if (held.installLoading) {
+            return
+        }
+        if (held.originalAction.action === "setup") {
+            installMessage("Check status, or re-enter the exact original setup values to retry. Secret values are not cached.")
+            return
+        }
+        if (!filled(held.originalAction) || held.actionOperation !== held.installationId) {
+            installMessage("Reconnect to the original operation before retrying an action.")
+            return
+        }
+        sendAction(copy(held.originalAction), true, null)
+    }
+    // sendMarketplaceInstallationAction: a set-up with the very same values as the last set-up
+    // sent keeps its number, other values get a new one; any other kind keeps its first number
+    // and refuses changed input.
+    function sendAction(request, retry, setUp) {
+        var held = marketplaceHeld
+        if (held.installLoading) {
+            return
+        }
+        var kind = text(request.action)
+        if (!marketplaceOwner() || !isUuid(held.installationId) || actionKinds.indexOf(kind) < 0
+                || (!retry && !actionAvailable(kind))) {
+            installMessage("This action is not currently available. Poll the original operation.")
+            return
+        }
+        var setupInput = kind === "setup" && setUp !== null ? setUp.print : ""
+        if (!retry) {
+            var mutation = undefined
+            if (held.actionOperation === held.installationId && held.originalAction.action === kind) {
+                var prior = copy(held.originalAction)
+                mutation = prior.mutation_id
+                delete prior.mutation_id
+                if (kind === "setup") {
+                    if (setupInput !== held.setupPrint) {
+                        mutation = undefined
+                    }
+                } else if (!same(prior, request)) {
+                    installMessage("Retry the original decision or cancel before changing its input.")
+                    return
+                }
+            } else if (kind === "activate") {
+                mutation = held.installation.activation_request_id
+            } else if (kind === "cancel") {
+                mutation = held.installation.cancellation_request_id
+            }
+            if (!isUuid(mutation)) {
+                mutation = newUuid()
+            }
+            request.mutation_id = mutation
+        }
+        if (kind === "setup") {
+            held.originalAction = { action: "setup", mutation_id: request.mutation_id }
+            held.setupPrint = setupInput
+        } else {
+            held.originalAction = copy(request)
+            held.setupPrint = ""
+        }
+        held.actionOperation = held.installationId
+        var id = held.installationId
+        held.installLoading = true
+        held.installNotice = ""
+        held.installation.available_actions = []
+        tellInstall()
+        send("storeAction", "POST", installationsPath + id + "/actions", { schema_version: 1, request: copy(request) },
+             { key: kind, epoch: storeInstallEpoch, operationId: id, action: kind, mutationId: request.mutation_id,
+               hidden: setUp !== null ? setUp.prints : [] })
+    }
+    function storeActionAnswer(request, body) {
+        var held = marketplaceHeld
+        if (request.epoch !== storeInstallEpoch) {
+            return
+        }
+        held.installLoading = false
+        var receipt = isObject(body) ? body.receipt : undefined
+        if (!keysAre(body, ["schema_version", "operation_id", "receipt"]) || body.schema_version !== 1
+                || body.operation_id !== request.operationId || !isObject(receipt) || !receiptOk(receipt)
+                || receipt.request_id !== request.mutationId || receipt.kind !== request.action) {
+            failInstallRead("Action acknowledgement was not supported. Check the original operation before retrying.")
+            return
+        }
+        tellInstall()
+        readInstallation(false, true)
+    }
+
+    // ---- each store request's own failure handler, before the two failure signals ----
+    function failedStoreRequest(request) {
+        var held = marketplaceHeld
+        if (request.noHandler === true) {
+            return
+        }
+        switch (request.kind) {
+        case "storeSettings":
+            if (request.settingsId === storeSettingsRequestId) {
+                invalidateRuntime()
+                setSettingsLoading(false)
+            }
+            return
+        case "storeSave":
+            if (request.settingsId === storeSettingsRequestId) {
+                setSettingsLoading(false)
+                held.settings = {}
+                tellSettings()
+            }
+            return
+        case "storeProvider":
+            if (request.connectionId === storeConnectionRequestId) {
+                held.connectionSaving = false
+                invalidateRuntime()
+                held.connectionNotice = "VPN choice outcome is unconfirmed. Reload before retrying; no alternate network was selected."
+                tellConnection()
+                pollMarketplaceSettings()
+            }
+            return
+        case "storeRetry":
+            if (request.connectionId === storeConnectionRequestId) {
+                held.connectionSaving = false
+                held.connectionNotice = "Retry outcome is unconfirmed. No alternate network was selected."
+                tellConnection()
+            }
+            return
+        case "storeWireguard":
+            if (request.connectionId === storeConnectionRequestId) {
+                held.connectionSaving = false
+                held.connectionNotice = "Save outcome is unconfirmed. Check the connection before retrying; no alternate network was selected."
+                tellConnection()
+            }
+            return
+        case "storeSearch": case "storeSearchRead":
+            if (request.searchId === storeSearchRequestId) {
+                failSearch()
+            }
+            return
+        case "storeTargets":
+            if (request.epoch === storeInstallEpoch) {
+                failInstallRead("Target checks were not confirmed. No installation was requested.")
+            }
+            return
+        case "storeImport":
+            if (storeDirectRequestEpoch !== request.epoch) {
+                return
+            }
+            held.directLoading = false
+            if (request.epoch === storeDirectEpoch) {
+                installMessage("Reference checks were not confirmed. Nothing was installed or made searchable.")
+            } else {
+                tellInstall()
+            }
+            return
+        case "storeStart":
+            if (request.epoch === storeInstallEpoch) {
+                failInstallRead("Start was not confirmed. Check current status or retry the original request; it may already be running.")
+            }
+            return
+        case "storeCurrent": case "storeStatus":
+            if (request.epoch === storeInstallEpoch) {
+                failInstallRead("Installation status was not confirmed. The server operation may still be running.")
+            }
+            return
+        case "storeAction":
+            if (request.epoch === storeInstallEpoch) {
+                held.installLoading = false
+                installMessage("Action was not confirmed. Check status or retry the original request; it may already have been handled.")
+            }
+            return
+        }
+    }
+
+    // ---- the protection profiles: fetchNetworkProtectionProfiles, updateNetworkProtectionProfiles ----
+    function fetchNetworkProtectionProfiles() {
+        record("fetchNetworkProtectionProfiles", [])
+        send("profiles", "GET", "/api/v1/network/protection/profiles", ({}), { key: "profiles" })
+    }
+    function profilesAnswer(request, body) {
+        if (!isObject(body)) {
+            requestFailed("/api/v1/network/protection/profiles", "Network protection profiles response was not an object.")
+            return
+        }
+        if (hold("networkProtectionProfiles", body)) {
+            networkProtectionChanged()
+        }
+    }
+
+    // ---- a set from a list: applyBlueprintPlan, confirmExtensionsPlan, fetchExtensionRunDetail ----
+    // The ids go into the address as they are.
+    function applyBlueprintPlan(blueprintId, paramsJson) {
+        record("applyBlueprintPlan", [text(blueprintId), text(paramsJson)])
+        var path = "/api/v1/extensions/blueprints/apply"
+        var trimmed = text(blueprintId).trim()
+        if (trimmed === "") {
+            requestFailed(path, "Blueprint id is required.")
+            return
+        }
+        var body = { blueprint_id: trimmed }
+        if (text(paramsJson).trim() !== "") {
+            var parsed
+            try {
+                parsed = JSON.parse(text(paramsJson))
+            } catch (unreadable) {
+                requestFailed(path, "Params JSON is invalid.")
+                return
+            }
+            if (parsed !== null) {
+                body.params = parsed
+            }
+        }
+        send("plan", "POST", path, body, { key: trimmed })
+    }
+    function planAnswer(request, body) {
+        if (!isObject(body)) {
+            requestFailed("/api/v1/extensions/blueprints/apply", "Plan response was not an object.")
+            return
+        }
+        // updateExtensionsPlan: the plan, its conflicts and its id; told once if any differs.
+        var conflicts = (body.conflicts instanceof Array) ? copy(body.conflicts) : []
+        var planId = has(body, "plan_id") ? jsonText(body.plan_id) : jsonText(body.planId)
+        var changed = false
+        if (!same(conflicts, raw.extensionsPlanConflicts)) {
+            keep("extensionsPlanConflicts", conflicts)
+            changed = true
+        }
+        if (planId !== extensionsPlanId) {
+            extensionsPlanId = planId
+            changed = true
+        }
+        if (!same(body, raw.extensionsPlan) || changed) {
+            keep("extensionsPlan", body)
+        }
+        fetchDesiredBlueprints()
+    }
+    function confirmExtensionsPlan(planId) {
+        record("confirmExtensionsPlan", [text(planId)])
+        var trimmed = text(planId).trim()
+        if (trimmed === "") {
+            requestFailed("/api/v1/extensions/plan/:id/confirm", "Plan id is required.")
+            return
+        }
+        send("planConfirm", "POST", "/api/v1/extensions/plan/" + trimmed + "/confirm", ({}), { key: trimmed })
+    }
+    function terminalRun(status) {
+        return status === "completed" || status === "failed" || status === "canceled"
+    }
+    function planConfirmAnswer(request, body) {
+        if (!isObject(body)) {
+            requestFailed("/api/v1/extensions/plan/:id/confirm", "Plan confirm response was not an object.")
+            return
+        }
+        var runId = jsonText(body.run_id)
+        var status = jsonText(body.status)
+        var changed = false
+        if (runId !== "" && extensionsRunId !== runId) {
+            extensionsRunId = runId
+            if (raw.extensionsRunSteps.length > 0) {
+                keep("extensionsRunSteps", [])
+            }
+            changed = true
+        }
+        if (runId !== "") {
+            var summary = copy(raw.extensionsRun) || ({})
+            summary.run_id = runId
+            if (status !== "") {
+                summary.status = status
+            }
+            if (!same(summary, raw.extensionsRun)) {
+                raw.extensionsRun = summary
+                changed = true
+            }
+            if (changed) {
+                keep("extensionsRun", raw.extensionsRun)
+            }
+            fetchExtensionRunDetail(runId)
+            fetchExtensionRuns()
+        }
+        if (terminalRun(status)) {
+            fetchExtensionInstances()
+            fetchInstanceSecrets()
+            fetchDesiredBlueprints()
+            fetchManagerPreferences()
+        } else {
+            fetchDesiredBlueprints()
+        }
+        keep("extensionsPlan", raw.extensionsPlan)
+    }
+    function fetchExtensionRunDetail(runId) {
+        record("fetchExtensionRunDetail", [text(runId)])
+        var trimmed = text(runId).trim()
+        if (trimmed === "") {
+            requestFailed("/api/v1/extensions/runs/:id", "Run id is required.")
+            return
+        }
+        send("runDetail", "GET", "/api/v1/extensions/runs/" + trimmed, ({}), { key: trimmed })
+    }
+    // updateExtensionsRun: the run with its stages, its steps and its id, told once; the four
+    // reads only when the run has just ended.
+    function runDetailAnswer(request, body) {
+        if (!isObject(body)) {
+            requestFailed("/api/v1/extensions/runs/:id", "Run detail response was not an object.")
+            return
+        }
+        var run = isObject(body.run) ? copy(body.run) : ({})
+        if (has(body, "stageSummary")) {
+            run.stageSummary = isObject(body.stageSummary) ? copy(body.stageSummary) : ({})
+        } else if (has(body, "stage_summary")) {
+            run.stageSummary = isObject(body.stage_summary) ? copy(body.stage_summary) : ({})
+        }
+        var steps = (body.steps instanceof Array) ? copy(body.steps) : []
+        var runId = isObject(body.run) ? jsonText(body.run.run_id) : ""
+        var before = jsonText((raw.extensionsRun || ({})).status)
+        var after = isObject(body.run) ? jsonText(body.run.status) : ""
+        var changed = !same(run, raw.extensionsRun)
+        if (!same(steps, raw.extensionsRunSteps)) {
+            keep("extensionsRunSteps", steps)
+            changed = true
+        }
+        if (runId !== "" && extensionsRunId !== runId) {
+            extensionsRunId = runId
+            changed = true
+        }
+        if (changed) {
+            keep("extensionsRun", run)
+        }
+        if (terminalRun(after) && !terminalRun(before)) {
+            fetchExtensionInstances()
+            fetchInstanceSecrets()
+            fetchDesiredBlueprints()
+            fetchManagerPreferences()
+        }
+    }
+
+    // ---- the emptying: clearMarketplaceState ----
+    // Every store slot emptied first, then each change told once, only where something was held,
+    // in the client's order; with a reason inside the window that turns a request away. The last
+    // good view of an install is kept only when asked (the same person).
+    function emptyStoreSlots(reason, keepLastGood) {
+        var held = marketplaceHeld
+        storeConnectionRequestId += 1
+        storeSettingsRequestId += 1
+        storeSearchRequestId += 1
+        storeInstallEpoch += 1
+        storeDirectEpoch += 1
+        storeDirectRequestEpoch = storeDirectEpoch
+        var keepGood = keepLastGood === true
+        var connection = held.connectionSaving || held.connectionNotice !== ""
+        var lastGood = !keepGood && (filled(held.lastGood) || held.lastGoodAt !== 0)
+        var installation = filled(held.targets) || held.targetsQuery !== "" || filled(held.installation)
+                || held.installationId !== "" || held.installNotice !== "" || held.installLoading || held.installPolling
+                || filled(held.originalStart) || filled(held.originalAction) || held.actionOperation !== ""
+                || filled(held.direct) || filled(held.directPublication) || held.directLoading || lastGood
+        var results = held.results.length > 0
+        var search = results || filled(held.search) || held.searchId !== "" || held.searchLoading
+                || held.latest.length > 0 || held.prepareCatalog || held.searchArmed
+        var settings = filled(held.settings)
+        var settingsLoading = held.settingsLoading || held.settingsPolling
+
+        held.connectionSaving = false
+        held.connectionNotice = ""
+        held.targets = {}
+        held.targetsQuery = ""
+        held.installation = {}
+        held.installationId = ""
+        held.installNotice = ""
+        held.installLoading = false
+        held.installPolling = false
+        held.originalStart = {}
+        held.originalAction = {}
+        held.setupPrint = ""
+        held.actionOperation = ""
+        held.direct = {}
+        held.directPublication = {}
+        held.directFresh = false
+        held.directLoading = false
+        if (!keepGood) {
+            held.lastGood = {}
+            held.lastGoodAt = 0
+        }
+        held.searchId = ""
+        held.search = {}
+        held.results = []
+        held.latest = []
+        held.searchLoading = false
+        held.prepareCatalog = false
+        held.searchFresh = false
+        held.searchArmed = false
+        held.settings = {}
+        held.settingsLoading = false
+        held.settingsPolling = false
+        held.runtimeArmed = false
+
+        // The window that turns a request away opens before the plain flags are set: in the client
+        // those flags are told only through the store's own signals, inside the window, so a page
+        // that asks for something from a flag's change must be turned away here too.
+        var was = emptying, wasReason = emptyingReason
+        if (text(reason) !== "") {
+            emptying = true
+            emptyingReason = reason
+        }
+        mirror()
+        if (connection) {
+            marketplaceConnectionChanged()
+        }
+        if (installation) {
+            retell("marketplaceInstallation")
+        }
+        tellView()
+        if (results) {
+            retell("marketplaceSearchResults")
+        }
+        if (search) {
+            retell("marketplaceSearch")
+        }
+        if (settings) {
+            retell("marketplaceSettings")
+        }
+        if (settingsLoading) {
+            if (marketplaceSettingsLoading !== held.settingsLoading) {
+                marketplaceSettingsLoading = held.settingsLoading
+            } else {
+                marketplaceSettingsLoadingChanged()
+            }
+        }
+        emptying = was
+        emptyingReason = wasReason
+    }
+
+    // ---- the store's helpers ----
+    function settingsRunOut() {
+        if (!marketplaceHeld.runtimeArmed) {
+            return false
+        }
+        invalidateRuntime()
+        return true
+    }
+    // The search's lifetime ran out: always told, as the client's timer tells it.
+    function searchRunsOut() {
+        var held = marketplaceHeld
+        if (!held.searchArmed) {
+            return false
+        }
+        held.searchArmed = false
+        held.searchFresh = false
+        held.results = []
+        held.latest = []
+        held.search.phase = "stale"
+        held.targets = {}
+        held.targetsQuery = ""
+        tellInstallOnly()
+        tellResults()
+        tellSearch()
+        return true
+    }
+    function storeSettingsArrive(answer, which) { return succeed(pick(["storeSettings"], which), answer) }
+    function storeSaved(answer, which) { return succeed(pick(["storeSave"], which), answer) }
+    function storeSaveFails(words, which, detail) { return fail(pick(["storeSave"], which), words, detail) }
+    function storeProviderSaved(answer, which) { return succeed(pick(["storeProvider"], which), answer) }
+    function storeRetryAnswers(requested, which) {
+        return succeed(pick(["storeRetry"], which), { schema_version: 1, requested: requested !== false })
+    }
+    function storeWireguardSaved(answer, which) {
+        return succeed(pick(["storeWireguard"], which), answer !== undefined ? answer : {
+            profile: { id: "marketplace-network", name: "Marketplace connection", kind: "wireguard_config", enabled: true,
+                       strict: true, scope: "marketplace_network", provider: null, gateway_runtime: "gluetun_wireguard",
+                       status: "unknown" },
+            checks: [{ code: "wireguard_interface_section", status: "pass", severity: "info",
+                       detail: "WireGuard config includes an [Interface] section." }],
+            blocker: null })
+    }
+    function storeSearchStarted(queryId, which) {
+        return succeed(pick(["storeSearch"], which), { schema_version: 1, query_id: text(queryId) !== "" ? text(queryId) : ids.queryId })
+    }
+    function storeSearchArrives(answer, which) { return succeed(pick(["storeSearchRead"], which), answer) }
+    function storeTargetsArrive(answer, which) { return succeed(pick(["storeTargets"], which), answer) }
+    function storeImportArrives(preview, which) { return succeed(pick(["storeImport"], which), preview) }
+    function storeStartAnswers(operationId, which) {
+        return succeed(pick(["storeStart"], which), { schema_version: 1, operation_id: text(operationId) })
+    }
+    function storeInstallationArrives(answer, which) {
+        var request = pick(["storeStatus", "storeCurrent"], which)
+        if (request === null) {
+            return 0
+        }
+        return succeed(request, request.kind === "storeCurrent" ? { schema_version: 1, operation: answer } : answer)
+    }
+    function storeNoInstallation(which) {
+        return succeed(pick(["storeCurrent"], which), { schema_version: 1, operation: null })
+    }
+    function storeActionAnswers(which, status) {
+        var request = pick(["storeAction"], which)
+        if (request === null) {
+            return 0
+        }
+        return succeed(request, { schema_version: 1, operation_id: request.operationId,
+                                  receipt: { request_id: request.mutationId, kind: request.action,
+                                             status: status !== undefined ? status : "queued" } })
+    }
+    // A whole answer, or a receipt only (wrapped with the request's install).
+    function storeActionAnswersWith(answer, which) {
+        var request = pick(["storeAction"], which)
+        if (request === null) {
+            return 0
+        }
+        var body = isObject(answer) && has(answer, "receipt") ? answer
+                 : { schema_version: 1, operation_id: request.operationId, receipt: answer }
+        return succeed(request, body)
+    }
+    function storeTimedOut(kind, which) {
+        if (kind === "storeUninstall") {
+            return storeUninstallTimedOut(which)
+        }
+        return fail(pick([kind], which), "Operation canceled", { status: 0 })
+    }
+    // A check of the install (a read by id or of the current one, a page's own or the read that
+    // follows a start or a decision) that ends without a view, as readMarketplaceInstallation's
+    // failure handler takes it: the view and the targets emptied, the id, the start and the last
+    // good view kept, both flags down, the notice "Installation status was not confirmed. The
+    // server operation may still be running.", told as one install change and, when it differs,
+    // one view change; then requestFailedDetailed and requestFailed; the ticket's end is posted
+    // and comes a turn later. Each returns the ticket whose end it posted (0 when none).
+    //   installCheckGivesUp(which)   the client's own limit on the read ran out (15 s): Qt's
+    //                                "Operation canceled", with no status and no code
+    //   installCheckFails(words, which, detail)   the server answered with an error; by default
+    //                                "Internal Server Error" with status 500
+    function installCheckGivesUp(which) {
+        return fail(pick(["storeStatus", "storeCurrent"], which), "Operation canceled", { status: 0 })
+    }
+    function installCheckFails(words, which, detail) {
+        return fail(pick(["storeStatus", "storeCurrent"], which), words === undefined ? "Internal Server Error" : words,
+                    detail === undefined ? { status: 500 } : detail)
+    }
+    // An add-on from one of the server's lists got (installExtensionSource): the install's answer,
+    // then the three reads the client sends from it under the same ticket, in its order, each
+    // answered: the catalogue (sampleCatalogAfterListInstall), the copies (sampleInstances()) and
+    // the status (sampleStatus()). Returns the ticket whose end the last answer posted.
+    function listInstallWorks(extensionId, name, asSet, which) {
+        var request = pick(["install"], which)
+        if (request === null) {
+            return 0
+        }
+        var first = requests.length
+        installAnswers(request.id)
+        var reads = requests.slice(first).filter(function(one) { return one.ticket === request.ticket })
+        var ended = 0
+        for (var i = 0; i < reads.length; ++i) {
+            if (reads[i].kind === "catalog") {
+                ended = catalogArrives(sampleCatalogAfterListInstall(extensionId, name, asSet), reads[i].id)
+            } else if (reads[i].kind === "instances") {
+                ended = instancesArrive(sampleInstances(), reads[i].id)
+            } else if (reads[i].kind === "status") {
+                ended = statusArrives(sampleStatus(), reads[i].id)
+            }
+        }
+        return ended
+    }
+    // Every failure of a store request but a save's, of every kind: one helper, none per kind.
+    function storeRequestFails(kinds, words, which, detail) {
+        var given = (kinds instanceof Array) ? kinds : [kinds]
+        var allowed = ["storeSettings", "storeProvider", "storeRetry", "storeWireguard", "storeSearch", "storeSearchRead",
+                       "storeTargets", "storeImport", "storeStart", "storeCurrent", "storeStatus", "storeAction",
+                       "profiles", "plan", "planConfirm", "runDetail"]
+        return fail(pick(given.filter(function(kind) { return allowed.indexOf(kind) >= 0 }), which), words, detail)
+    }
+    function profilesArrive(answer, which) { return succeed(pick(["profiles"], which), answer) }
+    // Only the two connection routes answer this one.
+    function refuseLacksRight(kind, which) {
+        if (kind !== "storeRetry" && kind !== "storeProvider") {
+            return 0
+        }
+        return fail(pick([kind], which), "principal lacks the required capability", { status: 403, code: "forbidden" })
+    }
+    function storePlanArrives(plan, which) { return succeed(pick(["plan"], which), plan) }
+    function storePlanConfirmed(runId, status, which) {
+        return succeed(pick(["planConfirm"], which), { run_id: text(runId), status: status !== undefined ? status : "pending" })
+    }
+    function storeRunDetailArrives(detail, which) { return succeed(pick(["runDetail"], which), detail) }
+    // Store slots held before a test starts, each group told once as the client tells it.
+    function setStore(values) {
+        var given = values || ({})
+        var held = marketplaceHeld
+        if (has(given, "marketplaceSettings")) {
+            var settings = copy(given.marketplaceSettings)
+            if (!has(settings, "runtime_fresh")) {
+                settings.runtime_fresh = true
+                held.runtimeArmed = true
+            }
+            held.settings = settings
+            tellSettings()
+        }
+        if (has(given, "marketplaceConnectionSaving") || has(given, "marketplaceConnectionNotice")) {
+            held.connectionSaving = given.marketplaceConnectionSaving === true
+            held.connectionNotice = text(given.marketplaceConnectionNotice)
+            tellConnection()
+        }
+        if (has(given, "marketplaceInstallation") || has(given, "marketplaceInstallationNotice")
+                || has(given, "marketplaceInstallationLastGood")) {
+            if (has(given, "marketplaceInstallation")) {
+                held.installation = copy(given.marketplaceInstallation)
+                held.installationId = text(held.installation.operation_id)
+                held.lastGood = copy(held.installation)
+                held.lastGoodAt = Date.now()
+            }
+            if (has(given, "marketplaceInstallationLastGood")) {
+                held.lastGood = copy(given.marketplaceInstallationLastGood)
+                held.lastGoodAt = has(given, "marketplaceInstallationLastGoodAt") ? whole(given.marketplaceInstallationLastGoodAt) : Date.now()
+            }
+            if (has(given, "marketplaceInstallationNotice")) {
+                held.installNotice = text(given.marketplaceInstallationNotice)
+            }
+            tellInstall()
+        }
+        if (has(given, "marketplaceSearch")) {
+            var search = copy(given.marketplaceSearch)
+            held.search = search
+            held.searchId = text(search.query_id)
+            held.latest = (search.results instanceof Array) ? copy(search.results) : []
+            held.results = has(given, "marketplaceSearchResults") ? copy(given.marketplaceSearchResults) : copy(held.latest)
+            setSearchLifetime(1)
+            tellResults()
+            tellSearch()
+        }
+    }
+
+    // ---- the store's samples (the sample server's answers, trimmed) ----
+    readonly property string subtitleReleaseId: "sha256:c0ffee0000000000000000000000000000000000000000000000000000000001"
+    readonly property string setReleaseId: "sha256:c0ffee00000000000000000000000000000000000000000000000000000000a5"
+    function disclosureWords() {
+        return {
+            contribution: "Help power the extension marketplace: eligible servers may share verified installed extensions and "
+                + "bounded catalog/routing data through protected networking. Contribution is optional; off preserves "
+                + "owner-requested searches and downloads. Background limits: 256 MiB memory, 0.1 CPU core, 512 MiB automatic "
+                + "state, 32 KiB/s upload, 128 KiB/s download and 1 GiB combined monthly transfer. Unknown or metered "
+                + "connections do not contribute automatically. Availability and safe code are not guaranteed by popularity.",
+            issuer: "Optional public paid support is separate from network contribution. Elixir's paid-account service learns "
+                + "which account requests a credential for which extension. Public peers receive an extension-specific "
+                + "support subject, tenure weight and timing, not account credentials or identifiers. Requests are not proof "
+                + "of a download, installation or execution. Search queries, installation reports and execution telemetry "
+                + "are not required for issuance. Published signed support may remain with other peers until expiry even "
+                + "after consent is withdrawn."
+        }
+    }
+    // The store running, its choices saved, the safe connection on.
+    function sampleStoreSettings() {
+        var words = disclosureWords()
+        return {
+            settings: { revision: 7, preferences: { schema_version: 1, contribution: "auto", metering: "unmetered",
+                                                     contribution_disclosure_version: 1, paid_support_consent: false,
+                                                     issuer_disclosure_version: null } },
+            contribution_disclosure_version: 1, contribution_disclosure: words.contribution,
+            issuer_disclosure_version: 1, issuer_disclosure: words.issuer,
+            runtime_status: "running",
+            runtime: { phase: "running", participation: {
+                phase: "running", preferences_revision: 7,
+                desired_roles: { consumer: true, catalog: true, routing: false },
+                applied_roles: { consumer: true, catalog: true, routing: false },
+                blockers: [], host_sample_current: true, recovery_seconds: null, package_sharing_active: false,
+                routing_qualified: false,
+                catalog: { phase: "waiting", observed_seconds: 4, last_peer_page_seconds: 95, last_peer_scan_seconds: 640,
+                           last_page_examined: 20 } } },
+            participation_applied: true,
+            startup: { configured: true, retry_owner_present: true, retry_after_seconds: null },
+            provider_setup: { schema_version: 1, revision: 3, enabled: true, consent_current: true,
+                              consent_version: "elixir-marketplace-warp-v1" }
+        }
+    }
+    // A server whose store is set up and has never been chosen for.
+    function sampleStoreSettingsFresh() {
+        var words = disclosureWords()
+        return {
+            settings: { revision: 0, preferences: { schema_version: 1, contribution: "auto", metering: "unknown",
+                                                     contribution_disclosure_version: null, paid_support_consent: false,
+                                                     issuer_disclosure_version: null } },
+            contribution_disclosure_version: 1, contribution_disclosure: words.contribution,
+            issuer_disclosure_version: 1, issuer_disclosure: words.issuer,
+            runtime_status: "not_connected", runtime: { phase: "not_connected", participation: null },
+            participation_applied: false,
+            startup: { configured: true, retry_owner_present: true, retry_after_seconds: 12 },
+            provider_setup: { schema_version: 1, revision: 0, enabled: false, consent_current: false,
+                              consent_version: "elixir-marketplace-warp-v1" }
+        }
+    }
+    // A server not set up to run the store: no safe connection part at all.
+    function sampleStoreSettingsNotSetUp() {
+        var answer = sampleStoreSettingsFresh()
+        answer.startup = { configured: false, retry_owner_present: false, retry_after_seconds: null }
+        delete answer.provider_setup
+        return answer
+    }
+    function sampleStoreSearch(queryId) {
+        function card(slug, publisher, number, name, by, version, description, tags, supporters, score) {
+            var padded = publisher
+            while (padded.length < 52) padded += "a"
+            return { extension_id: "elx:" + padded + "/" + slug,
+                     release_id: "sha256:c0ffee" + "0000000000000000000000000000000000000000000000000000000000".slice(0, 57) + number,
+                     name: name, publisher: by, version: version, description: description, media_tags: tags,
+                     support: { verified_supporters: supporters, weighted_score: score, discovery_qualified: true,
+                                capped: false, is_global_total: false, valid_until: 1795716000 },
+                     ranking_partial: true, metadata_only: true }
+        }
+        return {
+            schema_version: 1, query_id: text(queryId) !== "" ? text(queryId) : ids.queryId,
+            query: { text: "", tags: [], limit: 20 }, phase: "ready", checked: 6, omitted: 0, pending: 0,
+            searching_peers: false, local_page_complete: true, next_cursor: null, network_complete: false,
+            ranking_partial: true, metadata_only: true, valid_for_seconds: 299,
+            results: [
+                card("subtitle-finder", "standinharbourlabs", "1", "Subtitle Finder", "Harbour Labs", "2.3.1",
+                     "Finds subtitles for what you watch", ["movies", "tv", "anime"], 412, 980),
+                card("anime-sources", "standinskylinecollective", "2", "Anime Sources", "Skyline Collective", "1.8.0",
+                     "Extra sources for anime", ["anime"], 187, 402),
+                card("trakt-sync", "standinnorthgatetools", "3", "Watch Sync", "Northgate Tools", "0.9.4",
+                     "Keeps watched state in step across apps", ["movies", "tv"], 96, 233),
+                card("sports-streams", "standinstadiumworks", "4", "Sports Streams", "Stadium Works", "3.0.2",
+                     "Live sports listings", ["live"], 58, 120),
+                card("comic-reader", "standinpaperboat", "5", "Comic Shelf", "Paper Boat", "1.1.0",
+                     "Adds a comics shelf to the library", [], 23, 41),
+                card("radio", "standinlongwave", "6", "Radio Tuner", "Longwave", "0.6.7",
+                     "Internet radio stations as live channels", ["live"], 9, 12)
+            ]
+        }
+    }
+    // Where an add-on can go: a new copy only, its review ready to begin.
+    function sampleStoreTargets(extensionId) {
+        return { schema_version: 1, extension_id: text(extensionId) !== "" ? text(extensionId) : ids.subtitleFinder,
+                 new_instance: { expected_revision: 0, controls: { kind: "absent" } }, instances: [], next_cursor: null,
+                 installation_ready: false, review_available: true }
+    }
+    function subtitleReview() {
+        return { release_id: subtitleReleaseId,
+                 manifest_sha256: "sha256:f00d000000000000000000000000000000000000000000000000000000000001",
+                 scope: { policy_version: 1, extension_id: ids.subtitleFinder, runtime_profile: "source-js-v1",
+                          permissions: ["network.egress"], secret_keys: ["subtitle_service_key"],
+                          runtime: { memory_bytes: 268435456, cpu_millicores: 250, pids: 64,
+                                     temporary_mounts: [{ path: "/tmp", bytes: 67108864 }], state_bytes: 8388608 },
+                          authority_contract: "sha256:ac1d000000000000000000000000000000000000000000000000000000000001" } }
+    }
+    // One install of Subtitle Finder at a phase, with `fields` laid over the view.
+    function sampleInstallation(phase, fields) {
+        var configured = "62e88ded-3577-5f79-becc-5b0e101502ea"
+        var view = {
+            schema_version: 1,
+            review_id: "sha256:dad5000000000000000000000000000000000000000000000000000000000001",
+            approval_revision: 0, operation_id: ids.operationId, release_id: subtitleReleaseId,
+            initial_request: { schema_version: 1, query_id: ids.queryId, extension_id: ids.subtitleFinder,
+                               release_id: subtitleReleaseId, target: { kind: "new", name: "Subtitle Finder" },
+                               expected_revision: 0, mutation_id: "94a502b4-055b-543a-8a4f-44674897a068",
+                               controls: { kind: "absent" } },
+            phase: "awaiting_approval",
+            preparation: { schema_version: 1, preparation_id: "9f5f2455-8a4d-5323-a1d3-63ae707d9739",
+                           release_id: subtitleReleaseId, phase: "awaiting_approval", review: subtitleReview(),
+                           installation_ready: false },
+            review: subtitleReview(), configured_instance: null, revision: null,
+            available_actions: ["cancel", "approve"], latest_action: null, activation_request_id: null,
+            cancellation_request_id: null, installation_ready: false
+        }
+        function acknowledged(id, kind) { return { request_id: id, kind: kind, status: "acknowledged" } }
+        var name = text(phase) !== "" ? text(phase) : "awaiting_approval"
+        if (name === "preparing" || name === "recovery_required") {
+            view.phase = name
+            view.preparation.phase = name === "preparing" ? "waiting_for_resources" : "failed"
+            view.preparation.review = null
+            view.review = null
+            view.review_id = null
+            view.approval_revision = null
+            view.available_actions = ["cancel"]
+        } else if (name !== "awaiting_approval") {
+            view.phase = name
+            view.approval_revision = null
+            view.preparation = null
+            view.configured_instance = configured
+            view.revision = 1
+            if (name === "awaiting_setup") {
+                view.available_actions = ["cancel", "setup"]
+                view.latest_action = acknowledged("11f8e9d8-733b-58d4-9bbe-6ea7196508bd", "approve")
+            } else if (name === "awaiting_commit") {
+                view.available_actions = ["cancel", "activate"]
+                view.latest_action = acknowledged("93ff4a64-d5cf-535a-87e5-dc6446fb0a51", "setup")
+            } else if (name === "activated") {
+                view.available_actions = []
+                view.activation_request_id = "00c65e4c-19f8-5559-923f-3606e0029600"
+                view.latest_action = acknowledged("00c65e4c-19f8-5559-923f-3606e0029600", "activate")
+                view.revision = 4
+            } else if (name === "cancelling" || name === "cancelled") {
+                view.available_actions = []
+                view.cancellation_request_id = "6b1f7c3e-2d4a-5e8b-9c0d-1e2f3a4b5c6d"
+                view.latest_action = acknowledged("6b1f7c3e-2d4a-5e8b-9c0d-1e2f3a4b5c6d", "cancel")
+            } else {
+                view.available_actions = []
+            }
+        }
+        for (var key in fields) {
+            view[key] = copy(fields[key])
+        }
+        return view
+    }
+    // The Arr Stack installed from the store: three apps, no keys asked for.
+    function sampleSetInstallation(phase) {
+        var view = sampleInstallation(phase)
+        var stack = [
+            { member: "prowlarr", name: "Prowlarr",
+              image: "lscr.io/linuxserver/prowlarr@sha256:" + "1111111111111111111111111111111111111111111111111111111111111111",
+              folders: [], web_port: 9696 },
+            { member: "radarr", name: "Radarr",
+              image: "lscr.io/linuxserver/radarr@sha256:" + "2222222222222222222222222222222222222222222222222222222222222222",
+              folders: ["{downloads}:/downloads", "{media}/movies:/movies"], web_port: 7878 },
+            { member: "sonarr", name: "Sonarr",
+              image: "lscr.io/linuxserver/sonarr@sha256:" + "3333333333333333333333333333333333333333333333333333333333333333",
+              folders: ["{downloads}:/downloads", "{media}/tv:/tv"], web_port: 8989 }]
+        var review = { release_id: setReleaseId,
+                       manifest_sha256: "sha256:f00d0000000000000000000000000000000000000000000000000000000000a5",
+                       scope: { policy_version: 1, extension_id: ids.arrStack, runtime_profile: "source-js-v1",
+                                permissions: ["drivers.configure.downloader.nzb", "drivers.configure.downloader.torrent",
+                                              "drivers.configure.indexer.registry", "drivers.configure.media.manager.movies",
+                                              "drivers.configure.media.manager.tv", "network.egress",
+                                              "runtime.manage_containers"],
+                                secret_keys: [],
+                                runtime: { memory_bytes: 268435456, cpu_millicores: 250, pids: 64,
+                                           temporary_mounts: [{ path: "/tmp", bytes: 67108864 }] },
+                                authority_contract: "sha256:ac1d0000000000000000000000000000000000000000000000000000000000a5" },
+                       stack: stack }
+        view.release_id = setReleaseId
+        view.initial_request.extension_id = ids.arrStack
+        view.initial_request.release_id = setReleaseId
+        view.initial_request.target = { kind: "new", name: "Arr Stack" }
+        if (view.review !== null) {
+            view.review = review
+        }
+        if (view.preparation !== null) {
+            view.preparation.release_id = setReleaseId
+            view.preparation.review = view.preparation.review === null ? null : review
+        }
+        return view
+    }
+    // The developer's file a test pastes, and the server's check of it.
+    function sampleImportPublication() {
+        return { schema_version: 1, publisher: { publisher_id: "standinharbourlabsaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+                 release: { payload: { extension_id: ids.subtitleFinder, display_name: "Subtitle Finder",
+                                       publisher_name: "Harbour Labs", version: "2.4.0-beta.1",
+                                       description: "Finds subtitles for what you watch",
+                                       media_tags: ["movies", "tv", "anime"], runtime_profile: "source-js-v1" } },
+                 head: { sequence: 1 } }
+    }
+    function sampleImportPreview() {
+        return { schema_version: 1,
+                 reference_id: "sha256:bead000000000000000000000000000000000000000000000000000000000001",
+                 extension_id: ids.subtitleFinder,
+                 release_id: "sha256:c0ffee0000000000000000000000000000000000000000000000000000000064",
+                 publisher_id: "standinharbourlabsaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                 name: "Subtitle Finder", publisher: "Harbour Labs", version: "2.4.0-beta.1",
+                 description: "Finds subtitles for what you watch", media_tags: ["movies", "tv", "anime"],
+                 runtime_profile: "source-js-v1", stable: false, signatures_verified: true, security_tracked: true,
+                 metadata_only: true, discovery_qualified: false, source_verified: false, install_available: false,
+                 valid_for_seconds: 240,
+                 warning: "Direct developer reference: paid adoption is unqualified. Signatures do not prove safe code. "
+                        + "Public source, package, executable and permission checks remain required. Nothing has been "
+                        + "installed or made searchable." }
+    }
+    readonly property var setStages: [["install_packages", 0], ["create_instances", 5], ["start_runtimes", 5],
+                                      ["register_providers", 8], ["wait_transport", 5], ["bootstrap_managed_providers", 5],
+                                      ["wait_runtime_health", 5], ["apply_wiring", 21]]
+    // A set's plan (its actions trimmed).
+    function samplePlan() {
+        var stages = [], start = 0
+        for (var i = 0; i < setStages.length; ++i) {
+            stages.push({ stageId: setStages[i][0], barrier: true, actionStartIndex: start,
+                          actionEndIndex: start + setStages[i][1] })
+            start += setStages[i][1]
+        }
+        return { plan_id: "444a1320-4e5f-5aee-a133-6e27d3c99d4b", blueprint_id: ids.setupPart, params: null,
+                 stages: stages, actions: [], conflicts: [], blocked_stage: null }
+    }
+    // A plan that needs a key first: one conflict (its actions trimmed).
+    function samplePlanWithConflict() {
+        return { plan_id: "e3088b15-c01f-52d0-ab74-5b29592f71ff",
+                 blueprint_id: "elx:standinpublisheraaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/private-indexer-setup",
+                 params: null, stages: [{ stageId: "wire_indexer", barrier: true, actionStartIndex: 0, actionEndIndex: 4 }],
+                 actions: [],
+                 conflicts: [{ code: "missing_required_secrets", extension_id: ids.prowlarr,
+                               instance_id: "dc3eaad6-0ec7-57cb-9180-87b3498f4bbb", instance_name: "default",
+                               missing: ["instance:dc3eaad6-0ec7-57cb-9180-87b3498f4bbb:indexer.standin-private.api_key"] }],
+                 blocked_stage: { stageId: "plan_validation", code: "missing_required_secrets",
+                                  detail: "instance:dc3eaad6-0ec7-57cb-9180-87b3498f4bbb:indexer.standin-private.api_key" } }
+    }
+    // A set's run at stage `stage` of 8 (the ones before it done); 9 or more: the run completed.
+    function sampleSetRun(stage) {
+        var done = stage > setStages.length
+        var stages = []
+        for (var i = 0; i < setStages.length; ++i) {
+            var count = setStages[i][1]
+            var status = done || i + 1 < stage ? (count === 0 ? "empty" : "completed") : i + 1 === stage ? "running" : "pending"
+            stages.push({ stageId: setStages[i][0], status: status, stepCount: count,
+                          completedStepCount: status === "completed" ? count : 0 })
+        }
+        var current = done ? setStages.length - 1 : stage - 1
+        return { run: { run_id: "73705517-cd00-523e-b1ab-67da8e26b5a3", source: "blueprint",
+                        status: done ? "completed" : "running", phase: done ? "completed" : setStages[current][0],
+                        plan_json: null, error: null, created_at: "2026-11-30T12:00:00Z", started_at: "2026-11-30T12:00:05Z",
+                        finished_at: done ? "2026-11-30T12:07:00Z" : null },
+                 steps: [],
+                 stageSummary: { currentStageId: setStages[current][0], currentStageStatus: done ? "completed" : "running",
+                                 stages: stages } }
+    }
+    function sampleProtectionProfiles() {
+        return { profiles: [
+            { id: "cloudflare-warp", name: "Cloudflare WARP", kind: "cloudflare_warp", enabled: true, strict: true,
+              scope: "managed_downloaders", provider: "cloudflare", gateway_runtime: "warp_gateway", status: "protected" },
+            { id: "imported-wireguard-3502fc367d5d593bb063479d28684653", name: "My own VPN file", kind: "wireguard_config",
+              enabled: true, strict: true, scope: "managed_downloaders", provider: "custom",
+              gateway_runtime: "gluetun_wireguard", status: "unknown" }] }
+    }
+
     // ---- the client's own conversions ----
     // QUrl::toPercentEncoding: everything but letters, digits and - . _ ~ is encoded.
     function encoded(value) {
@@ -1402,7 +3888,12 @@ FindClient {
         sonarr: "stack.98a1d7b3.sonarr",
         nzbgeek: "stack.98a1d7b3.nzbgeek",
         localChannels: "elx:standinpublisheraaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/m3u-xmltv-live",
-        torrentio: "elx:standinpublisheraaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/torrentio-source"
+        torrentio: "elx:standinpublisheraaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/torrentio-source",
+        // the add-on store's samples: a listing, its release, a search and an install
+        subtitleFinder: "elx:standinharbourlabsaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/subtitle-finder",
+        subtitleRelease: "sha256:c0ffee0000000000000000000000000000000000000000000000000000000001",
+        queryId: "947c76cb-6c68-5db8-bb12-c9b5b1e6f95a",
+        operationId: "3d9a9c4b-bab1-5d2d-84d5-75e8a9c612cc"
     })
     function readyItem(id, name, version, trust, description, extra) {
         var item = { extensionId: id, name: name, version: version, kind: "module", trustLevel: trust, enabled: true,
@@ -1517,6 +4008,19 @@ FindClient {
             available: [],
             core_extensions: [ids.qbittorrent, ids.nzbget]
         }
+    }
+    // The catalogue once an add-on from one of the server's lists is installed: the sample
+    // catalogue with that add-on's installed row added (and gone from what is available). Only an
+    // installed row says what kind an add-on is: a set's kind is "blueprint", as the sample's own
+    // set has it, a plain add-on's "module".
+    function sampleCatalogAfterListInstall(extensionId, name, asSet) {
+        var catalog = sampleCatalog()
+        var id = text(extensionId)
+        catalog.available = catalog.available.filter(function(row) { return row.extension_id !== id })
+        catalog.installed.push({ extension_id: id, name: text(name), version: "1.0.0", kind: asSet === true ? "blueprint" : "module",
+                                 publisher_name: "Elixir Community", trust_level: "community", enabled: true,
+                                 installed_at: "2026-11-30T10:00:00Z", manifest_json: { description: "", provides: [] } })
+        return catalog
     }
     function sampleInstances() {
         function copyOf(id, extensionId) {

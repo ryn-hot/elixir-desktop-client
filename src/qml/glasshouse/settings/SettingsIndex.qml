@@ -118,6 +118,15 @@ QtObject {
                         "privacy.streams",
                         "privacy.language"
                     ]
+                },
+                {
+                    "id": "download-apps",
+                    "title": "Download apps",
+                    "note": "",
+                    "rows": [
+                        "privacy.speed",
+                        "privacy.download-apps"
+                    ]
                 }
             ]
         },
@@ -129,7 +138,7 @@ QtObject {
             "summary": "What Elixir can find, and where it looks",
             "live": true,
             "subtitle": "What Elixir can find, and where it looks",
-            "saves": false,
+            "saves": true,
             "rare": false,
             "sections": [
                 {
@@ -164,7 +173,13 @@ QtObject {
                     "title": "The add-on store",
                     "note": "",
                     "rows": [
-                        "sources.store"
+                        "sources.store",
+                        "sources.store-vpn",
+                        "sources.store-help",
+                        "sources.store-limit",
+                        "sources.store-paid",
+                        "sources.store-file",
+                        "sources.store-details"
                     ]
                 }
             ]
@@ -562,6 +577,24 @@ QtObject {
                 "SET-177"
             ]
         },
+        "privacy.speed": {
+            "group": "privacy",
+            "section": "download-apps",
+            "title": "Download speed",
+            "help": "How hard Elixir's download apps work. Faster needs a stronger computer and connection.",
+            "who": "owner",
+            "was": "Downloader defaults / performance profile / Balanced / Aggressive",
+            "ids": []
+        },
+        "privacy.download-apps": {
+            "group": "privacy",
+            "section": "download-apps",
+            "title": "How each is doing",
+            "help": "Elixir's own download apps, and whether they work.",
+            "who": "owner",
+            "was": "Downloader health / telemetry",
+            "ids": []
+        },
         "sources.manage": {
             "group": "sources",
             "section": "add-ons",
@@ -578,7 +611,7 @@ QtObject {
             "section": "add-ons",
             "title": "Check for new add-ons",
             "help": "Looks again for new and updated add-ons, and says when it last looked.",
-            "who": "admin",
+            "who": "owner",
             "was": "Refresh extensions / Last refresh success: (time) / never; Last refresh error: (error) / none",
             "ids": [
                 "SET-122",
@@ -638,12 +671,66 @@ QtObject {
             "group": "sources",
             "section": "the-add-on-store",
             "title": "Add-on store connection",
-            "help": "The add-on store's own VPN, and whether this server helps power the store.",
+            "help": "Whether the add-on store is connected right now, and what it is doing.",
             "who": "owner",
             "was": "",
             "ids": [
                 "SET-053"
             ]
+        },
+        "sources.store-vpn": {
+            "group": "sources",
+            "section": "the-add-on-store",
+            "title": "Connect the store safely",
+            "help": "Cloudflare's free VPN, only for the add-on store. Your downloads keep their own.",
+            "who": "owner",
+            "was": "Free marketplace VPN / Enable free marketplace VPN / Disconnect marketplace VPN / Cloudflare terms / Cloudflare privacy",
+            "ids": []
+        },
+        "sources.store-help": {
+            "group": "sources",
+            "section": "the-add-on-store",
+            "title": "Help run the store for others",
+            "help": "Your server shares add-ons with other servers when your internet allows it.",
+            "who": "owner",
+            "was": "Help power the extension marketplace / I understand the contribution limits and risks",
+            "ids": []
+        },
+        "sources.store-limit": {
+            "group": "sources",
+            "section": "the-add-on-store",
+            "title": "Your internet has a data limit",
+            "help": "With a limit, or if you are not sure, your server never helps by itself.",
+            "who": "owner",
+            "was": "Connection data plan / Unmetered / Metered",
+            "ids": []
+        },
+        "sources.store-paid": {
+            "group": "sources",
+            "section": "the-add-on-store",
+            "title": "Optional paid support",
+            "help": "Records whether you would like optional paid support. Paid accounts are not active here yet. To turn it on you confirm that Elixir would see which account asks, and for which add-on.",
+            "who": "owner",
+            "was": "Record my preference for optional public paid support",
+            "ids": []
+        },
+        "sources.store-file": {
+            "group": "sources",
+            "section": "the-add-on-store",
+            "title": "Your own VPN file",
+            "help": "For the add-on store only, used when your server is set up for your own file. Kept hidden on your server.",
+            "who": "owner",
+            "was": "Custom marketplace VPN connection / WireGuard",
+            "ids": []
+        },
+        "sources.store-details": {
+            "group": "sources",
+            "section": "the-add-on-store",
+            "title": "Details for fixing problems",
+            "help": "What the add-on store is doing on the server right now.",
+            "who": "owner",
+            "was": "Retry connection / applied roles / catalog refresh",
+            "ids": []
         },
         "people.sign-out": {
             "group": "people",

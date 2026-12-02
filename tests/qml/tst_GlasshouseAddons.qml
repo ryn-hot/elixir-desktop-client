@@ -48,13 +48,43 @@ TestCase {
     }
     Component {
         id: moreStandIn
-        Item { objectName: "moreStandIn"; property StackView stackView: null; property var openLiveRequested: null }
+        Item { objectName: "moreStandIn"; property StackView stackView: null; property var openLiveRequested: null; property var filter: null }
     }
     Component {
         id: fixingStandIn
         Item { objectName: "fixingStandIn"; property StackView stackView: null; property string focusExtensionId: "unset" }
     }
     Component { id: overStandIn; Item { objectName: "overStandIn" } }
+
+    // ---- the frame's install, as the Add-ons page sees it ----
+
+    // A stack that carries its frame, as the frame's own stacks do.
+    Component { id: framedStackComponent; StackView { anchors.fill: parent; property var frame: null } }
+    // The frame's one install, as far as the page reads it: the line's words come from the words
+    // file, as the install's store makes them.
+    Component {
+        id: installsStandIn
+        QtObject {
+            property QtObject words: Addons.StoreText {}
+            property string state: "idle"
+            property string name: ""
+            property bool unfinished: false
+            property bool endUnseen: false
+            readonly property bool lineShown: unfinished || endUnseen
+            readonly property var line: words.lineOf({ unfinished: unfinished, endUnseen: endUnseen, state: state, name: name })
+            readonly property string lineWords: line.text
+            readonly property string lineTone: line.tone
+        }
+    }
+    // The frame: its install, and the one road back into the install sheet.
+    Component {
+        id: frameStandIn
+        QtObject {
+            property var installs: null
+            property int seeCalls: 0
+            function seeInstall() { seeCalls += 1; return true }
+        }
+    }
 
     // ---- for the one test that puts the real pages in the real frame ----
 
@@ -124,8 +154,9 @@ TestCase {
     // ---- making the page ----
 
     function openLive() { testCase.liveOpened += 1 }
-    function makePage(properties) {
-        stack = createTemporaryObject(stackComponent, host)
+    function makePage(properties, frame) {
+        stack = frame !== undefined ? createTemporaryObject(framedStackComponent, host, { frame: frame })
+                                    : createTemporaryObject(stackComponent, host)
         verify(stack !== null)
         stack.push(baseComponent, {}, StackView.Immediate)
         var given = { stackView: stack, addonPage: addonStandIn, morePage: moreStandIn, fixingPage: fixingStandIn,
@@ -142,8 +173,8 @@ TestCase {
         wait(0)
     }
     // The page on the sample server: its status, then its catalogue.
-    function shownPage(status, properties) {
-        makePage(properties)
+    function shownPage(status, properties, frame) {
+        makePage(properties, frame)
         verify(apiClient.statusArrives(status === undefined ? apiClient.sampleStatus() : status) !== 0)
         pass()
         compare(page.store.state, "shown")
@@ -403,13 +434,14 @@ TestCase {
         compare(apiClient.requests.length, sent)
     }
 
-    function test_get_more_and_fixing_push_the_classic_pages() {
+    function test_get_more_pushes_the_store_and_fixing_the_classic_expert_page() {
         shownPage()
         mouseClick(part("addonsGetMore"))
         compare(stack.depth, 3)
         compare(stack.currentItem.objectName, "moreStandIn")
         verify(stack.currentItem.stackView === stack)
-        verify(stack.currentItem.openLiveRequested === page.openLiveRequested)
+        compare(stack.currentItem.filter, { kind: "", capability: "", label: "" })
+        verify(stack.currentItem.openLiveRequested === null, "the store takes no road to live TV")
         stack.pop(StackView.Immediate)
         waitForRendering(page)
         var fixing = part("addonsFixing")
@@ -419,14 +451,75 @@ TestCase {
         compare(stack.currentItem.objectName, "fixingStandIn")
         verify(stack.currentItem.stackView === stack)
         compare(stack.currentItem.focusExtensionId, "")
-        // The real pages by default: today's classic Add-ons page and today's expert page.
+        // The real pages by default: the add-on store and today's expert page.
         var plain = createTemporaryObject(pageComponent, testCase, { stackView: null })
-        verify(String(plain.morePage).indexOf("views/ExtensionsRouteView.qml") > 0)
+        verify(String(plain.morePage).indexOf("glasshouse/addons/StorePage.qml") > 0, String(plain.morePage))
         verify(String(plain.fixingPage).indexOf("views/AdvancedExtensionsView.qml") > 0)
         verify(String(plain.addonPage).indexOf("glasshouse/addons/AddonPage.qml") > 0)
         compare(plain.objectName, "extensionsView")
         compare(plain.pageTitle, "Add-ons")
         verify(plain.seeThrough)
+    }
+
+    // ---- an install under way ----
+
+    // While the frame's install is unfinished, the summary says "Installing <name>" under the
+    // headline with "See steps", which goes to the frame's seeInstall. The page reads nothing for
+    // it: no request of the install goes out. Without a frame there is no line.
+    function test_installing_line_shows_and_opens_the_sheet() {
+        var installs = createTemporaryObject(installsStandIn, testCase)
+        var frame = createTemporaryObject(frameStandIn, testCase, { installs: installs })
+        shownPage(undefined, undefined, frame)
+        verify(page.frame === frame)
+        verify(page.installs === installs)
+        var line = part("installLine")
+        verify(!shown(line), "nothing installing: no line")
+        compare(line.height, 0)
+        var sent = apiClient.requests.length
+
+        installs.name = "Subtitle Finder"
+        installs.state = "working"
+        installs.unfinished = true
+        waitForRendering(page)
+        verify(shown(line))
+        compare(part("installLineWords").text, "Installing Subtitle Finder")
+        compare(line.Accessible.name, "Installing Subtitle Finder")
+        verify(shown(part("installLineSpinner")))
+        // Under the headline, in the summary.
+        var headline = part("addonsHeadline")
+        verify(at(line).y >= at(headline).y + headline.height, "under the headline")
+        verify(at(line).x >= at(headline).x)
+        var open = part("installLineOpen")
+        compare(open.text, "See steps")
+        mouseClick(open)
+        compare(frame.seeCalls, 1)
+        compare(stack.depth, 2, "the page itself opens nothing")
+
+        // A step waits for the person: the same line, its mark orange.
+        installs.state = "waiting"
+        compare(part("installLineWords").text, "Installing Subtitle Finder")
+        compare(line.tone, "needs")
+        // Installed while the sheet was closed: said once, then gone when seen.
+        installs.unfinished = false
+        installs.state = "installed"
+        installs.endUnseen = true
+        compare(part("installLineWords").text, "Subtitle Finder is installed")
+        installs.endUnseen = false
+        verify(!shown(line))
+
+        compare(apiClient.requests.length, sent, "the page sends nothing for the line")
+        var installKinds = apiClient.requests.filter(function(one) {
+            return String(one.kind).indexOf("store") === 0 || String(one.kind).indexOf("plan") === 0 || one.kind === "install"
+        })
+        compare(installKinds.length, 0)
+    }
+
+    function test_without_a_frame_there_is_no_install_line() {
+        shownPage()
+        verify(page.frame === null)
+        verify(page.installs === null)
+        var line = findChild(page, "installLine")
+        verify(line === null || !shown(line))
     }
 
     // ---- More and its questions ----
@@ -909,17 +1002,30 @@ TestCase {
     // The frame opens the real Add-ons page for "extensions" and the real add-on's page over it,
     // both on the stand-in client, and neither says a QML warning while it loads and draws.
     // The app loads the pages from its resources, so every file of the folder must be listed
-    // there and compile from there too.
+    // there and compile from there too; so must the Settings files that hold the add-on store's
+    // rows and the download apps' rows, which the tests otherwise load only from the sources.
     function test_the_real_pages_load_in_the_frame() {
         failOnWarning(/glasshouse\/addons\//)
         var files = ["AccountGroup", "ActionLine", "AddonCard", "AddonDetails", "AddonHeader", "AddonPage",
                      "AddonSection", "AddonStore", "AddonsBanner", "AddonsFootRow", "AddonsPage", "AddonsPanel",
                      "AddonsStore", "AddonsSummary", "AddonsText", "EngineSheet", "EntityRow", "FieldRow",
                      "KeyField", "KeySheet", "KeysStore", "NoticeLine", "PartRow", "PromptSheet", "ValueRow",
-                     "WhatsWrong"]
+                     "WhatsWrong",
+                     "StorePage", "StorePageStore", "StoreText", "StoreRow", "StoreStatusLine", "StoreNote",
+                     "StoreAboutSheet", "StoreFileSheet",
+                     "FirstStartPage", "FirstStartCard", "StoreSettingsStore", "StoreTermsSheet", "StoreVpnFileSheet",
+                     "InstallLine", "InstallSheet", "InstallStore", "InstallChoice", "InstallKeys", "InstallReview",
+                     "InstallSetBlock", "InstallStep", "RunningBar"]
         for (var f = 0; f < files.length; ++f) {
             var made = Qt.createComponent("qrc:/qml/glasshouse/addons/" + files[f] + ".qml")
             compare(made.status, Component.Ready, files[f] + " from the app's resources: " + made.errorString())
+        }
+        var settingsFiles = ["DownloadAppsStore", "PrivacyDownloadAppsPart", "PrivacyGroup", "SourcesStorePart",
+                             "SourcesAddonsPart", "SourcesStore", "SourcesGroup", "SettingsIndex", "SettingsPage"]
+        for (var s = 0; s < settingsFiles.length; ++s) {
+            var madeHere = Qt.createComponent("qrc:/qml/glasshouse/settings/" + settingsFiles[s] + ".qml")
+            compare(madeHere.status, Component.Ready,
+                    "settings/" + settingsFiles[s] + " from the app's resources: " + madeHere.errorString())
         }
 
         apiClient = createTemporaryObject(frameClientMaker, testCase)

@@ -500,9 +500,7 @@ Item {
     }
     // The store's own removal answers its two refusals in its own words.
     function refusedOnStoreRoute(result) {
-        var message = Plain.firstMessage(result)
-        return message === "current server owner authorization is required"
-            || message === "marketplace owner setup is ambiguous; trusted local setup is required"
+        return Plain.storeRefusal(Plain.firstMessage(result)) !== ""
     }
 
     // A press that has had no end within its limit: the card says no answer came, and a late
