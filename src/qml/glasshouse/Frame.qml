@@ -271,6 +271,18 @@ Item {
         }
         episodeNames.forget()
         ensureStack("home", gate === true)
+        giveHomeTheKeyboard()
+    }
+
+    // Home's library page, made as the place's first page at the start or after a reset, holds
+    // the keyboard itself, so keys reach it before any click. No control on it is ringed. The
+    // sign-in page and the first start take the keyboard themselves and are left alone.
+    function giveHomeTheKeyboard() {
+        var stack = stacks["home"]
+        var page = stack ? stack.currentItem : null
+        if (current === "home" && page !== null && String(page.objectName) === "homeView") {
+            page.forceActiveFocus()
+        }
     }
 
     // Signed out from anywhere (a Settings button, a server change, a lost session): one
@@ -723,6 +735,62 @@ Item {
         sheet.open()
         return true
     }
+    // A sign-out, a change of server or a change of profile: the install sheet goes at once, with
+    // nothing of the install it showed, and is made again, empty, the next time it is wanted.
+    // Every other close is the sheet's own, with its fade.
+    function dropInstallSheet() {
+        if (!installSheetSlot.active) {
+            return
+        }
+        var sheet = installSheetSlot.item
+        // A sheet already closed holds nothing and shows nothing: it is let go, and the keyboard is
+        // left where it is.
+        if (sheet === null || !sheet.visible) {
+            installSheetSlot.active = false
+            return
+        }
+        // The sheet is modal, so a control in the window's overlay that holds the keyboard now is
+        // the sheet's own (or its question's). It is deleted only after the next turn, and holds
+        // the keyboard until then.
+        var window = root.Window.window
+        var at = window ? window.activeFocusItem : null
+        var inSheet = null
+        for (var up = at; up !== null && up !== undefined; up = up.parent) {
+            if (up === Overlay.overlay) {
+                inSheet = at
+                break
+            }
+        }
+        keyboardInDroppedSheet = inSheet
+        // Turning the Loader off deletes the sheet only a turn later, and a popup is not hidden
+        // by it until then. So the sheet is closed first, with no fade, it and its question:
+        // both are hidden at once with their dimmed layers, and the sheet's own closing empties
+        // the typed keys and takes its question down while it still lives.
+        if (sheet.question) {
+            sheet.question.exit = null
+        }
+        sheet.exit = null
+        sheet.close()
+        installSheetSlot.active = false
+        Qt.callLater(root.keyboardAfterSheet)
+    }
+    // Where the keyboard was in the sheet when the sheet went; empty once that control is deleted.
+    property Item keyboardInDroppedSheet: null
+    // The sheet that held the keyboard is gone: the page on top takes it, as after the sheet's own
+    // close, but only when nobody holds it. A control of the dropped sheet not yet deleted is
+    // nobody.
+    function keyboardAfterSheet() {
+        var window = root.Window.window
+        var at = window ? window.activeFocusItem : null
+        var leftInSheet = keyboardInDroppedSheet
+        keyboardInDroppedSheet = null
+        if (at !== null && at !== window.contentItem && at !== Overlay.overlay && at !== leftInSheet) {
+            return
+        }
+        if (topItem !== null && topItem.visible) {
+            topItem.forceActiveFocus()
+        }
+    }
 
     function showPlayer() {
         if (currentStack && topName !== "playerView") {
@@ -753,6 +821,7 @@ Item {
     Component.onCompleted: {
         pagesServer = String(apiClient.baseUrl || "")
         ensureStack("home", apiClient.authToken !== "")
+        giveHomeTheKeyboard()
     }
 
     // ---- behind everything: the window's colour and the ambient wash the glass frosts ----
@@ -960,6 +1029,8 @@ Item {
                     root.signedInAgain()
                 }
             } else {
+                // First, so that nothing of the install is drawn over what comes next.
+                root.dropInstallSheet()
                 // A notice from while signed in (the online account's) is old by the next
                 // sign-out. A notice about this sign-out is set after this, by onAuthExpired.
                 root.authNotice = ""
@@ -1018,6 +1089,11 @@ Item {
             root.authNotice = message !== "" ? message : "Session expired. Please sign in again."
             root.authNoticeKind = "signedOut"
             root.goHome()
+        }
+        // Another profile of the account: the sign-in changes without a sign-out, and the install
+        // sheet goes as at one.
+        function onProfileSelected(profileId) {
+            root.dropInstallSheet()
         }
         function onSessionRestored() {
             root.authNotice = ""

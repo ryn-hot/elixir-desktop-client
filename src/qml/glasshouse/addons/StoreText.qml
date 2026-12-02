@@ -894,6 +894,10 @@ QtObject {
     function installedTitle(name) {
         return addons.words(name) + " is installed."
     }
+    // The end of a set opened by "Set it up": it was already got, so it was only set up.
+    function setUpTitle(name) {
+        return addons.words(name) + " is set up."
+    }
     readonly property string installedLine: "It shows with your other add-ons."
     // An add-on from a list that still needs setting up, when its card gives no sentence of its own.
     readonly property string needsSetUpLine: "It needs setting up. Open it to finish."
@@ -927,27 +931,37 @@ QtObject {
 
     // ---- the one line of a running install, on the store's page and on Add-ons ----
 
-    // `installs` is the install's store; only its unfinished, endUnseen, state and name are
-    // read. Gives { text, tone }: tone busy while the server works, needs while a step waits for
-    // the person, bad while a step failed, good for an install that ended well and was not seen,
-    // quiet for one that ended without being installed; "" when there is no line.
+    // `installs` is the install's store; only its unfinished, endUnseen, state, name, setUpOnly,
+    // setFailed and mayStillGo are read. Gives { text, tone }: tone busy while the server works,
+    // needs while a step waits for the person, bad while a step failed or a set's run stopped,
+    // good for an install that ended well and was not seen, quiet for one that ended without
+    // being installed; "" when there is no line. A set opened by "Set it up" (setUpOnly) was
+    // already got, so its line says it is set up, not installed. A failed step says it could not
+    // be installed, or set up on that road; a set's run that stopped keeps the state "setRun" and
+    // says it could not be set up. A fail where the install may still be going on (mayStillGo)
+    // keeps its usual words, in red.
     function lineOf(installs) {
         if (installs === null || installs === undefined || typeof installs !== "object") {
             return { text: "", tone: "" }
         }
         var name = addons.words(installs.name)
         var state = addons.words(installs.state)
+        var setUp = installs.setUpOnly === true
         if (installs.unfinished === true) {
+            var setStopped = state === "setRun" && installs.setFailed === true
+            if ((state === "failed" && installs.mayStillGo !== true) || setStopped) {
+                return { text: (setUp || setStopped ? "Could not set up " : "Could not install ") + name, tone: "bad" }
+            }
             var tone = state === "waiting" || state === "choosing" ? "needs"
                 : state === "failed" ? "bad"
                 : ["opening", "readying", "starting", "working", "stopping", "setRun"].indexOf(state) >= 0 ? "busy"
                 : ""
             if (tone !== "") {
-                return { text: "Installing " + name, tone: tone }
+                return { text: (setUp ? "Setting up " : "Installing ") + name, tone: tone }
             }
         } else if (installs.endUnseen === true) {
             if (state === "installed") {
-                return { text: name + " is installed", tone: "good" }
+                return { text: name + (setUp ? " is set up" : " is installed"), tone: "good" }
             }
             if (state === "stopped" || state === "ended") {
                 return { text: name + " was not installed", tone: "quiet" }

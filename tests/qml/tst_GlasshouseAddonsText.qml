@@ -1337,6 +1337,7 @@ TestCase {
         take(store.planCount(1, 1), "planCount"); take(store.planCount(12, 8), "planCount")
         take(store.planNeedKey("NZBGeek"), "planNeedKey", ["NZBGeek"])
         take(store.installedTitle("Subtitle Finder"), "installedTitle", ["Subtitle Finder"])
+        take(store.setUpTitle("Subtitle Finder"), "setUpTitle", ["Subtitle Finder"])
         take(store.inPlaceOf("Subtitles"), "inPlaceOf", ["Subtitles"])
         take(store.copyWords("Subtitles", "3f9a1c2e-77aa", true), "copyWords", ["Subtitles", "3f9a1c2e"])
         take(store.copyWords("Subtitles", "3f9a1c2e-77aa", false), "copyWords", ["Subtitles"])
@@ -1348,6 +1349,16 @@ TestCase {
         for (var ls = 0; ls < states.length; ++ls) {
             take(store.lineOf({ unfinished: true, endUnseen: false, state: states[ls], name: "Subtitle Finder" }), "lineOf", ["Subtitle Finder"])
             take(store.lineOf({ unfinished: false, endUnseen: true, state: states[ls], name: "Subtitle Finder" }), "lineOf", ["Subtitle Finder"])
+            take(store.lineOf({ unfinished: true, endUnseen: false, state: states[ls], name: "Subtitle Finder", setUpOnly: true }),
+                 "lineOf", ["Subtitle Finder"])
+            take(store.lineOf({ unfinished: false, endUnseen: true, state: states[ls], name: "Subtitle Finder", setUpOnly: true }),
+                 "lineOf", ["Subtitle Finder"])
+            take(store.lineOf({ unfinished: true, endUnseen: false, state: states[ls], name: "Subtitle Finder", setFailed: true }),
+                 "lineOf", ["Subtitle Finder"])
+            take(store.lineOf({ unfinished: true, endUnseen: false, state: states[ls], name: "Subtitle Finder", mayStillGo: true }),
+                 "lineOf", ["Subtitle Finder"])
+            take(store.lineOf({ unfinished: true, endUnseen: false, state: states[ls], name: "Subtitle Finder", mayStillGo: true,
+                                setUpOnly: true }), "lineOf", ["Subtitle Finder"])
         }
         var refusals = ["owner", "setUp", "set-up", "x"]
         for (var rf = 0; rf < refusals.length; ++rf) {

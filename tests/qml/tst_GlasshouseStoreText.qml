@@ -877,6 +877,13 @@ TestCase {
         compare(text.notSetUpLine, "It is on your server, but not set up yet.")
     }
 
+    // The end of a set opened by "Set it up": it was set up, not installed.
+    function test_set_up_words() {
+        compare(text.setUpTitle("Media kit"), "Media kit is set up.")
+        compare(text.setUpFor("Media kit"), "Set up Media kit")
+        compare(text.installedLine, "It shows with your other add-ons.")
+    }
+
     // ---- the one line of a running install ----
 
     function test_install_line_of_installs_data() {
@@ -887,7 +894,33 @@ TestCase {
         }
         rows.push({ tag: "waiting", unfinished: true, endUnseen: false, state: "waiting", text: "Installing Subtitle Finder", tone: "needs" })
         rows.push({ tag: "choosing", unfinished: true, endUnseen: false, state: "choosing", text: "Installing Subtitle Finder", tone: "needs" })
-        rows.push({ tag: "failed", unfinished: true, endUnseen: false, state: "failed", text: "Installing Subtitle Finder", tone: "bad" })
+        rows.push({ tag: "failed", unfinished: true, endUnseen: false, state: "failed", text: "Could not install Subtitle Finder", tone: "bad" })
+        // Opened by "Set it up": a set already got is only set up, and the line says so.
+        rows.push({ tag: "failed, set up only", unfinished: true, endUnseen: false, state: "failed", setUpOnly: true,
+                    text: "Could not set up Subtitle Finder", tone: "bad" })
+        // Failed, but no step is known to have failed: the install may still be going on, so the
+        // line keeps saying it is being installed, in red.
+        rows.push({ tag: "failed, may still go", unfinished: true, endUnseen: false, state: "failed", mayStillGo: true,
+                    text: "Installing Subtitle Finder", tone: "bad" })
+        rows.push({ tag: "failed, may still go, set up only", unfinished: true, endUnseen: false, state: "failed",
+                    mayStillGo: true, setUpOnly: true, text: "Setting up Subtitle Finder", tone: "bad" })
+        // A set's run that stopped did fail, whatever else is said.
+        rows.push({ tag: "set run stopped, may still go", unfinished: true, endUnseen: false, state: "setRun", setFailed: true,
+                    mayStillGo: true, text: "Could not set up Subtitle Finder", tone: "bad" })
+        rows.push({ tag: "waiting, set up only", unfinished: true, endUnseen: false, state: "waiting", setUpOnly: true,
+                    text: "Setting up Subtitle Finder", tone: "needs" })
+        rows.push({ tag: "working, set up only", unfinished: true, endUnseen: false, state: "working", setUpOnly: true,
+                    text: "Setting up Subtitle Finder", tone: "busy" })
+        rows.push({ tag: "installed, unseen, set up only", unfinished: false, endUnseen: true, state: "installed", setUpOnly: true,
+                    text: "Subtitle Finder is set up", tone: "good" })
+        // A set's run that stopped keeps its state, and the line says it could not be set up.
+        rows.push({ tag: "set run stopped", unfinished: true, endUnseen: false, state: "setRun", setFailed: true,
+                    text: "Could not set up Subtitle Finder", tone: "bad" })
+        rows.push({ tag: "set run going", unfinished: true, endUnseen: false, state: "setRun", setFailed: false,
+                    text: "Installing Subtitle Finder", tone: "busy" })
+        // A stopped run is only read while the set runs.
+        rows.push({ tag: "set failed, not running", unfinished: true, endUnseen: false, state: "working", setFailed: true,
+                    text: "Installing Subtitle Finder", tone: "busy" })
         rows.push({ tag: "installed, unseen", unfinished: false, endUnseen: true, state: "installed", text: "Subtitle Finder is installed", tone: "good" })
         rows.push({ tag: "stopped, unseen", unfinished: false, endUnseen: true, state: "stopped", text: "Subtitle Finder was not installed", tone: "quiet" })
         rows.push({ tag: "ended, unseen", unfinished: false, endUnseen: true, state: "ended", text: "Subtitle Finder was not installed", tone: "quiet" })
@@ -898,7 +931,9 @@ TestCase {
         return rows
     }
     function test_install_line_of_installs(data) {
-        var installs = { unfinished: data.unfinished, endUnseen: data.endUnseen, state: data.state, name: "Subtitle Finder" }
+        var installs = { unfinished: data.unfinished, endUnseen: data.endUnseen, state: data.state, name: "Subtitle Finder",
+                         setUpOnly: data.setUpOnly === true, setFailed: data.setFailed === true,
+                         mayStillGo: data.mayStillGo === true }
         var line = text.lineOf(installs)
         compare(line.text, data.text)
         compare(line.tone, data.tone)

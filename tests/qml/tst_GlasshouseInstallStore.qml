@@ -1215,6 +1215,138 @@ TestCase {
         compare(store.blockLine, "It stopped at making its apps. A key it needs is missing.")
     }
 
+    // A step that failed: the one line says the add-on could not be installed, in red; the row
+    // waits for the person. Closing the sheet keeps both.
+    function test_a_failed_download_line_says_could_not_install_and_the_row_waits() {
+        at("recovery_required")
+        compare(store.state, "failed")
+        verify(store.lineShown)
+        compare(store.lineTone, "bad")
+        compare(store.lineWords, "Could not install Subtitle Finder")
+        compare(store.line.text, words.lineOf(store).text)
+        compare(store.rowStateOf(ids().subtitleFinder), "waiting")
+        store.sheetOpen = false
+        wait(0)
+        verify(store.lineShown)
+        compare(store.lineTone, "bad")
+        compare(store.lineWords, "Could not install Subtitle Finder")
+        compare(store.rowStateOf(ids().subtitleFinder), "waiting")
+    }
+    // A set from the store whose run stopped keeps its state, but its line is red and says it
+    // could not be set up, and its row waits for the person instead of turning.
+    function test_a_stopped_store_set_run_line_is_red_and_the_row_waits() {
+        storeSetRunning()
+        compare(store.lineTone, "busy")
+        compare(store.lineWords, "Installing " + store.name)
+        compare(store.rowStateOf(store.extensionId), "installing")
+        fire("installSetTimer")
+        runFails({ stageId: "create_instances", code: "missing_required_secrets", detail: "instance:abc:indexer.api_key" })
+        compare(store.state, "setRun")
+        verify(store.setFailed)
+        verify(store.lineShown)
+        compare(store.lineTone, "bad")
+        compare(store.lineWords, "Could not set up " + store.name)
+        compare(store.line.text, words.lineOf(store).text)
+        compare(store.rowStateOf(store.extensionId), "waiting")
+        compare(store.mayStillGo, false, "the run did stop")
+    }
+
+    // Brings a store install to a "failed" state by one road, and gives the red words its sheet
+    // shows.
+    function failBy(road) {
+        switch (road) {
+        case "turn on offered again":
+            at("awaiting_commit", { phase: "recovery_required", available_actions: ["activate", "cancel"] })
+            return ""
+        case "not sure it is still you":
+            var lost = view("awaiting_approval")
+            lost.preparation.authorization_lost = true
+            opened()
+            apiClient.storeStartAnswers(ids().operationId)
+            answerWith(lost)
+            return "Your server could not confirm it is still you."
+        case "a check that did not come back":
+            opened()
+            refusedAsBusy()
+            pass()
+            verify(apiClient.storeRequestFails(["storeCurrent"], "Internal Server Error", undefined, { status: 500 }) !== 0)
+            pass()
+            return "Could not check."
+        case "a failed download":
+            at("recovery_required")
+            return "Could not get it."
+        case "a failed allow":
+            at("awaiting_approval")
+            compare(store.step, 2)
+            verify(store.reopen())
+            answer("awaiting_approval", { phase: "recovery_required", available_actions: ["cancel"] })
+            return "Could not allow it."
+        case "a start the server refused":
+            opened()
+            verify(apiClient.storeRequestFails(["storeStart"], "Internal Server Error", undefined, { status: 500 }) !== 0)
+            pass()
+            return "Could not start the install."
+        case "a start not taken":
+            opened()
+            refusedAsBusy()
+            pass()
+            apiClient.storeNoInstallation()
+            pass()
+            return "Your server is not taking installs right now."
+        }
+        fail("no road " + road)
+        return ""
+    }
+    // Failed, but no step is known to have failed: the server offers "Turn on" again, it could not
+    // confirm it is still the same person, or a check did not come back. The install may still be
+    // going on, so the line keeps saying it is being installed, in red; the row waits for the
+    // person. Closing the sheet keeps both.
+    function test_a_fail_that_may_still_go_keeps_installing_in_red_data() {
+        return [{ tag: "turn on offered again" }, { tag: "not sure it is still you" },
+                { tag: "a check that did not come back" }]
+    }
+    function test_a_fail_that_may_still_go_keeps_installing_in_red(data) {
+        var problem = failBy(data.tag)
+        compare(store.state, "failed")
+        compare(store.problem, problem)
+        verify(store.lineShown)
+        compare(store.lineTone, "bad")
+        compare(store.lineWords, "Installing Subtitle Finder")
+        compare(store.line.text, words.lineOf(store).text)
+        compare(store.rowStateOf(ids().subtitleFinder), "waiting")
+        verify(store.mayStillGo)
+        verify(store.close())
+        verify(store.unfinished)
+        verify(store.mayStillGo)
+        compare(store.lineTone, "bad")
+        compare(store.lineWords, "Installing Subtitle Finder")
+    }
+    // A step that did fail says the add-on could not be installed, in red.
+    function test_a_step_that_did_fail_says_could_not_install_data() {
+        return [{ tag: "a failed download" }, { tag: "a failed allow" }, { tag: "a start the server refused" },
+                { tag: "a start not taken" }]
+    }
+    function test_a_step_that_did_fail_says_could_not_install(data) {
+        var problem = failBy(data.tag)
+        compare(store.state, "failed")
+        compare(store.problem, problem)
+        verify(store.lineShown)
+        compare(store.lineTone, "bad")
+        compare(store.lineWords, "Could not install Subtitle Finder")
+        compare(store.line.text, words.lineOf(store).text)
+        compare(store.mayStillGo, false)
+    }
+    // Nothing failed: nothing may still go.
+    function test_may_still_go_is_only_for_a_fail() {
+        compare(store.mayStillGo, false)
+        at("awaiting_commit")
+        compare(store.state, "waiting")
+        compare(store.problem, "")
+        verify(!store.mayStillGo)
+        compare(store.lineWords, "Installing Subtitle Finder")
+        compare(store.lineTone, "needs")
+    }
+
     // The plan keeps the ids of its stages, in order, for the sheet's Details.
     function test_a_set_from_a_list_keeps_its_stage_ids() {
         listSetAtPlan(apiClient.samplePlan())
@@ -1869,7 +2001,7 @@ TestCase {
                              previewId: "" }))
         compare(store.kind, "list")
         compare(store.shownSteps, [1, 4])
-        verify(apiClient.listInstallWorks(id, "Media starter", true) !== 0)
+        verify(apiClient.listInstallWorks(id, "Media Starter", true) !== 0)
         pass()
         compare(store.kind, "listSet")
         verify(store.isSet)
@@ -2096,5 +2228,141 @@ TestCase {
         verify(store.act("applyPlan"))
         compare(count("plan"), 2)
         compare(count("install"), 0)
+    }
+
+    // ---- the "Set it up" road and the name of an add-on from a list ----
+
+    // The set already got, then its plan, its run and its end.
+    function setAlreadyGotToTheEnd() {
+        var plan = apiClient.samplePlan()
+        store.sheetOpen = true
+        verify(store.begin({ kind: "listSet", extensionId: plan.blueprint_id, name: "Arr Stack", alreadyGot: true }))
+        verify(store.setUpOnly)
+        compare(store.state, "working")
+        compare(store.lineTone, "busy")
+        compare(store.lineWords, "Setting up Arr Stack")
+        apiClient.storePlanArrives(plan)
+        apiClient.desiredArrive([])
+        pass()
+        compare(store.state, "waiting")
+        compare(store.lineTone, "needs")
+        compare(store.lineWords, "Setting up Arr Stack")
+        verify(store.confirmPlan())
+        apiClient.storePlanConfirmed(setRunId, "running")
+        apiClient.storeRunDetailArrives(apiClient.sampleSetRun(3))
+        apiClient.runsArrive([])
+        apiClient.desiredArrive([])
+        pass()
+        compare(store.state, "working")
+        compare(store.step, 3)
+        compare(store.lineWords, "Setting up Arr Stack")
+        fire("installSetTimer")
+        // A run that ended: the four reads the client makes after it, answered.
+        apiClient.storeRunDetailArrives(apiClient.sampleSetRun(9))
+        apiClient.instancesArrive(apiClient.sampleInstances())
+        apiClient.secretsArrive([])
+        apiClient.desiredArrive([])
+        apiClient.preferencesArrive({})
+        pass()
+        compare(store.state, "installed")
+    }
+    // Opened by "Set it up": nothing is installed, so the line says "Setting up" and the end says
+    // it is set up. Its steps and buttons are as on every set from a list.
+    function test_a_set_already_got_says_set_up_from_start_to_end() {
+        setAlreadyGotToTheEnd()
+        verify(store.setUpOnly)
+        compare(store.blockTitle, "Arr Stack is set up.")
+        compare(store.blockLine, "It shows with your other add-ons.")
+        compare(store.name, "Arr Stack")
+    }
+    // Its plan that fails: the line says it could not be set up, in red; the row waits.
+    function test_a_set_already_got_whose_plan_fails_says_could_not_set_up() {
+        var plan = apiClient.samplePlan()
+        store.sheetOpen = true
+        verify(store.begin({ kind: "listSet", extensionId: plan.blueprint_id, name: "Arr Stack", alreadyGot: true }))
+        verify(apiClient.storeRequestFails(["plan"], "Internal Server Error", undefined, { status: 500 }) !== 0)
+        pass()
+        compare(store.state, "failed")
+        compare(store.lineTone, "bad")
+        compare(store.lineWords, "Could not set up Arr Stack")
+        compare(store.rowStateOf(plan.blueprint_id), "waiting")
+        // Asked again, it is still the same road.
+        verify(store.act("applyPlan"))
+        verify(store.setUpOnly)
+        compare(store.lineWords, "Setting up Arr Stack")
+    }
+    // The road is forgotten when the store lets the install go, and a later install from a list
+    // is an install again.
+    function test_the_set_up_road_does_not_stick_to_the_next_install() {
+        var plan = apiClient.samplePlan()
+        store.sheetOpen = true
+        verify(store.begin({ kind: "listSet", extensionId: plan.blueprint_id, name: "Arr Stack", alreadyGot: true }))
+        verify(store.setUpOnly)
+        compare(store.lineWords, "Setting up Arr Stack")
+        apiClient.storePlanArrives(plan)
+        apiClient.desiredArrive([])
+        pass()
+        verify(store.close())
+        compare(store.kind, "")
+        verify(!store.setUpOnly)
+        store.sheetOpen = true
+        verify(store.begin({ kind: "list", extensionId: ids().torrentio, releaseId: "", name: "Torrentio", publisher: "",
+                             version: "", downloadUrl: "https://lists.example.test/torrentio.zip", packagePath: "",
+                             previewId: "" }))
+        verify(!store.setUpOnly)
+        compare(store.lineWords, "Installing Torrentio")
+    }
+    // An install ended and not let go, then a set already got: the road is taken from each start.
+    function test_each_start_says_its_own_road() {
+        setAlreadyGotToTheEnd()
+        verify(store.setUpOnly)
+        var plan = apiClient.samplePlan()
+        verify(store.begin({ kind: "listSet", extensionId: plan.blueprint_id, releaseId: "", name: "Arr Stack",
+                             publisher: "", version: "", downloadUrl: "https://lists.example.test/arr-stack.zip",
+                             packagePath: "", previewId: "" }))
+        verify(!store.setUpOnly)
+        compare(store.lineWords, "Installing Arr Stack")
+    }
+    // An add-on from one of the server's lists carries only a name made from its id; once the
+    // server has got it, the install takes the server's own name, as its row does.
+    function test_an_addon_from_a_list_takes_the_servers_name_once_got() {
+        var id = "standin.registry.media-starter"
+        store.sheetOpen = true
+        verify(store.begin({ kind: "list", extensionId: id, releaseId: "", name: "Media starter", publisher: "",
+                             version: "", downloadUrl: "https://lists.example.test/media-starter.zip", packagePath: "",
+                             previewId: "" }))
+        compare(store.name, "Media starter")
+        compare(store.lineWords, "Installing Media starter")
+        verify(apiClient.listInstallWorks(id, "Media Starter", true) !== 0)
+        pass()
+        compare(store.kind, "listSet")
+        compare(store.name, "Media Starter")
+        compare(store.lineWords, "Installing Media Starter")
+        verify(!store.setUpOnly)
+    }
+    function test_a_plain_addon_from_a_list_takes_the_servers_name_once_got() {
+        var id = "standin.registry.subtitle-tools"
+        store.sheetOpen = true
+        verify(store.begin({ kind: "list", extensionId: id, releaseId: "", name: "subtitle tools", publisher: "",
+                             version: "", downloadUrl: "https://lists.example.test/subtitle-tools.zip", packagePath: "",
+                             previewId: "" }))
+        compare(store.name, "subtitle tools")
+        verify(apiClient.listInstallWorks(id, "Subtitle Tools", false) !== 0)
+        pass()
+        compare(store.kind, "list")
+        compare(store.state, "installed")
+        compare(store.name, "Subtitle Tools")
+        compare(store.blockTitle, "Subtitle Tools is installed.")
+        verify(!store.setUpOnly)
+    }
+    // An install from the store keeps the name it was pressed with.
+    function test_a_store_install_keeps_the_name_it_was_pressed_with() {
+        searched()
+        apiClient.catalogArrives(apiClient.sampleCatalogAfterListInstall(ids().subtitleFinder, "Another name", false))
+        pass()
+        store.sheetOpen = true
+        verify(store.begin(request()))
+        compare(store.name, "Subtitle Finder")
+        verify(!store.setUpOnly)
     }
 }

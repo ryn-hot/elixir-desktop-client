@@ -99,6 +99,9 @@ TestCase {
             property bool endUnseen: false
             property string name: ""
             property string kind: ""
+            property bool setUpOnly: false
+            property bool setFailed: false
+            property bool mayStillGo: false
             property var states: ({})
             property var asked: []
             signal refused(string kind)
@@ -604,7 +607,19 @@ TestCase {
         return [
             { tag: "busy", lineTone: "busy", state: "working", unfinished: true, tone: "busy", text: "Installing Subtitle Finder", mark: "" },
             { tag: "needs", lineTone: "needs", state: "waiting", unfinished: true, tone: "orange", text: "Installing Subtitle Finder", mark: "" },
-            { tag: "bad", lineTone: "bad", state: "failed", unfinished: true, tone: "red", text: "Installing Subtitle Finder", mark: "" },
+            { tag: "bad", lineTone: "bad", state: "failed", unfinished: true, tone: "red", text: "Could not install Subtitle Finder", mark: "" },
+            // The page reads the store's own names for the "Set it up" road and a set's stopped run.
+            { tag: "needs, set up only", lineTone: "needs", state: "waiting", unfinished: true, setUpOnly: true, tone: "orange",
+              text: "Setting up Subtitle Finder", mark: "" },
+            { tag: "bad, set up only", lineTone: "bad", state: "failed", unfinished: true, setUpOnly: true, tone: "red",
+              text: "Could not set up Subtitle Finder", mark: "" },
+            // Failed, but the install may still be going on: the line keeps saying so, in red.
+            { tag: "bad, may still go", lineTone: "bad", state: "failed", unfinished: true, mayStillGo: true, tone: "red",
+              text: "Installing Subtitle Finder", mark: "" },
+            { tag: "bad, may still go, set up only", lineTone: "bad", state: "failed", unfinished: true, mayStillGo: true,
+              setUpOnly: true, tone: "red", text: "Setting up Subtitle Finder", mark: "" },
+            { tag: "bad, a set's run stopped", lineTone: "bad", state: "setRun", unfinished: true, setFailed: true, tone: "red",
+              text: "Could not set up Subtitle Finder", mark: "" },
             { tag: "good", lineTone: "good", state: "installed", unfinished: false, tone: "quiet", text: "Subtitle Finder is installed", mark: "check" },
             { tag: "quiet", lineTone: "quiet", state: "stopped", unfinished: false, tone: "quiet", text: "Subtitle Finder was not installed", mark: "" }
         ]
@@ -616,6 +631,9 @@ TestCase {
         installs.state = data.state
         installs.unfinished = data.unfinished
         installs.endUnseen = !data.unfinished
+        installs.setUpOnly = data.setUpOnly === true
+        installs.setFailed = data.setFailed === true
+        installs.mayStillGo = data.mayStillGo === true
         installs.lineTone = data.lineTone
         installs.lineShown = true
         wait(0)

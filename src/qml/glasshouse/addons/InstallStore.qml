@@ -63,6 +63,9 @@ Item {
     property string name: ""
     property string publisher: ""
     property string extensionId: ""
+    // Opened by "Set it up": a set from a list already got, only set up here. Its title, line and
+    // end say "set up" instead of "install". Taken at each start; forgotten only once the name is.
+    property bool setUpOnly: false
     property var view: null                     // this store's own copy of the install, or null
     property string operationId: ""
     property bool isSet: false
@@ -79,6 +82,13 @@ Item {
     readonly property bool pressing: pressAsk.busy
     property bool owed: false                   // a press waits for the app's own check to end
     property string problem: ""                 // the red words of the step, "" when none
+    property string failWords: ""               // the red words a failed step gives, before any press's own
+    // Failed, but no step is known to have failed: the server offers "Turn on" again, could not
+    // confirm it is still the same person, or a check did not come back. The install may still be
+    // going on, so its line does not say it could not be installed.
+    readonly property bool mayStillGo: state === "failed"
+                                       && (failWords === "" || failWords === words.stillYou
+                                           || failWords === words.installCouldNotCheck)
     property string problemLine: ""             // the plain line under them
     property string notice: ""                  // the one quiet line above the steps
     property bool checkFailing: false           // the last check failed; the view is the last good one
@@ -93,7 +103,9 @@ Item {
     property bool endUnseen: false
     readonly property bool lineShown: unfinished || endUnseen
     readonly property var line: words.lineOf({ unfinished: root.unfinished, endUnseen: root.endUnseen,
-                                               state: root.state, name: root.name })
+                                               state: root.state, name: root.name,
+                                               setUpOnly: root.setUpOnly, setFailed: root.setFailed,
+                                               mayStillGo: root.mayStillGo })
     readonly property string lineWords: line.text
     readonly property string lineTone: line.tone
     property int revision: 0
@@ -617,6 +629,9 @@ Item {
             if (kind === "list") {
                 return { title: words.installedTitle(name), line: listInstalledLine() }
             }
+            if (setUpOnly) {
+                return { title: words.setUpTitle(name), line: words.installedLine }
+            }
             return { title: words.installedTitle(name), line: words.installedLine }
         case "setRun":
             if (kind === "listSet") {
@@ -680,8 +695,16 @@ Item {
         }
         return out
     }
-    // The title's name: what was pressed, else what the install says, else the catalogue's.
+    // The title's name: what was pressed, else what the install says, else the catalogue's. An
+    // add-on from one of the server's lists takes the catalogue's name first, once the server has
+    // got it: the list carries no names, so what was pressed is only a name made from its id.
     function nameNow() {
+        if (kind === "list" || kind === "listSet") {
+            var got = catalogueRow(extensionId)
+            if (got !== null && said(got.name) !== "") {
+                return said(got.name)
+            }
+        }
         if (listing.name !== "") {
             return listing.name
         }
@@ -751,6 +774,7 @@ Item {
         }
         var block = blockOf(out)
 
+        failWords = fail !== null ? fail.problem : ""
         state = out.state
         step = out.step
         marks = out.marks
@@ -848,7 +872,9 @@ Item {
         if (!unfinished) {
             return ""
         }
-        return state === "waiting" || state === "failed" || state === "choosing" ? "waiting" : "installing"
+        // A set's run that stopped waits for the person, as a failed step does.
+        return state === "waiting" || state === "failed" || state === "choosing" || (state === "setRun" && setFailed)
+            ? "waiting" : "installing"
     }
 
     // ---- checks ----
@@ -1695,6 +1721,7 @@ Item {
         }
         resetInstall()
         kind = what
+        setUpOnly = what === "listSet" && given.alreadyGot === true
         listing = asked
         extensionId = asked.extensionId
         choice = { instanceId: "", name: asked.name, consent: false }
@@ -2379,6 +2406,8 @@ Item {
         extensionId = ""
         choice = { instanceId: "", name: "", consent: false }
         name = ""
+        // After the name, so a sheet fading out keeps the title it had.
+        setUpOnly = false
         publisher = ""
         refusedKind = ""
         checkTicket = 0

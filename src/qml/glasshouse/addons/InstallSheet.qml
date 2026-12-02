@@ -39,12 +39,15 @@ Sheet {
     // Which control asked for "Check again", while its check is out.
     property string checkFrom: ""
     property bool closing: false
-    // The title keeps the last name while the sheet fades out after the store has let it go.
+    // The title keeps the last name, and whether it was only set up, while the sheet fades out
+    // after the store has let it go.
     property string shownName: ""
     property string shownPublisher: ""
+    property bool shownSetUp: false
 
     width: 560
-    title: words !== null && shownName !== "" ? words.installFor(shownName) : ""
+    title: words !== null && shownName !== ""
+           ? (shownSetUp ? words.setUpFor(shownName) : words.installFor(shownName)) : ""
     subtitle: words !== null ? words.byWords(shownPublisher) : ""
     busy: store !== null && store.pressing === true
 
@@ -369,6 +372,7 @@ Sheet {
         if (store !== null) {
             shownName = store.name
             shownPublisher = store.publisher
+            shownSetUp = store.setUpOnly === true
         }
         feedSteps()
     }
@@ -385,6 +389,14 @@ Sheet {
             if (root.store.name !== "") {
                 root.shownName = root.store.name
                 root.shownPublisher = root.store.publisher
+                root.shownSetUp = root.store.setUpOnly === true
+            }
+        }
+        // A start on the other road that keeps the same name. The store forgets the road only
+        // after the name, so a fading title is kept.
+        function onSetUpOnlyChanged() {
+            if (root.store.name !== "") {
+                root.shownSetUp = root.store.setUpOnly === true
             }
         }
         function onPublisherChanged() {

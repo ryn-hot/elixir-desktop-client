@@ -880,6 +880,25 @@ TestCase {
         tryVerify(function() { return !sheet().visible }, 2000)
     }
 
+    // "Check again" on a refused install starts anew, and the sheet closes by its own close: it
+    // fades out (still shown right after) and stays the same sheet for the next install.
+    function test_check_again_on_a_refused_install_still_fades() {
+        openAt("preparing")
+        fire("installCheckTimer")
+        apiClient.refuseNotOwner("storeStatus")
+        pass()
+        compare(store.state, "refused")
+        var s = sheet()
+        verify(s.opened)
+        store.act("checkAgain")
+        verify(rig.slot.active)
+        verify(rig.slot.item === s, "the same sheet")
+        verify(s.visible, "still shown right after the close: it fades")
+        tryVerify(function() { return !s.visible }, 2000)
+        verify(rig.slot.active)
+        verify(rig.slot.item === s, "the same sheet after the fade")
+    }
+
     function test_a_set_from_a_list_shows_its_plan_and_confirms_once() {
         verify(rig.openInstall({ kind: "listSet", extensionId: apiClient.samplePlan().blueprint_id, releaseId: "",
                                  name: "Arr Stack", publisher: "", version: "",
@@ -1096,11 +1115,11 @@ TestCase {
         verify(!absent("installStep:4"))
         verify(absent("installStep:2"), "a list's add-on shows two steps")
         tryVerify(keyboardOnALivePart, 2000, "the keyboard is on " + holderName())
-        verify(apiClient.listInstallWorks(id, "Media starter", true) !== 0)
+        verify(apiClient.listInstallWorks(id, "Media Starter", true) !== 0)
         pass()
         compare(store.kind, "listSet")
         verify(s.opened, "the sheet stays open")
-        compare(s.title, "Install Media starter")
+        compare(s.title, "Install Media Starter")
         verify(absent("installInstalled"), "never told as installed")
         var plan = apiClient.samplePlan()
         plan.blueprint_id = id
@@ -1161,6 +1180,23 @@ TestCase {
         mouseClick(open)
         compare(rig.seeCalls, 1)
         tryCompare(sheet(), "opened", true)
+    }
+
+    // A step that failed: the line on Add-ons says the add-on could not be installed, in words a
+    // screen reader hears too, with the warning mark and no spinner.
+    function test_install_line_on_addons_says_could_not_install() {
+        var line = rig.line
+        openAt("recovery_required")
+        compare(store.state, "failed")
+        verify(line.visible)
+        compare(named(line, "installLineWords").text, "Could not install Subtitle Finder")
+        compare(line.Accessible.name, "Could not install Subtitle Finder")
+        compare(store.lineTone, "bad")
+        verify(!shown(named(line, "installLineSpinner")))
+        mouseClick(inSheet("sheetClose"))
+        tryVerify(function() { return !sheet().visible }, 2000)
+        verify(line.visible)
+        compare(named(line, "installLineWords").text, "Could not install Subtitle Finder")
     }
 
     // ---- what was given for a review that changed ----
@@ -1263,5 +1299,108 @@ TestCase {
         mouseClick(inSheet("installPrimary"))
         compare(count("planConfirm"), 1)
         compare(count("install"), 0)
+    }
+
+    // Opened by "Set it up": the set is already got and only set up here, so the title, the line
+    // and the end say "set up"; the steps and the buttons are as on every set from a list. The
+    // title stays while the sheet fades after the end.
+    function test_a_set_already_got_is_titled_set_up_and_ends_set_up() {
+        var plan = listPlan({ actions: [ensureApp(ids().prowlarr), ensureApp(ids().qbittorrent)] })
+        verify(rig.openInstall({ kind: "listSet", extensionId: plan.blueprint_id, name: "Arr Stack", alreadyGot: true }))
+        var s = sheet()
+        tryCompare(s, "opened", true)
+        pass()
+        compare(s.title, "Set up Arr Stack")
+        verify(store.setUpOnly)
+        verify(rig.line.visible)
+        compare(named(rig.line, "installLineWords").text, "Setting up Arr Stack")
+        apiClient.storePlanArrives(plan)
+        apiClient.desiredArrive([])
+        pass()
+        waitForRendering(s.contentItem)
+        compare(s.title, "Set up Arr Stack")
+        compare(inSheet("installStep:1").mark, "done")
+        compare(inSheet("installPrimary").text, "Allow and continue")
+        compare(inSheet("installSecondary").text, "Close")
+        mouseClick(inSheet("installPrimary"))
+        compare(count("planConfirm"), 1)
+        apiClient.storePlanConfirmed(setRunId, "running")
+        apiClient.storeRunDetailArrives(apiClient.sampleSetRun(3))
+        apiClient.runsArrive([])
+        apiClient.desiredArrive([])
+        pass()
+        compare(store.state, "working")
+        compare(s.title, "Set up Arr Stack")
+        fire("installSetTimer")
+        // A run that ended: the four reads the client makes after it, answered.
+        apiClient.storeRunDetailArrives(apiClient.sampleSetRun(9))
+        apiClient.instancesArrive(apiClient.sampleInstances())
+        apiClient.secretsArrive([])
+        apiClient.desiredArrive([])
+        apiClient.preferencesArrive({})
+        pass()
+        waitForRendering(s.contentItem)
+        compare(store.state, "installed")
+        compare(inSheet("installBlockTitle").text, "Arr Stack is set up.")
+        compare(inSheet("installBlockLine").text, "It shows with your other add-ons.")
+        compare(s.title, "Set up Arr Stack")
+        mouseClick(inSheet("installPrimary"))
+        compare(store.kind, "")
+        verify(!store.setUpOnly)
+        verify(s.visible, "it fades")
+        compare(s.title, "Set up Arr Stack")
+        tryVerify(function() { return !s.visible }, 2000)
+        compare(s.title, "Set up Arr Stack")
+    }
+    // The next install in the same sheet is titled "Install" again.
+    function test_the_next_install_after_a_set_up_is_titled_install() {
+        var plan = listPlan({ actions: [ensureApp(ids().prowlarr)] })
+        verify(rig.openInstall({ kind: "listSet", extensionId: plan.blueprint_id, name: "Arr Stack", alreadyGot: true }))
+        var s = sheet()
+        tryCompare(s, "opened", true)
+        pass()
+        compare(s.title, "Set up Arr Stack")
+        apiClient.storePlanArrives(plan)
+        apiClient.desiredArrive([])
+        pass()
+        waitForRendering(s.contentItem)
+        compare(inSheet("installSecondary").text, "Close")
+        mouseClick(inSheet("installSecondary"))
+        tryVerify(function() { return !s.visible }, 2000)
+        compare(store.kind, "")
+        searched()
+        verify(rig.openInstall(request()))
+        verify(rig.slot.item === s)
+        tryCompare(s, "opened", true)
+        compare(s.title, "Install Subtitle Finder")
+    }
+    // A set from a list installed, closed while its run goes so it sets itself up, then "Set it up"
+    // pressed on it: the name stays the same, and the title still turns to "Set up".
+    function test_set_it_up_on_a_set_left_to_itself_is_titled_set_up() {
+        var plan = listPlan({ actions: [ensureApp(ids().prowlarr)] })
+        openListSet(plan)
+        var s = sheet()
+        compare(s.title, "Install Arr Stack")
+        compare(inSheet("installPrimary").text, "Allow and continue")
+        mouseClick(inSheet("installPrimary"))
+        compare(count("planConfirm"), 1)
+        apiClient.storePlanConfirmed(setRunId, "running")
+        apiClient.storeRunDetailArrives(apiClient.sampleSetRun(3))
+        apiClient.runsArrive([])
+        apiClient.desiredArrive([])
+        pass()
+        compare(store.state, "working")
+        s.close()
+        tryVerify(function() { return !s.visible }, 2000)
+        compare(store.kind, "listSet")
+        compare(store.name, "Arr Stack")
+        verify(!store.setUpOnly)
+        verify(!store.unfinished, "it is left to set itself up")
+        verify(rig.openInstall({ kind: "listSet", extensionId: plan.blueprint_id, name: "Arr Stack", alreadyGot: true }))
+        verify(rig.slot.item === s)
+        compare(store.name, "Arr Stack")
+        verify(store.setUpOnly)
+        tryCompare(s, "opened", true)
+        compare(s.title, "Set up Arr Stack")
     }
 }

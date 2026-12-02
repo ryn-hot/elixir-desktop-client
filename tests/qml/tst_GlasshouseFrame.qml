@@ -3074,7 +3074,8 @@ TestCase {
         compare(frame.installs.kind, "")
         compare(frame.installs.state, "idle")
         verify(!frame.installs.sheetOpen)
-        tryCompare(sheet, "visible", false)
+        // The sheet is taken away with the sign-in; the one shown is gone, not only closed.
+        tryVerify(function() { return installSheetOf(frame) === null }, 1000, "the sheet was kept at the sign-in's loss")
 
         apiClient.signInKeptUnanswered = false
         apiClient.authToken = "token"
@@ -3083,9 +3084,289 @@ TestCase {
         compare(frame.installs.kind, "")
         compare(frame.installs.state, "idle")
         verify(!frame.installs.sheetOpen)
-        verify(!sheet.visible && !sheet.opened, "the sheet came back")
+        var after = installSheetOf(frame)
+        verify(after === null || (!after.visible && !after.opened), "the sheet came back")
         compare(apiClient.targetFetches, 1, "nothing was asked for again")
         apiClient.hasRefreshToken = false
+    }
+
+    // Whether anything of an install sheet is drawn in the window's overlay.
+    function sheetDrawn() {
+        var overlay = host.Overlay.overlay
+        return find(overlay, function(it) {
+            return it.visible === true && (String(it.objectName) === "installSheet" || String(it.objectName) === "sheetTitle")
+        }) !== null
+    }
+
+    // What the window's overlay draws now: each visible child that can be seen, with its opacity.
+    // A popup's dimmed layer is a child of the overlay of its own, beside the popup.
+    function overlayDrawn() {
+        var overlay = host.Overlay.overlay
+        var drawn = []
+        for (var i = 0; i < overlay.children.length; ++i) {
+            var it = overlay.children[i]
+            if (it.visible && it.opacity > 0) {
+                drawn.push(String(it) + " opacity " + it.opacity)
+            }
+        }
+        return drawn
+    }
+    // Every request the install store can send, added up, as the stand-in counts them.
+    function installRequests() {
+        return apiClient.lastTicket + apiClient.targetFetches + apiClient.installReads + apiClient.sourceInstalls
+    }
+
+    // A sign-out with the install sheet open takes the sheet away at once, with no fade over the
+    // sign-in page and nothing of the install it showed. Checked before any wait: a wait would
+    // delete the sheet whether it was hidden or not.
+    function test_a_sign_out_takes_the_install_sheet_away_at_once() {
+        var frame = frameOnHome()
+        compare(overlayDrawn(), [], "the overlay drew something before the sheet")
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        verify(sheetDrawn())
+        verify(overlayDrawn().length > 0)
+
+        apiClient.authToken = ""
+        verify(!child(frame, "installSheetSlot").active, "the sheet is still there after the sign-out")
+        verify(!sheet.visible, "the sheet is still visible after the sign-out")
+        verify(!sheet.opened, "the sheet is still open after the sign-out")
+        compare(overlayDrawn(), [], "the overlay still draws the sheet or its dimmed layer")
+        verify(!sheetDrawn(), "something of the sheet is drawn at the sign-out")
+        wait(0)
+        verify(installSheetOf(frame) === null, "the sheet was kept")
+        verify(!sheetDrawn(), "something of the sheet is still drawn")
+        compare(frame.installs.state, "idle")
+        verify(!frame.installs.sheetOpen)
+        tryCompare(frame, "topName", "connectView")
+        verify(!sheetDrawn(), "something of the sheet is drawn over the sign-in page")
+    }
+
+    // A change of profile takes the sheet away at once too, and the page on top takes the
+    // keyboard the sheet held.
+    function test_a_change_of_profile_takes_the_install_sheet_away_at_once() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        verify(testWindow.activeFocusItem !== frame.topItem, "the sheet did not take the keyboard")
+
+        apiClient.activeProfileId = "profile-2"
+        apiClient.profileSelected("profile-2")
+        verify(!child(frame, "installSheetSlot").active, "the sheet is still there after the change of profile")
+        verify(!sheet.visible, "the sheet is still visible after the change of profile")
+        compare(overlayDrawn(), [], "the overlay still draws the sheet or its dimmed layer")
+        verify(!sheetDrawn(), "something of the sheet is drawn at the change of profile")
+        wait(0)
+        verify(installSheetOf(frame) === null, "the sheet was kept")
+        verify(!sheetDrawn(), "something of the sheet is still drawn")
+        compare(frame.topName, "homeView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        verify(!frame.installs.sheetOpen)
+    }
+
+    // After a sign-out the next install's sheet shows that install from its first moment, never
+    // the name or the publisher of the one before.
+    function test_after_a_sign_out_the_next_install_sheet_shows_only_its_own_install() {
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        tryCompare(installSheetOf(frame), "opened", true)
+        apiClient.authToken = ""
+        tryCompare(frame, "topName", "connectView")
+        apiClient.authToken = "token"
+
+        // Every title and subtitle the sheet shows from here on.
+        var shown = []
+        function watch(sheet) {
+            shown.push(String(sheet.title) + " / " + String(sheet.subtitle))
+            sheet.titleChanged.connect(function() { shown.push(String(sheet.title) + " / " + String(sheet.subtitle)) })
+            sheet.subtitleChanged.connect(function() { shown.push(String(sheet.title) + " / " + String(sheet.subtitle)) })
+        }
+        var slot = child(frame, "installSheetSlot")
+        if (installSheetOf(frame) !== null) {
+            watch(installSheetOf(frame))
+        }
+        slot.loaded.connect(function() { watch(slot.item) })
+
+        var other = Object.assign({}, subtitleRequest, { extensionId: "sample.other-thing", name: "Other Thing",
+                                                         publisher: "Other Works" })
+        verify(frame.openInstall(other))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        var words = frame.installs.words
+        compare(sheet.title, words.installFor("Other Thing"))
+        compare(sheet.subtitle, words.byWords("Other Works"))
+        for (var i = 0; i < shown.length; ++i) {
+            verify(shown[i].indexOf("Subtitle Finder") < 0 && shown[i].indexOf("Sample Works") < 0,
+                   "the sheet showed the install before: " + shown[i])
+        }
+    }
+
+    // A close by the person is the sheet's own: the same sheet fades out and is used again.
+    function test_a_close_by_the_person_keeps_the_same_sheet_and_its_fade() {
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        sheet.close()
+        verify(sheet.visible, "the sheet went without its fade")
+        tryCompare(sheet, "visible", false)
+        verify(child(frame, "installSheetSlot").active)
+        verify(installSheetOf(frame) === sheet)
+        verify(frame.openInstall(subtitleRequest))
+        verify(installSheetOf(frame) === sheet, "a new sheet was made")
+        tryCompare(sheet, "opened", true)
+    }
+
+    // A sign-out with the sheet open: the sign-in page's field takes the keyboard, and the frame
+    // leaves it there.
+    function test_a_sign_out_with_the_sheet_open_leaves_the_sign_in_field_the_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { connect: focusedConnectPage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        verify(frame.openInstall(subtitleRequest))
+        tryCompare(installSheetOf(frame), "opened", true)
+
+        apiClient.authToken = ""
+        tryCompare(frame, "topName", "connectView")
+        var field = frame.topItem.field
+        tryCompare(testWindow, "activeFocusItem", field)
+        wait(50)
+        compare(testWindow.activeFocusItem, field, "the field lost the keyboard")
+    }
+
+    function test_a_sign_out_with_the_sheet_open_sends_nothing_and_forgets_the_install_data() {
+        return [
+            { tag: "an install just opened", unconfirmed: false },
+            { tag: "a start the client never confirmed", unconfirmed: true }
+        ]
+    }
+    // The sheet's own closing at a sign-out lets the install go without a request, and the store
+    // then forgets the install as it does at every sign-out.
+    function test_a_sign_out_with_the_sheet_open_sends_nothing_and_forgets_the_install(data) {
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        if (data.unconfirmed) {
+            failLastTicket()
+            apiClient.marketplaceInstallationHasOriginalStart = true
+        }
+        var sent = installRequests()
+        var forgotten = 0
+        frame.installs.forgetTyped.connect(function() { forgotten += 1 })
+
+        apiClient.authToken = ""
+        verify(!sheet.visible, "the sheet is still visible after the sign-out")
+        compare(installRequests(), sent, "a request went out at the sign-out")
+        verify(forgotten >= 1, "the install was not forgotten")
+        compare(frame.installs.kind, "")
+        compare(frame.installs.state, "idle")
+        verify(!frame.installs.sheetOpen)
+        tryCompare(frame, "topName", "connectView")
+        wait(50)
+        compare(installRequests(), sent, "a request went out after the sign-out")
+        compare(frame.installs.kind, "")
+        compare(frame.installs.state, "idle")
+        compare(frame.installs.name, "")
+        verify(!frame.installs.sheetOpen)
+        verify(!frame.installs.unfinished)
+        apiClient.marketplaceInstallationHasOriginalStart = false
+    }
+
+    // A key typed in the sheet is emptied at the sign-out, while the sheet still lives. The frame's
+    // stand-in client cannot bring the install to its key step, so the key part here is a stand-in
+    // too: what the sheet empties when it closes.
+    function test_a_key_typed_in_the_sheet_is_emptied_at_the_sign_out() {
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        var keys = Qt.createQmlObject("import QtQml; QtObject { property string typed: \"typed-before-the-sign-out\"; "
+                                      + "property int emptied: 0; function emptyAll() { typed = \"\"; emptied += 1 } }",
+                                      testCase)
+        sheet.keysPart = keys
+
+        apiClient.authToken = ""
+        compare(keys.typed, "", "the typed key was kept at the sign-out")
+        verify(keys.emptied >= 1)
+        verify(!sheet.visible)
+        wait(0)
+        verify(installSheetOf(frame) === null, "the sheet was kept")
+        compare(keys.typed, "")
+        keys.destroy()
+    }
+
+    // The question before an install is stopped, open at the sign-out, goes with the sheet at
+    // once, and nothing it asks about is sent.
+    function test_the_stop_question_open_at_the_sign_out_goes_with_the_sheet() {
+        var frame = frameOnHome()
+        compare(overlayDrawn(), [], "the overlay drew something before the sheet")
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        sheet.askStop()
+        var question = sheet.question
+        tryCompare(question, "opened", true)
+        compare(question.title, frame.installs.words.stopQuestion.title)
+        var sent = installRequests()
+
+        apiClient.authToken = ""
+        verify(!question.visible, "the question is still visible after the sign-out")
+        verify(!sheet.visible, "the sheet is still visible after the sign-out")
+        compare(overlayDrawn(), [], "the overlay still draws the question, the sheet or a dimmed layer")
+        compare(installRequests(), sent, "a request went out at the sign-out")
+        wait(0)
+        verify(installSheetOf(frame) === null, "the sheet was kept")
+        compare(overlayDrawn(), [])
+        tryCompare(frame, "topName", "connectView")
+        compare(installRequests(), sent, "a request went out after the sign-out")
+        compare(frame.installs.state, "idle")
+    }
+
+    // A sheet that was opened and closed again is let go at a change of profile and nothing else
+    // is done: a field of another popup keeps the keyboard.
+    function test_a_change_of_profile_leaves_another_popups_field_the_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        sheet.close()
+        tryCompare(sheet, "visible", false)
+        verify(child(frame, "installSheetSlot").active)
+
+        var other = createTemporaryObject(otherPopup, host)
+        other.open()
+        tryCompare(other, "opened", true)
+        other.field.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", other.field)
+
+        apiClient.activeProfileId = "profile-2"
+        apiClient.profileSelected("profile-2")
+        verify(!child(frame, "installSheetSlot").active, "the closed sheet was kept")
+        compare(testWindow.activeFocusItem, other.field, "the field lost the keyboard at once")
+        wait(50)
+        compare(testWindow.activeFocusItem, other.field, "the field lost the keyboard")
+        other.close()
+    }
+    Component {
+        id: otherPopup
+        Popup {
+            property alias field: otherField
+            modal: false
+            focus: true
+            width: 120; height: 40
+            TextInput { id: otherField; objectName: "otherField"; anchors.fill: parent }
+        }
     }
 
     // "Open it" in the sheet opens the add-on's page through the frame.
@@ -3299,5 +3580,162 @@ TestCase {
         }
         compare(welcomeClient.called("fetchLibrary"), 1)
         leaveWelcome(frame)
+    }
+
+    // ---- the keyboard on Home ----
+
+    // A sign-in page and a first start that take the keyboard themselves, as the real ones do: a
+    // field inside each.
+    Component {
+        id: focusedConnectPage
+        Page {
+            objectName: "connectView"
+            property alias field: connectField
+            Item { id: connectField; objectName: "connectField"; width: 10; height: 10 }
+            // A turn after it is made, as the real pages' fields do, once the stack has put
+            // the page in place.
+            function takeKeyboard() { connectField.forceActiveFocus() }
+            Component.onCompleted: Qt.callLater(takeKeyboard)
+        }
+    }
+    Component {
+        id: focusedSetupPage
+        Page {
+            objectName: "marketplaceSetupView"
+            property alias field: setupField
+            Item { id: setupField; objectName: "setupField"; width: 10; height: 10 }
+            // A turn after it is made, as the real pages' fields do, once the stack has put
+            // the page in place.
+            function takeKeyboard() { setupField.forceActiveFocus() }
+            Component.onCompleted: Qt.callLater(takeKeyboard)
+        }
+    }
+
+    function test_someone_who_does_not_run_the_server_starts_with_home_holding_the_keyboard_data() {
+        return [
+            { tag: "a member", role: "member", type: "account", rights: ["settings_manage", "extensions_manage", "server_admin"] },
+            { tag: "an admin", role: "admin", type: "account", rights: ["settings_manage", "extensions_manage", "server_admin"] },
+            { tag: "a managed profile of the owner", role: "owner", type: "managed", rights: ["settings_manage", "extensions_manage", "server_admin"] },
+            { tag: "the owner without every right", role: "owner", type: "account", rights: ["settings_manage", "extensions_manage"] }
+        ]
+    }
+    // Home's page itself holds the keyboard from the start, so keys reach it before any click;
+    // no control on it is ringed.
+    function test_someone_who_does_not_run_the_server_starts_with_home_holding_the_keyboard(data) {
+        apiClient.homeRole = data.role
+        apiClient.activeProfileType = data.type
+        apiClient.capabilities = data.rights
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame()
+        compare(frame.topName, "homeView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        wait(50)
+        verify(testWindow.activeFocusItem === frame.topItem, "the keyboard moved off Home's page")
+    }
+
+    // A kept sign-in brought back at the start: the new Home holds the keyboard, also once the
+    // sign-in page that held it is gone.
+    function test_a_restored_session_for_someone_not_the_owner_gives_home_the_keyboard() {
+        apiClient.homeRole = "admin"
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = true
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { connect: focusedConnectPage }))
+        compare(frame.topName, "connectView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem.field)
+        apiClient.authToken = "token"
+        apiClient.sessionRestored()
+        settle(frame)
+        compare(frame.topName, "homeView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        wait(50)
+        verify(testWindow.activeFocusItem === frame.topItem, "the keyboard moved off Home's page")
+        apiClient.hasRefreshToken = false
+    }
+
+    // Every page thrown away and Home made again: the new Home's page holds the keyboard, not
+    // anything of the old one.
+    function test_a_reset_for_someone_not_the_owner_gives_the_new_home_the_keyboard() {
+        apiClient.homeRole = "admin"
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame()
+        var old = frame.topItem
+        var probe = Qt.createQmlObject("import QtQuick; Item { width: 1; height: 1 }", old)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        frame.resetAll(true)
+        settle(frame)
+        compare(frame.topName, "homeView")
+        verify(frame.topItem !== old)
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        wait(50)
+        verify(testWindow.activeFocusItem === frame.topItem, "the keyboard moved off the new Home's page")
+    }
+
+    // The first start and the sign-in page take the keyboard themselves; the frame never moves it
+    // from them to the page.
+    function test_the_frame_leaves_the_first_start_and_the_sign_in_page_their_own_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { setup: focusedSetupPage }))
+        compare(frame.topName, "marketplaceSetupView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem.field)
+        wait(50)
+        verify(testWindow.activeFocusItem === frame.topItem.field, "the first start's field lost the keyboard")
+        frame.destroy()
+        wait(0)
+
+        apiClient.authToken = ""
+        var signedOut = makeFrame(Object.assign({}, standIns, { connect: focusedConnectPage }))
+        compare(signedOut.topName, "connectView")
+        tryCompare(testWindow, "activeFocusItem", signedOut.topItem.field)
+        signedOut.resetAll(false)
+        compare(signedOut.topName, "connectView")
+        tryCompare(testWindow, "activeFocusItem", signedOut.topItem.field)
+        wait(50)
+        verify(testWindow.activeFocusItem === signedOut.topItem.field, "the sign-in field lost the keyboard")
+    }
+
+    // Signed in by hand on the sign-in page, as its store does it: the library pushed into the
+    // stack that held the field gets the keyboard.
+    function test_a_sign_in_by_hand_as_someone_not_the_owner_gives_home_the_keyboard() {
+        apiClient.homeRole = "admin"
+        apiClient.authToken = ""
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { connect: focusedConnectPage }))
+        compare(frame.topName, "connectView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem.field)
+        apiClient.authToken = "token"
+        var stack = frame.navigationStack
+        stack.clear()
+        var first = frame.firstPage("home", stack, true)
+        stack.push(first.source, first.properties)
+        settle(frame)
+        compare(frame.topName, "homeView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+    }
+
+    // A click on Home while on its first page builds the page again; the keyboard stays in the
+    // toolbar's search where the person put it.
+    function test_a_click_on_home_keeps_the_keyboard_in_the_search() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var search = child(frame, "glasshouseSearch")
+        verify(search.visible)
+        var input = find(search, function(it) { return it.cursorPosition !== undefined && it.echoMode !== undefined })
+        verify(input !== null)
+        input.forceActiveFocus()
+        tryCompare(input, "activeFocus", true)
+        var before = frame.topItem
+        frame.open("home")
+        compare(frame.topName, "homeView")
+        verify(frame.topItem !== before, "Home's page was not built again")
+        wait(50)
+        verify(input.activeFocus, "the search lost the keyboard")
     }
 }
