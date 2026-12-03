@@ -328,6 +328,9 @@ bool parseErrors(const QJsonValue &value, QList<Live::ApiError> *output,
       QStringLiteral("LIVE_FAILOVER_EXHAUSTED"),
       QStringLiteral("LIVE_CONTROL_LEASE_UNAVAILABLE"),
       QStringLiteral("LIVE_INTERNAL_ERROR"),
+      QStringLiteral("LIVE_CLEANUP_INCOMPLETE"),
+      QStringLiteral("LIVE_KEY_NOT_CONFIGURED"),
+      QStringLiteral("LIVE_KEY_ROTATION_INCOMPLETE"),
   };
   output->clear();
   for (qsizetype index = 0; index < array.size(); ++index) {

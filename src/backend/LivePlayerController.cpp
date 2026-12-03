@@ -5,6 +5,7 @@
 #include "live/LiveApiClient.h"
 
 #include <QCryptographicHash>
+#include <QEventLoop>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QRegularExpression>
@@ -24,6 +25,10 @@ constexpr auto kPendingSessionKey = "live/pendingEndSessionId";
 constexpr auto kPendingRevisionKey = "live/pendingEndRevision";
 constexpr auto kPendingServerKey = "live/pendingEndServer";
 constexpr auto kPendingAccountSessionKey = "live/pendingEndAccountSession";
+// The kept ends after the oldest, which the four keys above hold.
+constexpr auto kPendingQueueKey = "live/pendingEndQueue";
+// A short line: the server itself ends a playback 90 seconds after its last heartbeat.
+constexpr qsizetype kMaximumKeptEnds = 8;
 constexpr int kStallWindowMs = 15'000;
 constexpr int kStablePlaybackMs = 10'000;
 constexpr int kMaximumClientFailovers = 2;
@@ -111,6 +116,85 @@ QVariantList boundedTrackList(const QVariant &value) {
   }
   return output;
 }
+
+// One end of a playback kept to be sent later: never a sign-in, a token or a stream's address.
+struct KeptEnd {
+  QString sessionId;
+  qint64 revision{0};
+  QString server;
+  QString accountSession;
+};
+
+// The whole line of kept ends, oldest first.
+QList<KeptEnd> readKeptEnds() {
+  QSettings settings;
+  QList<KeptEnd> ends;
+  const QString oldest =
+      settings.value(QString::fromLatin1(kPendingSessionKey)).toString();
+  if (!oldest.isEmpty()) {
+    ends.append(
+        {oldest,
+         settings.value(QString::fromLatin1(kPendingRevisionKey)).toLongLong(),
+         settings.value(QString::fromLatin1(kPendingServerKey)).toString(),
+         settings.value(QString::fromLatin1(kPendingAccountSessionKey))
+             .toString()});
+  }
+  const int size = settings.beginReadArray(QString::fromLatin1(kPendingQueueKey));
+  for (int index = 0; index < size; ++index) {
+    settings.setArrayIndex(index);
+    KeptEnd end{settings.value(QStringLiteral("sessionId")).toString(),
+                settings.value(QStringLiteral("revision")).toLongLong(),
+                settings.value(QStringLiteral("server")).toString(),
+                settings.value(QStringLiteral("accountSession")).toString()};
+    if (!end.sessionId.isEmpty()) {
+      ends.append(end);
+    }
+  }
+  settings.endArray();
+  return ends;
+}
+
+// Writes the whole line: the oldest under the four single keys, as an end was always kept, so
+// that an end kept by an earlier version is read; the rest as a list.
+void writeKeptEnds(const QList<KeptEnd> &ends) {
+  QSettings settings;
+  settings.remove(QString::fromLatin1(kPendingQueueKey));
+  if (ends.isEmpty()) {
+    settings.remove(QString::fromLatin1(kPendingSessionKey));
+    settings.remove(QString::fromLatin1(kPendingRevisionKey));
+    settings.remove(QString::fromLatin1(kPendingServerKey));
+    settings.remove(QString::fromLatin1(kPendingAccountSessionKey));
+    return;
+  }
+  const KeptEnd &oldest = ends.constFirst();
+  settings.setValue(QString::fromLatin1(kPendingSessionKey), oldest.sessionId);
+  settings.setValue(QString::fromLatin1(kPendingRevisionKey), oldest.revision);
+  settings.setValue(QString::fromLatin1(kPendingServerKey), oldest.server);
+  settings.setValue(QString::fromLatin1(kPendingAccountSessionKey),
+                    oldest.accountSession);
+  if (ends.size() < 2) {
+    return;
+  }
+  settings.beginWriteArray(QString::fromLatin1(kPendingQueueKey),
+                           static_cast<int>(ends.size() - 1));
+  for (qsizetype index = 1; index < ends.size(); ++index) {
+    const KeptEnd &end = ends.at(index);
+    settings.setArrayIndex(static_cast<int>(index - 1));
+    settings.setValue(QStringLiteral("sessionId"), end.sessionId);
+    settings.setValue(QStringLiteral("revision"), end.revision);
+    settings.setValue(QStringLiteral("server"), end.server);
+    settings.setValue(QStringLiteral("accountSession"), end.accountSession);
+  }
+  settings.endArray();
+}
+
+const QString kSignInChanged = QStringLiteral("signInChanged");
+const QString kProgrammeEnded = QStringLiteral("programmeEnded");
+const QString kServerEnded = QStringLiteral("serverEnded");
+
+// How an answer told while an end is handed out is noted, beside a failure's own code.
+const QString kEndAnswered = QStringLiteral("ended");
+const QString kEndCancelled = QStringLiteral("cancelled");
 
 } // namespace
 
@@ -238,6 +322,36 @@ QString LivePlayerController::statusText() const {
   return {};
 }
 
+QString LivePlayerController::closedReason() const { return m_closedReason; }
+
+bool LivePlayerController::finishBeforeQuit(int timeoutMs) {
+  // A quit is the app's last word under the sign-in in hand: a renewal started now could be
+  // answered after the app has gone, and its new keys never stored.
+  if (m_api) {
+    m_api->sendAsLastWordOfSignIn([this]() { stop(); });
+  } else {
+    stop();
+  }
+  if (!m_api || m_endRequests.isEmpty()) {
+    return true;
+  }
+  // Like the film player's own end at a quit: a short loop of its own, so that the answers can
+  // arrive while the app waits. Connected after the player's own handlers, so the line of ends
+  // out is already brought up to date when it is looked at.
+  QEventLoop loop;
+  const auto quitWhenNoneIsLeft = [this, &loop]() {
+    if (m_endRequests.isEmpty()) {
+      loop.quit();
+    }
+  };
+  connect(m_api, &LiveApiClient::sessionEnded, &loop, quitWhenNoneIsLeft);
+  connect(m_api, &LiveApiClient::requestFailed, &loop, quitWhenNoneIsLeft);
+  connect(m_api, &LiveApiClient::requestCancelled, &loop, quitWhenNoneIsLeft);
+  QTimer::singleShot(std::max(0, timeoutMs), &loop, &QEventLoop::quit);
+  loop.exec();
+  return m_endRequests.isEmpty();
+}
+
 bool LivePlayerController::attachPlayer(QObject *player) {
   auto *mpv = qobject_cast<MpvItem *>(player);
   if (!mpv) {
@@ -273,6 +387,7 @@ void LivePlayerController::start(const QString &providerId,
                                  const QString &streamOptionKey,
                                  const QString &title,
                                  const QVariant &expectedEndUtc) {
+  setClosedReason({});
   closeSession(false);
   ++m_generation;
   m_title = title.left(256);
@@ -300,9 +415,15 @@ void LivePlayerController::start(const QString &providerId,
                            m_idempotencyKey, m_generation);
 }
 
-void LivePlayerController::stop() { closeSession(true); }
+void LivePlayerController::stop() {
+  setClosedReason({});
+  closeSession(true);
+}
 
-void LivePlayerController::routeExited() { closeSession(false); }
+void LivePlayerController::routeExited() {
+  setClosedReason({});
+  closeSession(false);
+}
 
 void LivePlayerController::sendHeartbeatNow() {
   if (!m_api || m_sessionId.isEmpty() || m_revision < 1 ||
@@ -413,6 +534,7 @@ void LivePlayerController::observeMpv(const QVariantMap &observation) {
         m_expectedEndUtc.isValid() &&
         QDateTime::currentDateTimeUtc() >= m_expectedEndUtc.addSecs(-30);
     if (expected) {
+      setClosedReason(kProgrammeEnded);
       closeSession(true);
     } else {
       beginTransportRecovery(QStringLiteral("transport"));
@@ -547,6 +669,7 @@ void LivePlayerController::cancelRecovery() {
   if (!recovering()) {
     return;
   }
+  setClosedReason({});
   closeSession(false);
   setState(QStringLiteral("unavailable"));
 }
@@ -598,26 +721,57 @@ void LivePlayerController::connectApi() {
   connect(m_api, &LiveApiClient::requestFailed, this,
           [this](quint64 requestId, quint64 generation, const QString &,
                  const QVariantMap &error) {
+            noteAnswerWhileHandingOut(
+                requestId, error.value(QStringLiteral("code")).toString());
             handleFailure(requestId, generation, error);
           });
   connect(m_api, &LiveApiClient::requestCancelled, this,
           [this](quint64 requestId, quint64 generation) {
+            noteAnswerWhileHandingOut(requestId, kEndCancelled);
+            // A cancelled end stays kept and goes at the next chance.
+            if (m_endRequests.remove(requestId)) {
+              return;
+            }
             if (requestIsCurrent(requestId, generation)) {
-              handleFailure(requestId, generation,
-                            {{QStringLiteral("code"),
-                              QStringLiteral("LIVE_CLIENT_CANCELLED")}});
+              // The player zeroes its own numbers before it cancels them, so only a cancel of
+              // everything by the Live client reaches one it still holds: the sign-in, the
+              // server, the profile or the rights changed under the playback. Said first, so
+              // that nothing shows the failure below as the playback's own. The playback is
+              // closed, as the word says: a recovery on its way does not go on to another.
+              setClosedReason(kSignInChanged);
+              const QString cancelled = QStringLiteral("LIVE_CLIENT_CANCELLED");
+              if (requestId == m_recoveryRequest ||
+                  requestId == m_reconcileRequest) {
+                finishRecoveryFailure(cancelled, true);
+              } else {
+                handleFailure(requestId, generation,
+                              {{QStringLiteral("code"), cancelled}});
+              }
             }
           });
   connect(
       m_api, &LiveApiClient::sessionEnded, this,
       [this](quint64 requestId, quint64 generation, const QString &sessionId) {
         Q_UNUSED(generation)
-        if (requestId == m_endRequest) {
-          m_endRequest = 0;
+        noteAnswerWhileHandingOut(requestId, kEndAnswered);
+        if (m_endRequests.remove(requestId)) {
           clearPendingEnd(sessionId);
         }
       });
+  // Told while the sign-in that ends still holds: the playback is closed and its end sent under
+  // it, before any of its requests is cancelled. Nothing is done when no playback is held, so a
+  // failure or an end already shown stays as it is.
+  connect(m_api, &LiveApiClient::signInEnding, this, [this]() {
+    if (!holdsPlayback()) {
+      return;
+    }
+    setClosedReason(kSignInChanged);
+    closeSession(false);
+  });
   connect(m_api, &LiveApiClient::authContextInvalidated, this, [this]() {
+    if (holdsPlayback()) {
+      setClosedReason(kSignInChanged);
+    }
     closeSession(false);
     QTimer::singleShot(0, this, &LivePlayerController::retryPendingEnd);
   });
@@ -694,6 +848,7 @@ void LivePlayerController::handleDetail(
                               Qt::QueuedConnection);
   }
   if (terminal(envelope.data.state)) {
+    setClosedReason(kServerEnded);
     clearPlaybackSecrets();
     setState(envelope.data.state == QStringLiteral("ended")
                  ? QStringLiteral("ended")
@@ -816,6 +971,7 @@ void LivePlayerController::handleMpvFileEnded(const QString &reason) {
         m_expectedEndUtc.isValid() &&
         QDateTime::currentDateTimeUtc() >= m_expectedEndUtc.addSecs(-30);
     if (expected) {
+      setClosedReason(kProgrammeEnded);
       closeSession(true);
       return;
     }
@@ -858,6 +1014,7 @@ void LivePlayerController::beginTransportRecovery(const QString &reason) {
   }
   if (m_expectedEndUtc.isValid() &&
       QDateTime::currentDateTimeUtc() >= m_expectedEndUtc.addSecs(-30)) {
+    setClosedReason(kProgrammeEnded);
     closeSession(true);
     return;
   }
@@ -1072,14 +1229,19 @@ void LivePlayerController::handleFailure(quint64 requestId, quint64 generation,
   const QString message =
       error.value(QStringLiteral("message")).toString().left(512);
   const bool retryable = error.value(QStringLiteral("retryable")).toBool();
-  if (requestId == m_endRequest) {
+  // "The playback ended, but the server is still clearing up" took the roads of a network fault
+  // while the client did not know the code; it keeps them, so the player tries no more and no
+  // less than before. Only the words and the code it shows are the server's now.
+  const bool networkLike = code == QStringLiteral("LIVE_CLIENT_NETWORK") ||
+                           code == QStringLiteral("LIVE_CLEANUP_INCOMPLETE");
+  if (m_endRequests.contains(requestId)) {
+    // The playback this end was for, not whichever end is kept first. Any other refusal keeps
+    // the end, to be sent again at the next chance.
+    const QString endedSessionId = m_endRequests.take(requestId);
     if (code == QStringLiteral("LIVE_SESSION_NOT_FOUND") ||
         code == QStringLiteral("LIVE_SESSION_EXPIRED")) {
-      QSettings settings;
-      clearPendingEnd(
-          settings.value(QString::fromLatin1(kPendingSessionKey)).toString());
+      clearPendingEnd(endedSessionId);
     }
-    m_endRequest = 0;
     return;
   }
   if (generation != m_generation) {
@@ -1097,7 +1259,7 @@ void LivePlayerController::handleFailure(quint64 requestId, quint64 generation,
         code == QStringLiteral("LIVE_SESSION_EXPIRED") ||
         code == QStringLiteral("LIVE_SESSION_NOT_FOUND")) {
       finishRecoveryFailure(code, true, message, retryable);
-    } else if (code == QStringLiteral("LIVE_CLIENT_NETWORK")) {
+    } else if (networkLike) {
       replayCreateForRecovery();
     } else if (action == RecoveryAction::Refresh) {
       resyncThen(ReconcileAction::Failover, m_pendingRecoveryReason);
@@ -1121,8 +1283,7 @@ void LivePlayerController::handleFailure(quint64 requestId, quint64 generation,
         code == QStringLiteral("LIVE_SESSION_NOT_FOUND") ||
         code == QStringLiteral("LIVE_FAILOVER_EXHAUSTED")) {
       finishRecoveryFailure(code, true, message, retryable);
-    } else if (code == QStringLiteral("LIVE_CLIENT_NETWORK") &&
-               action != ReconcileAction::ReplayCreate) {
+    } else if (networkLike && action != ReconcileAction::ReplayCreate) {
       replayCreateForRecovery();
     } else {
       finishRecoveryFailure(code, true, message, retryable);
@@ -1134,7 +1295,7 @@ void LivePlayerController::handleFailure(quint64 requestId, quint64 generation,
     m_controlRequest = 0;
     if (code == QStringLiteral("LIVE_ACCOUNT_REQUIRED")) {
       fail(code, message, false);
-    } else if (code == QStringLiteral("LIVE_CLIENT_NETWORK")) {
+    } else if (networkLike) {
       beginTransportRecovery(QStringLiteral("transport"));
     } else if (code == QStringLiteral("LIVE_SESSION_CONFLICT") && m_api &&
                !m_sessionId.isEmpty()) {
@@ -1156,9 +1317,14 @@ void LivePlayerController::handleFailure(quint64 requestId, quint64 generation,
 }
 
 void LivePlayerController::closeSession(bool terminalState) {
-  if (m_api && !m_sessionId.isEmpty() && m_revision > 0 && m_endRequest == 0) {
+  if (m_api && !m_sessionId.isEmpty() && m_revision > 0) {
     persistPendingEnd();
-    m_endRequest = m_api->endSession(m_sessionId, m_revision, m_generation);
+    // Sent only to the server and under the account sign-in the playback was opened with; when
+    // either has changed it stays kept until they are the ones in force again.
+    if (m_serverScope == m_api->serverBaseUrl() &&
+        m_accountSessionScope == m_api->accountSessionId()) {
+      sendEnd(m_sessionId, m_revision);
+    }
   }
   clearPlaybackSecrets();
   setState(terminalState ? QStringLiteral("ended") : QStringLiteral("idle"));
@@ -1331,8 +1497,7 @@ bool LivePlayerController::requestIsCurrent(quint64 requestId,
                                             quint64 generation) const {
   return generation == m_generation &&
          (requestId == m_createRequest || requestId == m_controlRequest ||
-          requestId == m_recoveryRequest || requestId == m_reconcileRequest ||
-          requestId == m_endRequest);
+          requestId == m_recoveryRequest || requestId == m_reconcileRequest);
 }
 
 QString LivePlayerController::playerState() const {
@@ -1349,41 +1514,94 @@ QString LivePlayerController::playerState() const {
 }
 
 void LivePlayerController::persistPendingEnd() {
-  QSettings settings;
-  settings.setValue(QString::fromLatin1(kPendingSessionKey), m_sessionId);
-  settings.setValue(QString::fromLatin1(kPendingRevisionKey), m_revision);
-  settings.setValue(QString::fromLatin1(kPendingServerKey), m_serverScope);
-  settings.setValue(QString::fromLatin1(kPendingAccountSessionKey),
-                    m_accountSessionScope);
+  QList<KeptEnd> ends = readKeptEnds();
+  const auto kept = std::find_if(
+      ends.begin(), ends.end(),
+      [this](const KeptEnd &end) { return end.sessionId == m_sessionId; });
+  if (kept != ends.end()) {
+    kept->revision = m_revision;
+  } else {
+    ends.append({m_sessionId, m_revision, m_serverScope, m_accountSessionScope});
+  }
+  while (ends.size() > kMaximumKeptEnds) {
+    ends.removeFirst();
+  }
+  writeKeptEnds(ends);
 }
 
 void LivePlayerController::clearPendingEnd(const QString &sessionId) {
-  QSettings settings;
-  if (settings.value(QString::fromLatin1(kPendingSessionKey)).toString() ==
-      sessionId) {
-    settings.remove(QString::fromLatin1(kPendingSessionKey));
-    settings.remove(QString::fromLatin1(kPendingRevisionKey));
-    settings.remove(QString::fromLatin1(kPendingServerKey));
-    settings.remove(QString::fromLatin1(kPendingAccountSessionKey));
+  QList<KeptEnd> ends = readKeptEnds();
+  const qsizetype removed = ends.removeIf(
+      [&sessionId](const KeptEnd &end) { return end.sessionId == sessionId; });
+  if (removed > 0) {
+    writeKeptEnds(ends);
   }
 }
 
 void LivePlayerController::retryPendingEnd() {
-  if (!m_api || m_endRequest != 0) {
+  if (!m_api) {
     return;
   }
-  QSettings settings;
-  const QString sessionId =
-      settings.value(QString::fromLatin1(kPendingSessionKey)).toString();
-  const qint64 revision =
-      settings.value(QString::fromLatin1(kPendingRevisionKey)).toLongLong();
-  const QString server =
-      settings.value(QString::fromLatin1(kPendingServerKey)).toString();
-  const QString accountSession =
-      settings.value(QString::fromLatin1(kPendingAccountSessionKey)).toString();
-  if (!sessionId.isEmpty() && revision > 0 &&
-      server == m_api->serverBaseUrl() &&
-      accountSession == m_api->accountSessionId()) {
-    m_endRequest = m_api->endSession(sessionId, revision, m_generation);
+  // Every kept end of the server and account sign-in now in force, oldest first, unless it is
+  // already on its way. The others wait for theirs.
+  const QList<KeptEnd> ends = readKeptEnds();
+  for (const KeptEnd &end : ends) {
+    if (!end.sessionId.isEmpty() && end.revision > 0 &&
+        end.server == m_api->serverBaseUrl() &&
+        end.accountSession == m_api->accountSessionId()) {
+      sendEnd(end.sessionId, end.revision);
+    }
   }
+}
+
+void LivePlayerController::sendEnd(const QString &sessionId, qint64 revision) {
+  if (!m_api) {
+    return;
+  }
+  for (auto it = m_endRequests.cbegin(); it != m_endRequests.cend(); ++it) {
+    if (it.value() == sessionId) {
+      return;
+    }
+  }
+  // The Live client may answer inside the call (a line of requests waiting for a renewal that is
+  // full fails at once), before the number is known here. Such an answer is noted, and taken as
+  // this end's own below, so that no number of an end already answered is kept as on its way.
+  ++m_handingOutEnds;
+  const quint64 requestId = m_api->endSession(sessionId, revision, m_generation);
+  --m_handingOutEnds;
+  const auto answered = m_answersWhileHandingOut.constFind(requestId);
+  if (answered == m_answersWhileHandingOut.cend()) {
+    m_endRequests.insert(requestId, sessionId);
+  } else if (answered.value() == kEndAnswered ||
+             answered.value() == QStringLiteral("LIVE_SESSION_NOT_FOUND") ||
+             answered.value() == QStringLiteral("LIVE_SESSION_EXPIRED")) {
+    // As the answers of an end on its way are taken: gone on the server, nothing to keep.
+    clearPendingEnd(sessionId);
+  }
+  // Any other answer leaves the end kept, to be sent at the next chance.
+  m_answersWhileHandingOut.remove(requestId);
+  if (m_handingOutEnds == 0) {
+    m_answersWhileHandingOut.clear();
+  }
+}
+
+void LivePlayerController::noteAnswerWhileHandingOut(quint64 requestId,
+                                                     const QString &outcome) {
+  if (m_handingOutEnds > 0 && !m_endRequests.contains(requestId)) {
+    m_answersWhileHandingOut.insert(requestId, outcome);
+  }
+}
+
+void LivePlayerController::setClosedReason(const QString &reason) {
+  if (m_closedReason == reason) {
+    return;
+  }
+  m_closedReason = reason;
+  emit closedReasonChanged();
+}
+
+bool LivePlayerController::holdsPlayback() const {
+  return m_state != QStringLiteral("idle") && m_state != QStringLiteral("ended") &&
+         m_state != QStringLiteral("failed") &&
+         m_state != QStringLiteral("unavailable");
 }

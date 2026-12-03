@@ -965,4 +965,24 @@ TestCase {
     function test_parts_never_overlap_in_a_narrow_window() {
         checkStage(1000, 720)
     }
+
+    // ---- the top without its info button ----
+
+    Component { id: topComponent; Player.PlayerTop { x: 0; y: 16; width: 1440; title: "Evening match"; line: "Until 7:20 PM" } }
+
+    // A player that puts "Technical details" elsewhere hides the top's info button; the title's
+    // column then reaches the top's right side.
+    function test_player_top_without_info() {
+        var top = make(topComponent)
+        verify(shown(top, "playerInfo"), "the info button shows by default")
+        var column = findChild(top, "playerTitle").parent
+        compare(column.x + column.width, findChild(top, "playerInfo").x - 24)
+        var bare = make(topComponent, { showInfo: false })
+        verify(!shown(bare, "playerInfo"), "no info button")
+        var bareColumn = findChild(bare, "playerTitle").parent
+        compare(bareColumn.x + bareColumn.width, bare.width - bare.side)
+        bare.narrow = true
+        compare(bareColumn.x + bareColumn.width, bare.width - bare.side)
+        compare(bare.side, 16)
+    }
 }

@@ -4,6 +4,7 @@
 #include "live/LiveTypes.h"
 
 #include <QDateTime>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
@@ -51,6 +52,9 @@ class LivePlayerController final : public QObject {
   Q_PROPERTY(QString failureMessage READ failureMessage NOTIFY errorChanged)
   Q_PROPERTY(bool failureRetryable READ failureRetryable NOTIFY errorChanged)
   Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+  // Why the app itself closed the playback: "signInChanged", "programmeEnded" or "serverEnded";
+  // empty while nothing was closed by the app, and emptied by the next start.
+  Q_PROPERTY(QString closedReason READ closedReason NOTIFY closedReasonChanged)
 
 public:
   explicit LivePlayerController(LiveApiClient *api, QObject *parent = nullptr);
@@ -83,6 +87,13 @@ public:
   [[nodiscard]] QString failureMessage() const;
   [[nodiscard]] bool failureRetryable() const;
   [[nodiscard]] QString statusText() const;
+  [[nodiscard]] QString closedReason() const;
+
+  // At a quit: ends what plays, as stop() does, then waits for the answers to every end still on
+  // its way, at most timeoutMs, and returns true when none is left. An end not answered stays
+  // kept and is sent at the next chance, as before. The ends go as the last word under the
+  // sign-in in hand: no renewal of it is started for them, and none after a refusal.
+  bool finishBeforeQuit(int timeoutMs);
 
   Q_INVOKABLE bool attachPlayer(QObject *player);
   Q_INVOKABLE void start(const QString &providerId, const QString &itemKey,
@@ -113,6 +124,7 @@ signals:
   void errorChanged();
   void playbackLoadRequested(const QUrl &url);
   void playbackCleared();
+  void closedReasonChanged();
 
 private:
   enum class RecoveryAction { None, Refresh, Failover };
@@ -168,6 +180,10 @@ private:
   void persistPendingEnd();
   void clearPendingEnd(const QString &sessionId);
   void retryPendingEnd();
+  void sendEnd(const QString &sessionId, qint64 revision);
+  void noteAnswerWhileHandingOut(quint64 requestId, const QString &outcome);
+  void setClosedReason(const QString &reason);
+  [[nodiscard]] bool holdsPlayback() const;
 
   LiveApiClient *m_api{nullptr};
   LivePlaybackTarget *m_injectedTarget{nullptr};
@@ -182,7 +198,14 @@ private:
   quint64 m_controlRequest{0};
   quint64 m_recoveryRequest{0};
   quint64 m_reconcileRequest{0};
-  quint64 m_endRequest{0};
+  // The ends of playbacks on their way: request number to playback id. Each is answered on its
+  // own; none waits for another.
+  QHash<quint64, QString> m_endRequests;
+  // While an end is being handed to the Live client, which may answer it inside that call: the
+  // answers told meanwhile by request number ("ended", "cancelled" or the failure's code), so
+  // that one for that end itself is taken as its own answer once its number is known.
+  int m_handingOutEnds{0};
+  QHash<quint64, QString> m_answersWhileHandingOut;
   RecoveryAction m_recoveryAction{RecoveryAction::None};
   ReconcileAction m_reconcileAction{ReconcileAction::None};
   QString m_state{QStringLiteral("idle")};
@@ -215,6 +238,7 @@ private:
   QString m_errorCode;
   QString m_failureMessage;
   bool m_failureRetryable{false};
+  QString m_closedReason;
   QString m_title;
   QDateTime m_expectedEndUtc;
   QString m_serverScope;

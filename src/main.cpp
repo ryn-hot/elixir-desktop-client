@@ -406,7 +406,7 @@ int runClientApplication(int argc, char *argv[],
 
   playerController.setApiClient(&apiClient);
   QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&]() {
-    livePlayerController.stop();
+    livePlayerController.finishBeforeQuit(2000);
     const QString sessionId = playerController.sessionId();
     if (!sessionId.isEmpty()) {
       qInfo() << "Ending playback session during shutdown" << sessionId;

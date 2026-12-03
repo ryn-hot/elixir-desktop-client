@@ -512,6 +512,35 @@ if(BUILD_TESTING)
             TIMEOUT ${store_test_limit}
             LABELS "client;qml;addons")
     endforeach()
+    # Live TV, one programme and the Live player: their stand-ins, words, stores, parts and pages,
+    # one file each, so a failure names its file. Each is given the limit after its name, some
+    # five times its run time or more. c10-qml runs them too.
+    foreach(live_test IN ITEMS
+        LiveBrowseStandIn:30
+        GlasshouseLiveText:30
+        GlasshouseLiveStore:120
+        GlasshouseProgrammeStore:60
+        GlasshouseLiveParts:60
+        GlasshouseLive:120
+        GlasshouseProgramme:60
+        LivePlayerStandIn:30
+        GlasshouseLivePlayerText:30
+        GlasshouseLivePlayerStore:120
+        GlasshouseLivePlayer:120)
+        string(REPLACE ":" ";" live_test_parts "${live_test}")
+        list(GET live_test_parts 0 live_test_file)
+        list(GET live_test_parts 1 live_test_limit)
+        string(REGEX REPLACE "([a-z])([A-Z])" "\\1-\\2" live_test_name "${live_test_file}")
+        string(TOLOWER "${live_test_name}" live_test_name)
+        add_test(
+            NAME ${live_test_name}-qml
+            COMMAND elixir-client-qml-tests
+                -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_${live_test_file}.qml")
+        set_tests_properties(${live_test_name}-qml PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+            TIMEOUT ${live_test_limit}
+            LABELS "client;qml;live")
+    endforeach()
     add_test(
         NAME marketplace-packaged-native-qml
         COMMAND elixir-marketplace-real-server-tests packaged_views_have_no_authority_without_login)

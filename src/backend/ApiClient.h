@@ -578,6 +578,10 @@ public:
 signals:
     void baseUrlChanged();
     void authTokenChanged();
+    // Told while a sign-in that is ending still holds, with its server: at a sign-out, when the
+    // sign-in is forgotten, at a change of server or of profile. A part that must tell the server
+    // something under that sign-in does it here.
+    void signInEnding();
     void accessTokenExpiresAtChanged();
     void refreshTokenChanged();
     void refreshInFlightChanged();
@@ -1169,6 +1173,10 @@ private:
     // turned away before it is sent, with `reason`: nobody may be signed in any more, or the
     // request would go to the server just left.
     void clearExtensionsState(const QString &reason);
+    // Empties Live's network settings (what the server said, and the busy mark) and tells each
+    // change once, only where it held something. While it tells, a request asked for from those
+    // signals is turned away with `reason`, as for the add-on slots.
+    void clearLiveEgressState(const QString &reason);
 
     bool m_emptyingExtensions = false;
     QString m_emptyingReason;

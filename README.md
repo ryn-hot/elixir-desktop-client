@@ -566,10 +566,12 @@ lights "Add-ons" for both and the toolbar says "Add-ons". The classic look keeps
 classic Live TV page still opens the classic add-on page.
 
 - **Where they open.** The frame's "extensions" page is `addons/AddonsPage.qml`, handed
-  `stackView` and `openLiveRequested`. `frame.openAddon(extensionId)` opens one add-on's page in
-  the Add-ons place wherever it was asked for: the list first, the add-on's page over it (handed
-  `stackView` and `extensionId`), so Back leads to the list and a second Back to where the person
-  was. The same add-on's page already over the list is shown as it was left; signed out it is the
+  `stackView` and `openLiveRequested`. `frame.openAddon(extensionId, instanceId)` opens one
+  add-on's page in the Add-ons place wherever it was asked for: the list first, the add-on's page
+  over it (handed `stackView`, `extensionId` and, when one is said, `instanceId`, the copy of an
+  add-on set up more than once), so Back leads to the list and a second Back to where the person
+  was. The same add-on's page already over the list is shown as it was left (when a copy is said,
+  only that copy's page; another copy's page is replaced); signed out it is the
   same as opening Add-ons; an empty id does nothing. From another place the add-on's page is built
   over the list while the Add-ons place is still hidden (anything else above the list is taken
   away first, at once), and only then does the place come into sight, so the list is never shown
@@ -864,6 +866,108 @@ downloads you have already seen is carried over.
 
 The blur needs the graphics card; without one (the software renderer the tests use) the glass is
 a plain tint. On a Mac the new frame runs under the title bar when Qt is 6.9 or newer.
+
+### The rebuilt Live TV pages
+
+In the new look Live TV is `src/qml/glasshouse/live/LivePage.qml`, the place's first page, handed
+its own `stackView` and nothing else: it reads the Live connection itself through the browse calls
+below, never through the classic page's model. One programme is `ProgrammePage.qml` and the Live
+player is `LivePlayerPage.qml`, both pushed on the same stack. They keep the classic pages' names
+(`objectName: "liveView"`, `"liveDetailsView"` and `"livePlayerView"`), so the sidebar lights
+"Live TV" for all three, the player takes the whole window (with the strip under the window's
+buttons black, as over a film), and the frame closes a player before it goes to another place.
+The classic look keeps `views/LiveView.qml`, `views/LiveDetailsView.qml`,
+`views/LivePlayerView.qml`, `views/LiveMpvSurface.qml` and `components/Live*.qml`, untouched.
+
+- **The roads between them.** A card opens its programme; the play button of a card on now, and
+  "Watch" on a programme, open the player with `{ stackView, providerId, itemKey,
+  streamOptionKey, title, listedEnd, provider, programme }` (`listedEnd` a number of milliseconds
+  or null). Back from the player ends the playback and leads to the page it was opened from; the
+  player's "Open the programme" pops back to that programme's page and reads it again, or takes
+  the player's place with it. The toolbar's Back pops a programme.
+- **The roads out.** "Connect <name>…" on Live TV and on a programme calls the frame's
+  `openAddon` with the add-on's id and, when it is known, the add-on's copy as a second value;
+  in the player the add-on's page is pushed over the player on the Live stack (the
+  frame's page source "addon"), and popped again when the add-on's account is connected, and the
+  player tries once more. "Open the add-on store" calls `frame.openStore()` with no filter; "Set
+  it up" for the VPN calls `frame.openSettingsAt("server.live-protect")`. Add-ons' "Open live TV"
+  calls `frame.openLive()`.
+- **The toolbar's refresh.** The frame draws one refresh button at the toolbar's right for the
+  page on top when that page offers `refreshShown`, `refreshBusy`, `refreshLabel` (its spoken
+  name) and `refreshNow()`: the button `liveRefreshButton` in its slot `liveRefreshSlot`, and the
+  spinner `liveRefreshBusy` in its place while the page reads. Live TV offers it in every state
+  but its first loading and signed out; its name is "Refresh Live streams".
+- **The keyboard.** `frame.openLive()` (the sidebar's "Live TV", Add-ons' "Open live TV" and
+  tools) gives the Live page on top the keyboard: Live TV, or one programme's page when the person
+  left from there. Live TV and a programme take it back when they come on top again while in
+  sight and hand it to the card or button that had it; the player takes it when it comes on top.
+  When the frame closes a player on the way out of a place (the film player or the Live player,
+  with or without a page over it), the page under it becomes the one on top in a place now out
+  of sight; the frame takes the keyboard out of that place, at once and again a moment later,
+  and leaves it on the frame itself, with nothing ringed, until a page or a click takes it.
+- **What the pages promise.** Live TV keeps its cards in a keyed list, changed in place, so a
+  read never rebuilds the grid, the scroll stays and the card under the pointer or the keyboard
+  stays that card. A card's key is what stays the same for one programme from read to read (the
+  add-on, the kind, the title, the second line and the start to the minute), because the server
+  seals a programme's key anew at every read; the newest sealed key is read at the press. It reads
+  again when it comes back into sight: with a list shown, when the list is older than 5 minutes;
+  with nothing to show (Live TV switched off, no add-on, nothing ready), at once. It reads every
+  5 minutes in sight, and at most once a minute when a card's listed start or end passes; only in
+  sight, one read at a time. The player's states come from the Live player's state and values, never from its status
+  text.
+- **Words.** `LiveText.qml` makes every word of Live TV and a programme, and is the one place that
+  turns the server's answers and codes into plain words (`reasonOf(error, doing, where)`);
+  `LivePlayerText.qml` makes the player's own words.
+
+Tests are `tests/qml/tst_GlasshouseLive*.qml`, `tst_GlasshouseProgramme*.qml`,
+`tst_LiveBrowseStandIn.qml` and `tst_LivePlayerStandIn.qml`, each also registered on its own with
+a limit fitting its run (`ctest -L live`). The frame's part is in `tst_GlasshouseFrame.qml`. The
+stand-ins `tests/qml/support/LiveBrowseStandIn.qml` (the Live connection's browse calls),
+`LiveAccountClient.qml` (the sign-in around it) and `LivePlayerStandIn.qml` (the Live player)
+are written from the C++ and follow its order of signals. The preview tool takes
+`--person-profile-id <uuid>`, kept with the sign-in as the app keeps the active profile's id.
+
+### Live TV's C++, corrected in both looks
+
+Two additions for the new pages and four corrections that reach the classic look too. Their tests
+are in `tests/LiveClientTests.cpp` (`c11-live-client`), `tests/LivePlayerTests.cpp`
+(`c20-live-player`) and `tests/AuthTransportTests.cpp` (`a13-auth-transport`).
+
+- **Browse calls, each tied to its own answer.** `liveApiClient.browseProviders(generation)`,
+  `browseCatalogs(generation)`, `browseCatalogItems(providerId, catalogId, filters, cursor,
+  limit, generation)` and `browseItem(providerId, itemKey, generation)` send exactly the requests
+  of the existing calls, by the same code, and return a request number at once (never 0). The
+  answer comes only on `browseAnswered(requestId, generation, kind, data)`, with `kind`
+  "providers", "catalogs", "page" or "item", never on the classic model's signals; a failure on
+  `requestFailed`, a cancellation on `requestCancelled`, and `cancel(id)` works on them. Bad input
+  fails one turn later, never inside the call. A page's generations start at
+  `browseGenerationStart` (2 to the 40th), above any the classic model uses, so neither ever takes
+  the other's answer.
+- **Why the app ended a playback.** `livePlayerController.closedReason` (with
+  `closedReasonChanged`) is "" until the app itself closes a playback, then one word:
+  `signInChanged` (the sign-in, the server, the profile or the person's rights changed under it),
+  `programmeEnded` (the stream ended near the programme's end) or `serverEnded` (the server said
+  the playback ended). It is set before the state changes, and emptied at the next start and
+  when the page stops or leaves the playback (`stop`, `routeExited`, `cancelRecovery`).
+- **A refusal in Live's network settings** is read in Live's own form of an error, so the failure
+  carries the server's code and sentence, never the raw answer. The classic block shows that
+  sentence.
+- **Live's network settings are emptied** (the status and its busy mark, with their change
+  signals) at a sign-out and at a change of server or profile, where the add-on lists are
+  emptied.
+- **Three codes the server sends are known**: `LIVE_CLEANUP_INCOMPLETE`, `LIVE_KEY_NOT_CONFIGURED`
+  and `LIVE_KEY_ROTATION_INCOMPLETE`. Only the words change; the player takes the same roads as
+  for a network fault where it meets the first, and tries no more and no less than before.
+- **The end of a playback reaches the server.** `apiClient` tells `signInEnding()` while the
+  sign-in that is ending can still be used (at a sign-out, a forgotten sign-in, a change of
+  profile), and the Live connection relays it and tells it itself before a change of its context
+  cancels anything. The player then sends the end at once with that sign-in, to the server the
+  playback was opened on, and goes quiet. Ends are handed to the network at once, in the order
+  they were made, and none is dropped while another is out; an end that cannot be sent is kept,
+  up to eight, and sent at the next chance, never under another sign-in. At a quit the app waits
+  for the ends out, at most 2 seconds (`finishBeforeQuit`). In the classic look the player now
+  stops at once at a sign-out or a change of server, profile or rights, instead of failing a
+  moment later.
 
 ## Building blocks for screens
 

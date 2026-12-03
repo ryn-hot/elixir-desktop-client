@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QSharedPointer>
+#include <QTimeZone>
 #include <QUrlQuery>
 #include <QUuid>
 
@@ -563,6 +564,11 @@ void eraseSessionToken(Live::SessionCreated *session) {
 
 void drainReply(QNetworkReply *reply,
                 const QSharedPointer<ResponseBuffer> &buffer) {
+  // A reply that was aborted (a cancelled request, an answer over the limit) is closed and has
+  // nothing left to read; reading it would only draw Qt's warning.
+  if (!reply->isOpen()) {
+    return;
+  }
   if (buffer->oversize) {
     reply->readAll();
     return;
@@ -575,6 +581,83 @@ void drainReply(QNetworkReply *reply,
     return;
   }
   buffer->bytes.append(chunk);
+}
+
+// The first generation a page may give the browse calls. The classic model counts its own
+// generations up from 1, one at a time, so it can never reach this one, and a cancellation of a
+// browse call can never be taken for one of the model's.
+constexpr quint64 kBrowseGenerationStart = quint64{1} << 40;
+
+// The notes every browse answer carries: whether it is an older copy, and each add-on's own
+// failure. A list's answer also says whether some add-ons did not answer.
+void addBrowseNotes(QVariantMap *data, const Live::ApiMeta &meta,
+                    const QList<Live::ApiError> &errors, bool withPartial) {
+  data->insert(QStringLiteral("stale"),
+               meta.cacheState == QStringLiteral("stale"));
+  if (withPartial) {
+    data->insert(QStringLiteral("partial"), meta.partial);
+  }
+  data->insert(QStringLiteral("errors"), Live::errorsToVariants(errors));
+}
+
+QVariant inSystemTime(const std::optional<QDateTime> &utc) {
+  return utc ? QVariant(utc->toTimeZone(QTimeZone::systemTimeZone()))
+             : QVariant();
+}
+
+// One programme under the names the classic model gives it: its own fields, the times under
+// the model's role names, and the times in this computer's own zone.
+QVariantMap browseItemMap(const Live::Item &item) {
+  QVariantMap result = item.toVariantMap();
+  result.insert(QStringLiteral("startsAtUtc"),
+                result.value(QStringLiteral("startsAt")));
+  result.insert(QStringLiteral("endsAtUtc"),
+                result.value(QStringLiteral("endsAt")));
+  result.insert(QStringLiteral("startsAtLocal"), inSystemTime(item.startsAtUtc));
+  result.insert(QStringLiteral("endsAtLocal"), inSystemTime(item.endsAtUtc));
+  return result;
+}
+
+QVariantMap browseProvidersData(const Live::ProvidersEnvelope &envelope) {
+  QVariantMap data{{QStringLiteral("providers"),
+                    Live::providersToVariants(envelope.data)}};
+  addBrowseNotes(&data, envelope.meta, envelope.errors, true);
+  return data;
+}
+
+QVariantMap browseCatalogsData(const Live::CatalogsEnvelope &envelope) {
+  QVariantMap data{{QStringLiteral("catalogs"),
+                    Live::catalogsToVariants(envelope.data)}};
+  addBrowseNotes(&data, envelope.meta, envelope.errors, true);
+  return data;
+}
+
+// The page's own add-on and list are given as the server sent them: whoever asked checks they
+// are the ones it asked for.
+QVariantMap browsePageData(const Live::CatalogPageEnvelope &envelope) {
+  QVariantList items;
+  items.reserve(envelope.items.size());
+  for (const Live::Item &item : envelope.items) {
+    items.append(browseItemMap(item));
+  }
+  QVariantMap data{
+      {QStringLiteral("providerId"), envelope.providerId},
+      {QStringLiteral("catalogId"), envelope.catalogId},
+      {QStringLiteral("items"), items},
+      {QStringLiteral("cursor"), envelope.nextCursor},
+      {QStringLiteral("hasMore"), !envelope.nextCursor.isEmpty()},
+  };
+  addBrowseNotes(&data, envelope.meta, envelope.errors, true);
+  return data;
+}
+
+QVariantMap browseItemData(const Live::ItemEnvelope &envelope) {
+  QVariantMap data{
+      {QStringLiteral("item"), browseItemMap(envelope.item)},
+      {QStringLiteral("streams"), Live::streamsToVariants(envelope.streams)},
+  };
+  addBrowseNotes(&data, envelope.meta, envelope.errors, false);
+  return data;
 }
 
 } // namespace
@@ -619,6 +702,8 @@ LiveApiClient::LiveApiClient(ApiClient *authClient,
   });
   connect(m_authClient, &ApiClient::authExpired, this,
           [this]() { cancelAll(); });
+  connect(m_authClient, &ApiClient::signInEnding, this,
+          &LiveApiClient::tellSignInEnding);
   connect(m_authClient, &QObject::destroyed, this, [this]() {
     m_authClient = nullptr;
     cancelAll();
@@ -660,11 +745,21 @@ quint64 LiveApiClient::listCatalogItems(const QString &providerId,
                                         const QVariantMap &filters,
                                         const QString &cursor, int limit,
                                         quint64 generation) {
+  return catalogItemsRequest(providerId, catalogId, filters, cursor, limit,
+                             generation, false);
+}
+
+quint64 LiveApiClient::catalogItemsRequest(const QString &providerId,
+                                           const QString &catalogId,
+                                           const QVariantMap &filters,
+                                           const QString &cursor, int limit,
+                                           quint64 generation, bool browse) {
   QString error;
   const QString endpoint = endpointForCatalogPage(
       providerId, catalogId, filters, cursor, limit, &error);
   const quint64 requestId =
-      enqueue(RequestKind::CatalogPage, endpoint, generation);
+      enqueue(RequestKind::CatalogPage, endpoint, generation,
+              QByteArrayLiteral("GET"), {}, {}, {}, {}, {}, {}, browse);
   if (!error.isEmpty()) {
     QMetaObject::invokeMethod(
         this,
@@ -682,6 +777,12 @@ quint64 LiveApiClient::listCatalogItems(const QString &providerId,
 
 quint64 LiveApiClient::getItem(const QString &providerId,
                                const QString &itemKey, quint64 generation) {
+  return itemRequest(providerId, itemKey, generation, false);
+}
+
+quint64 LiveApiClient::itemRequest(const QString &providerId,
+                                   const QString &itemKey, quint64 generation,
+                                   bool browse) {
   static const QRegularExpression opaque(
       QStringLiteral("^[A-Za-z0-9._~-]{16,2048}$"));
   QString endpoint;
@@ -695,7 +796,9 @@ quint64 LiveApiClient::getItem(const QString &providerId,
         QStringLiteral("/api/v1/live/items/%1/%2")
             .arg(encodePathSegment(providerId), encodePathSegment(itemKey));
   }
-  const quint64 requestId = enqueue(RequestKind::Item, endpoint, generation);
+  const quint64 requestId =
+      enqueue(RequestKind::Item, endpoint, generation, QByteArrayLiteral("GET"),
+              {}, {}, {}, {}, {}, {}, browse);
   if (!error.isEmpty()) {
     QMetaObject::invokeMethod(
         this,
@@ -709,6 +812,36 @@ quint64 LiveApiClient::getItem(const QString &providerId,
         Qt::QueuedConnection);
   }
   return requestId;
+}
+
+quint64 LiveApiClient::browseProviders(quint64 generation) {
+  return enqueue(RequestKind::Providers,
+                 QStringLiteral("/api/v1/live/providers"), generation,
+                 QByteArrayLiteral("GET"), {}, {}, {}, {}, {}, {}, true);
+}
+
+quint64 LiveApiClient::browseCatalogs(quint64 generation) {
+  return enqueue(RequestKind::Catalogs, QStringLiteral("/api/v1/live/catalogs"),
+                 generation, QByteArrayLiteral("GET"), {}, {}, {}, {}, {}, {},
+                 true);
+}
+
+quint64 LiveApiClient::browseCatalogItems(const QString &providerId,
+                                          const QString &catalogId,
+                                          const QVariantMap &filters,
+                                          const QString &cursor, int limit,
+                                          quint64 generation) {
+  return catalogItemsRequest(providerId, catalogId, filters, cursor, limit,
+                             generation, true);
+}
+
+quint64 LiveApiClient::browseItem(const QString &providerId,
+                                  const QString &itemKey, quint64 generation) {
+  return itemRequest(providerId, itemKey, generation, true);
+}
+
+quint64 LiveApiClient::browseGenerationStart() const {
+  return kBrowseGenerationStart;
 }
 
 quint64 LiveApiClient::createSession(const QString &providerId,
@@ -1139,6 +1272,11 @@ void LiveApiClient::cancel(quint64 requestId) {
 void LiveApiClient::cancelAll() {
   const QList<quint64> requestIds = m_generations.keys();
   for (const quint64 requestId : requestIds) {
+    // An end already on its way was sent with the sign-in and to the server of the playback it
+    // ends; it is let finish. cancel() by hand still stops it.
+    if (m_endsOnTheWay.contains(requestId) && m_replies.value(requestId)) {
+      continue;
+    }
     cancel(requestId);
   }
 }
@@ -1148,7 +1286,7 @@ quint64 LiveApiClient::enqueue(RequestKind kind, const QString &endpoint,
                                QByteArray body, QByteArray idempotencyKey,
                                QString sessionId, QString adminOperation,
                                QString adminSubjectId,
-                               QString adminSecondaryId) {
+                               QString adminSecondaryId, bool browse) {
   const quint64 id = m_nextRequestId++;
   m_generations.insert(id, generation);
   Request request{id,
@@ -1162,7 +1300,10 @@ quint64 LiveApiClient::enqueue(RequestKind kind, const QString &endpoint,
                   std::move(sessionId),
                   std::move(adminOperation),
                   std::move(adminSubjectId),
-                  std::move(adminSecondaryId)};
+                  std::move(adminSecondaryId),
+                  browse,
+                  {},
+                  false};
   if (endpoint.isEmpty()) {
     return id;
   }
@@ -1191,7 +1332,7 @@ quint64 LiveApiClient::enqueue(RequestKind kind, const QString &endpoint,
     return id;
   }
   if (m_authClient->hasRefreshToken() &&
-      m_authClient->accessTokenNearExpiry()) {
+      m_authClient->accessTokenNearExpiry() && !m_tellingSignInEnding) {
     queueForAuthRefresh(std::move(request));
   } else {
     dispatch(std::move(request));
@@ -1234,6 +1375,8 @@ void LiveApiClient::dispatch(Request request) {
       m_cancelled.contains(request.id)) {
     return;
   }
+  request.contextKey = m_authContextKey;
+  request.atSignInEnding = m_tellingSignInEnding;
   QUrl base(m_authClient->baseUrl());
   const QString scheme = base.scheme().toLower();
   if (!base.isValid() ||
@@ -1306,6 +1449,9 @@ void LiveApiClient::dispatch(Request request) {
     return;
   }
   m_replies.insert(request.id, reply);
+  if (request.kind == RequestKind::SessionEnd) {
+    m_endsOnTheWay.insert(request.id);
+  }
   const auto buffer = QSharedPointer<ResponseBuffer>::create();
   const auto enforceDeclaredSize = [reply, buffer]() {
     bool valid = false;
@@ -1324,6 +1470,7 @@ void LiveApiClient::dispatch(Request request) {
           [this, reply, request, buffer]() {
             drainReply(reply, buffer);
             m_replies.remove(request.id);
+            m_endsOnTheWay.remove(request.id);
             complete(reply, request, buffer->bytes, buffer->oversize);
             reply->deleteLater();
           });
@@ -1386,8 +1533,17 @@ void LiveApiClient::complete(QNetworkReply *reply, const Request &request,
   }
   const int status =
       reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+  // An end sent under a sign-in context that has since changed is not sent again after a
+  // renewal: it would go under another person's or profile's sign-in. Nor one sent as a sign-in
+  // ended or as the app quit (the last word under that sign-in), or when nobody is signed in any
+  // more: a renewal then could sign the person back in, or be lost before it is stored.
+  // Its refusal stands, and the player keeps the end for the next chance.
+  const bool endOfAnotherContext =
+      request.kind == RequestKind::SessionEnd &&
+      (request.contextKey != m_authContextKey || request.atSignInEnding ||
+       (m_authClient && m_authClient->authToken().isEmpty()));
   if (status == 401 && request.authRetryCount == 0 && m_authClient &&
-      m_authClient->hasRefreshToken()) {
+      m_authClient->hasRefreshToken() && !endOfAnotherContext) {
     Request retry = request;
     retry.authRetryCount = 1;
     queueForAuthRefresh(std::move(retry));
@@ -1448,7 +1604,13 @@ void LiveApiClient::complete(QNetworkReply *reply, const Request &request,
     auto parsed = Live::parseProviders(document);
     if (parsed) {
       m_generations.remove(request.id);
-      emit providersReceived(request.id, request.generation, *parsed.value);
+      if (request.browse) {
+        emit browseAnswered(request.id, request.generation,
+                            QStringLiteral("providers"),
+                            browseProvidersData(*parsed.value));
+      } else {
+        emit providersReceived(request.id, request.generation, *parsed.value);
+      }
       return;
     }
     contractError = parsed.error;
@@ -1458,7 +1620,13 @@ void LiveApiClient::complete(QNetworkReply *reply, const Request &request,
     auto parsed = Live::parseCatalogs(document);
     if (parsed) {
       m_generations.remove(request.id);
-      emit catalogsReceived(request.id, request.generation, *parsed.value);
+      if (request.browse) {
+        emit browseAnswered(request.id, request.generation,
+                            QStringLiteral("catalogs"),
+                            browseCatalogsData(*parsed.value));
+      } else {
+        emit catalogsReceived(request.id, request.generation, *parsed.value);
+      }
       return;
     }
     contractError = parsed.error;
@@ -1468,7 +1636,13 @@ void LiveApiClient::complete(QNetworkReply *reply, const Request &request,
     auto parsed = Live::parseCatalogPage(document);
     if (parsed) {
       m_generations.remove(request.id);
-      emit catalogPageReceived(request.id, request.generation, *parsed.value);
+      if (request.browse) {
+        emit browseAnswered(request.id, request.generation,
+                            QStringLiteral("page"),
+                            browsePageData(*parsed.value));
+      } else {
+        emit catalogPageReceived(request.id, request.generation, *parsed.value);
+      }
       return;
     }
     contractError = parsed.error;
@@ -1478,7 +1652,13 @@ void LiveApiClient::complete(QNetworkReply *reply, const Request &request,
     auto parsed = Live::parseItem(document);
     if (parsed) {
       m_generations.remove(request.id);
-      emit itemReceived(request.id, request.generation, *parsed.value);
+      if (request.browse) {
+        emit browseAnswered(request.id, request.generation,
+                            QStringLiteral("item"),
+                            browseItemData(*parsed.value));
+      } else {
+        emit itemReceived(request.id, request.generation, *parsed.value);
+      }
       return;
     }
     contractError = parsed.error;
@@ -1559,9 +1739,27 @@ void LiveApiClient::authContextChanged() {
   if (next == m_authContextKey) {
     return;
   }
-  cancelAll();
+  // The context in force is the new one from here: an end sent below goes with the sign-in now in
+  // force and is never sent again under a later one.
   m_authContextKey = next;
+  // Before anything of the change is cancelled, so that a playback is closed, and its end sent,
+  // by the player itself rather than failed by a cancellation.
+  tellSignInEnding();
+  cancelAll();
   emit authContextInvalidated();
+}
+
+void LiveApiClient::tellSignInEnding() {
+  sendAsLastWordOfSignIn([this]() { emit signInEnding(); });
+}
+
+void LiveApiClient::sendAsLastWordOfSignIn(const std::function<void()> &work) {
+  const bool wasTelling = m_tellingSignInEnding;
+  m_tellingSignInEnding = true;
+  if (work) {
+    work();
+  }
+  m_tellingSignInEnding = wasTelling;
 }
 
 QString LiveApiClient::authContextKey() const {

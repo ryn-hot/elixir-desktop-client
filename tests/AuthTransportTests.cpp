@@ -6563,6 +6563,306 @@ private slots:
         QCOMPARE(client.marketplaceInstallationLastGoodAt(), qint64(0));
     }
 
+    // ---- Live's network settings: a refusal in Live's own form, and emptied with the sign-in ----
+
+    void a_refusal_of_lives_network_settings_says_the_servers_words() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        int puts = 0;
+        server.setHandler([&puts](const HttpRequest &request) -> HttpResponse {
+            if (request.path != "/api/v1/live/admin/egress") {
+                return {404, R"({"message":"not found"})", 0};
+            }
+            if (request.method == "GET") {
+                return {404, liveRefusal("LIVE_PROVIDER_NOT_FOUND", "The Live resource was not found.", false), 0};
+            }
+            ++puts;
+            if (puts == 1) {
+                return {403, liveRefusal("LIVE_CAPABILITY_REQUIRED",
+                                         "Only an authorized home owner may manage Live destination rules.", false), 0};
+            }
+            return {409, liveRefusal("LIVE_SESSION_CONFLICT",
+                                     "The Live egress policy changed. Refresh and retry.", true), 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("live-admin-access"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+
+        client.fetchLiveEgressStatus();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QCOMPARE(failed.first().at(0).toString(), QStringLiteral("/api/v1/live/admin/egress"));
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("The Live resource was not found."));
+        QCOMPARE(detailed.count(), 1);
+        QVariantMap error = detailed.first().at(1).toMap();
+        QCOMPARE(error.value("endpoint").toString(), QStringLiteral("/api/v1/live/admin/egress"));
+        QCOMPARE(error.value("status").toInt(), 404);
+        QCOMPARE(error.value("code").toString(), QStringLiteral("LIVE_PROVIDER_NOT_FOUND"));
+        QCOMPARE(error.value("message").toString(), QStringLiteral("The Live resource was not found."));
+        QCOMPARE(error.value("retryable"), QVariant(false));
+        QVERIFY(!error.contains("rawText"));
+        QVERIFY(!client.liveEgressLoading());
+
+        client.updateLiveEgressPolicy(QStringLiteral("server_default"), QString(),
+                                      QStringLiteral("off"), QString(), false, 7);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, 5000);
+        QCOMPARE(failed.at(1).at(1).toString(),
+                 QStringLiteral("Only an authorized home owner may manage Live destination rules."));
+        error = detailed.at(1).at(1).toMap();
+        QCOMPARE(error.value("status").toInt(), 403);
+        QCOMPARE(error.value("code").toString(), QStringLiteral("LIVE_CAPABILITY_REQUIRED"));
+        QVERIFY(!error.contains("rawText"));
+
+        client.updateLiveEgressPolicy(QStringLiteral("server_default"), QString(),
+                                      QStringLiteral("off"), QString(), false, 7);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 3, 5000);
+        QCOMPARE(failed.at(2).at(1).toString(),
+                 QStringLiteral("The Live egress policy changed. Refresh and retry."));
+        error = detailed.at(2).at(1).toMap();
+        QCOMPARE(error.value("status").toInt(), 409);
+        QCOMPARE(error.value("code").toString(), QStringLiteral("LIVE_SESSION_CONFLICT"));
+        QCOMPARE(error.value("retryable"), QVariant(true));
+        QVERIFY(!error.contains("rawText"));
+        QVERIFY(!client.liveEgressLoading());
+        QCOMPARE(expired.count(), 0);
+        QCOMPARE(client.authToken(), QStringLiteral("live-admin-access"));
+    }
+
+    void lives_form_is_read_only_on_lives_routes() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray body = liveRefusal("LIVE_INTERNAL_ERROR", "Something broke.", true);
+        server.setHandler([body](const HttpRequest &) -> HttpResponse { return {500, body, 0}; });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+
+        client.fetchLibrary();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        const QVariantMap error = detailed.first().at(1).toMap();
+        QCOMPARE(error.value("rawText").toString(), QString::fromUtf8(body));
+        QCOMPARE(error.value("message").toString(), QString::fromUtf8(body));
+        QVERIFY(!error.contains("code"));
+    }
+
+    void a_live_refusal_that_ends_the_sign_in_says_the_servers_words() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &) -> HttpResponse {
+            return {401, liveRefusal("LIVE_AUTH_REQUIRED", "Account authentication is required.", false), 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+
+        client.fetchLiveEgressStatus();
+        QTRY_COMPARE_WITH_TIMEOUT(expired.count(), 1, 5000);
+        QCOMPARE(expired.first().at(0).toString(), QStringLiteral("Account authentication is required."));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("Account authentication is required."));
+        QVERIFY(client.authToken().isEmpty());
+        QVERIFY(!client.liveEgressLoading());
+    }
+
+    void lives_network_settings_are_emptied_at_a_sign_out() {
+        checkLiveNetworkSettingsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            QSignalSpy done(&client, &ApiClient::logoutCompleted);
+            client.logout();
+            QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        });
+    }
+
+    void lives_network_settings_are_emptied_at_a_sign_out_that_tells_the_server() {
+        checkLiveNetworkSettingsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+            client.signOutTellingServer(5000);
+            QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        });
+    }
+
+    void lives_network_settings_are_emptied_at_a_change_of_server() {
+        checkLiveNetworkSettingsEmptiedBy([](ApiClient &client, FakeHttpServer &elsewhere) {
+            client.setBaseUrl(elsewhere.baseUrl());
+        });
+    }
+
+    void lives_network_settings_are_emptied_when_the_sign_in_is_forgotten() {
+        checkLiveNetworkSettingsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            client.setAuthToken(QString());
+        });
+    }
+
+    void lives_network_settings_are_emptied_at_a_change_of_profile() {
+        checkLiveNetworkSettingsEmptiedBy([](ApiClient &client, FakeHttpServer &) {
+            QSignalSpy selected(&client, &ApiClient::profileSelected);
+            client.selectProfile(kSecondProfileId, QString());
+            QTRY_COMPARE_WITH_TIMEOUT(selected.count(), 1, 5000);
+        });
+    }
+
+    void lives_network_settings_busy_mark_is_not_left_on_by_a_change_of_server() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path == "/api/v1/live/admin/egress") {
+                return {200, jsonBody(QJsonObject{{"data", liveEgressStatusValue()}}), 3000};
+            }
+            return {404, R"({"message":"not found"})", 0};
+        });
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy busy(&client, &ApiClient::liveEgressLoadingChanged);
+
+        client.fetchLiveEgressStatus();
+        QVERIFY(client.liveEgressLoading());
+        QTRY_COMPARE_WITH_TIMEOUT(server.countPath("/api/v1/live/admin/egress"), 1, 5000);
+        client.setBaseUrl(elsewhere.baseUrl());
+        QVERIFY(!client.liveEgressLoading());
+        QCOMPARE(busy.count(), 2);
+        QVERIFY(client.liveEgressStatus().isEmpty());
+        QCOMPARE(elsewhere.requests().size(), 0);
+    }
+
+    void a_read_of_lives_network_settings_asked_for_while_they_empty_is_not_sent() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(liveEgressAnswer);
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.fetchLiveEgressStatus();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.liveEgressStatus().isEmpty(), 5000);
+        // What a page that reads the settings again whenever they change would do.
+        QObject::connect(&client, &ApiClient::liveEgressChanged, &client,
+                         [&client]() { client.fetchLiveEgressStatus(); });
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+        QSignalSpy expired(&client, &ApiClient::authExpired);
+
+        client.setAuthToken(QString());
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), QStringLiteral("/api/v1/live/admin/egress"));
+        QCOMPARE(failed.first().at(1).toString(), QStringLiteral("Signed out."));
+        QCOMPARE(detailed.first().at(1).toMap().value("code").toString(),
+                 QStringLiteral("auth_context_transition"));
+        QVERIFY(!client.liveEgressLoading());
+        QVERIFY(client.liveEgressStatus().isEmpty());
+        QTest::qWait(200);
+        QCOMPARE(server.countPath("/api/v1/live/admin/egress"), 1);
+        QCOMPARE(expired.count(), 0);
+    }
+
+    void empty_network_settings_tell_nothing_at_a_sign_out() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(liveEgressAnswer);
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("owner-access"));
+        QStringList *told = recordLiveEgressSignals(client);
+        QSignalSpy done(&client, &ApiClient::logoutCompleted);
+        client.logout();
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QCOMPARE(*told, QStringList{QStringLiteral("authTokenChanged")});
+    }
+
+    // ---- the sign-in that is ending, told while it still holds ----
+
+    void the_sign_in_ending_is_told_while_the_sign_in_still_holds_data() {
+        QTest::addColumn<QString>("road");
+        QTest::addColumn<int>("atOnce");
+        QTest::addColumn<int>("inAll");
+        // logout() tells at its start and again when the server's answer clears the sign-in.
+        QTest::newRow("logout") << QStringLiteral("logout") << 1 << 2;
+        QTest::newRow("signOutTellingServer") << QStringLiteral("signOutTellingServer") << 1 << 1;
+        QTest::newRow("setBaseUrl") << QStringLiteral("setBaseUrl") << 1 << 1;
+        QTest::newRow("setAuthToken") << QStringLiteral("setAuthToken") << 1 << 1;
+        QTest::newRow("selectProfile") << QStringLiteral("selectProfile") << 1 << 1;
+    }
+
+    void the_sign_in_ending_is_told_while_the_sign_in_still_holds() {
+        QFETCH(QString, road);
+        QFETCH(int, atOnce);
+        QFETCH(int, inAll);
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(addOnSlotsAnswer);
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QStringList seen;
+        QObject::connect(&client, &ApiClient::signInEnding, &client, [&client, &seen]() {
+            seen.append(client.authToken() + QStringLiteral(" ") + client.baseUrl());
+        });
+        QSignalSpy logoutDone(&client, &ApiClient::logoutCompleted);
+        QSignalSpy told(&client, &ApiClient::serverToldOfSignOut);
+        QSignalSpy selected(&client, &ApiClient::profileSelected);
+
+        if (road == QStringLiteral("logout")) {
+            client.logout();
+        } else if (road == QStringLiteral("signOutTellingServer")) {
+            client.signOutTellingServer(5000);
+        } else if (road == QStringLiteral("setBaseUrl")) {
+            client.setBaseUrl(elsewhere.baseUrl());
+        } else if (road == QStringLiteral("setAuthToken")) {
+            client.setAuthToken(QString());
+        } else {
+            client.selectProfile(kSecondProfileId, QString());
+        }
+        QCOMPARE(int(seen.size()), atOnce);
+        if (road == QStringLiteral("logout")) {
+            QTRY_COMPARE_WITH_TIMEOUT(logoutDone.count(), 1, 5000);
+        } else if (road == QStringLiteral("signOutTellingServer")) {
+            QTRY_COMPARE_WITH_TIMEOUT(told.count(), 1, 5000);
+        } else if (road == QStringLiteral("selectProfile")) {
+            QTRY_COMPARE_WITH_TIMEOUT(selected.count(), 1, 5000);
+        }
+        QCOMPARE(int(seen.size()), inAll);
+        const QString holding = QStringLiteral("access-1 ") + server.baseUrl();
+        for (const QString &moment : std::as_const(seen)) {
+            QCOMPARE(moment, holding);
+        }
+    }
+
+    void the_sign_in_ending_is_not_told_when_nobody_is_signed_in() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(addOnSlotsAnswer);
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        QSignalSpy ending(&client, &ApiClient::signInEnding);
+        QSignalSpy logoutDone(&client, &ApiClient::logoutCompleted);
+
+        client.setAuthToken(QString());
+        client.logout();
+        client.signOutTellingServer(1000);
+        client.setBaseUrl(elsewhere.baseUrl());
+        QTRY_COMPARE_WITH_TIMEOUT(logoutDone.count(), 2, 5000);
+        QCOMPARE(ending.count(), 0);
+        // A new sign-in or a renewed one is not an ending either.
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAuthToken(QStringLiteral("access-2"));
+        QCOMPARE(ending.count(), 0);
+    }
+
 private:
     // Fills every store slot and leaves a page's check of the install out, makes one page ask for
     // a read of the install from the first install signal it hears, another from the first view
@@ -6712,6 +7012,87 @@ private:
             QVERIFY(client.extensionsStatusItems().isEmpty());
             QVERIFY(client.extensionControlSurface().isEmpty());
             QVERIFY(client.extensionsInstalled().isEmpty());
+        }
+    }
+
+    static QByteArray liveRefusal(const char *code, const char *message, bool retryable) {
+        return jsonBody(QJsonObject{
+            {"data", QJsonValue::Null},
+            {"meta", QJsonObject{
+                {"requestId", "c0206f86-88ee-44b3-9ef9-a89c20149fb7"},
+                {"generatedAt", "2026-12-02T10:00:00Z"},
+                {"cacheState", "none"},
+                {"partial", false},
+            }},
+            {"errors", QJsonArray{QJsonObject{
+                {"code", code},
+                {"message", message},
+                {"retryable", retryable},
+            }}},
+        });
+    }
+
+    static QJsonObject liveEgressStatusValue() {
+        return {
+            {"enabled", true},
+            {"ready", true},
+            {"activeBindings", 1},
+            {"availableCapacity", 4},
+            {"defaultPolicy", QJsonObject{{"mode", "off"}, {"policyId", QJsonValue::Null}, {"allowFallback", false}}},
+            {"profiles", QJsonArray{}},
+            {"assignments", QJsonArray{}},
+        };
+    }
+
+    // Live's network settings for the owner, and every other answer as the add-on slot tests give it.
+    static HttpResponse liveEgressAnswer(const HttpRequest &request) {
+        if (request.path == "/api/v1/live/admin/egress" && request.method == "GET") {
+            return {200, jsonBody(QJsonObject{{"data", liveEgressStatusValue()}}), 0};
+        }
+        return addOnSlotsAnswer(request);
+    }
+
+    // The names of Live's network-settings signals and of authTokenChanged, in the order they came.
+    static QStringList *recordLiveEgressSignals(ApiClient &client) {
+        auto *names = new QStringList;
+        const auto note = [&client, names](auto signal, const char *name) {
+            QObject::connect(&client, signal, &client, [names, name]() { names->append(QString::fromLatin1(name)); });
+        };
+        note(&ApiClient::liveEgressChanged, "liveEgressChanged");
+        note(&ApiClient::liveEgressLoadingChanged, "liveEgressLoadingChanged");
+        note(&ApiClient::authTokenChanged, "authTokenChanged");
+        QObject::connect(&client, &QObject::destroyed, [names]() { delete names; });
+        return names;
+    }
+
+    // Fills Live's network settings by one read, takes `road`, and checks that they are empty
+    // afterwards, told once, and told before authTokenChanged where that is told.
+    void checkLiveNetworkSettingsEmptiedBy(const std::function<void(ApiClient &, FakeHttpServer &)> &road) {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler(liveEgressAnswer);
+        FakeHttpServer elsewhere;
+        QVERIFY(elsewhere.start());
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        client.fetchLiveEgressStatus();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.liveEgressStatus().isEmpty(), 5000);
+        QVERIFY(!client.liveEgressLoading());
+        const QStringList *told = recordLiveEgressSignals(client);
+
+        road(client, elsewhere);
+        if (QTest::currentTestFailed()) {
+            return;
+        }
+        QVERIFY(client.liveEgressStatus().isEmpty());
+        QVERIFY(!client.liveEgressLoading());
+        QCOMPARE(int(told->count(QStringLiteral("liveEgressChanged"))), 1);
+        QCOMPARE(int(told->count(QStringLiteral("liveEgressLoadingChanged"))), 0);
+        const qsizetype tokenAt = told->indexOf(QStringLiteral("authTokenChanged"));
+        if (tokenAt >= 0) {
+            QVERIFY(told->indexOf(QStringLiteral("liveEgressChanged")) < tokenAt);
         }
     }
 

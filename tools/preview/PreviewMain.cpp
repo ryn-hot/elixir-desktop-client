@@ -72,6 +72,9 @@
 //                   Each expression is worked out once the step has settled, just before its
 //                   picture, and its value is saved under "recorded" in the step's result: a
 //                   scroll position, a count, anything that turns into JSON.
+//   --person-profile-id  the id (a UUID) of the sample person's active profile, kept with the
+//                   sign-in for this server as the app keeps it at sign-in. Pages that act for
+//                   one's own profile read it. Not with --signed-out.
 //   --stay          keep the app open after the plan has run.
 //   --size          window size for the plan, for example 1280x720.
 
@@ -1292,6 +1295,7 @@ int main(int argc, char *argv[]) {
   QString personName;
   QString personType;
   QStringList personCapabilities;
+  QString personProfileId;
   for (int i = 1; i < argc; ++i) {
     const QByteArray argument(argv[i]);
     const bool hasValue = i + 1 < argc;
@@ -1367,11 +1371,19 @@ int main(int argc, char *argv[]) {
         return fail("--person-capabilities must be words joined by commas");
       }
       personCapabilities = list.split(',', Qt::SkipEmptyParts);
+    } else if (argument == "--person-profile-id" && hasValue) {
+      static const QRegularExpression uuid(QStringLiteral(
+          "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
+      personProfileId = QString::fromLatin1(argv[++i]);
+      if (!uuid.match(personProfileId).hasMatch()) {
+        return fail("--person-profile-id must be a UUID, written as 8-4-4-4-12 hexadecimal digits");
+      }
     } else {
       std::fprintf(stderr,
                    "usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] "
                    "[--signed-out | --kept-sign-in KEY] [--email EMAIL] [--look classic|glasshouse] "
                    "[--person-role ROLE --person-capabilities A,B --person-name NAME --person-type TYPE] "
+                   "[--person-profile-id UUID] "
                    "[--home-server NAME=127.0.0.1:PORT ... [--home-servers-after MS]] "
                    "[--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]\n"
                    "Start it through docs/client-contract/standin/preview.py.\n");
@@ -1480,17 +1492,23 @@ int main(int argc, char *argv[]) {
       // Where the app keeps the email of the last sign-in (kEmailKey in SessionManager.cpp).
       preferences.setValue("session/email", g.email);
     }
+    // Where the app keeps what it learned at sign-in, for this server.
+    const QString account = credentialAccountForServer(serverText);
+    const auto key = [&account](const char *name) {
+      return QStringLiteral("session/accounts/%1/%2").arg(account, QLatin1String(name));
+    };
     if (!g.signedOut && !personRole.isEmpty()) {
-      // Where the app keeps what it learned at sign-in, for this server.
-      const QString account = credentialAccountForServer(serverText);
-      const auto key = [&account](const char *name) {
-        return QStringLiteral("session/accounts/%1/%2").arg(account, QLatin1String(name));
-      };
       preferences.setValue(key("homeRole"), personRole);
       preferences.setValue(key("capabilities"), personCapabilities);
       preferences.setValue(key("capabilityRevision"), 1);
       preferences.setValue(key("activeProfileName"), personName);
       preferences.setValue(key("activeProfileType"), personType);
+    }
+    if (!g.signedOut && !personProfileId.isEmpty()) {
+      // Only the profile's id. The account's own sign-in id and the home's id are left out: the
+      // app refuses a renewal whose ids differ from the kept ones, and the stand-in answers one
+      // person's ids whoever is signed in, so keeping them could sign another person out.
+      preferences.setValue(key("activeProfileId"), personProfileId);
     }
     preferences.sync();
     if (preferences.status() != QSettings::NoError) {

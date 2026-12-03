@@ -1091,4 +1091,136 @@ TestCase {
         compare(findChild(row, "statusWord").text, "Needs you")
         compare(findChild(row, "listRowStatus").ink, Glasshouse.Tokens.orange)
     }
+
+    // ---- a menu row that cannot be picked, with a quiet line saying why ----
+
+    Component {
+        id: greyedSelectComponent
+        Glasshouse.Select {
+            x: 40; y: 40; width: 200
+            options: [{ value: "one", label: "Local Channels" }, { value: "two", label: "Night Sports" },
+                      { value: "three", label: "City Feeds" }]
+            value: "one"
+            notes: ["", "Needs its account connected", ""]
+            disabledRows: [1]
+        }
+    }
+    function sameColour(a, b) {
+        return Math.abs(a.r - b.r) < 0.01 && Math.abs(a.g - b.g) < 0.01 && Math.abs(a.b - b.b) < 0.01 && Math.abs(a.a - b.a) < 0.01
+    }
+    function menuRows(panel) {
+        var rows = []
+        function walk(item) {
+            if (item.objectName === "menuOption") { rows.push(item); return }
+            for (var i = 0; i < item.children.length; ++i) walk(item.children[i])
+        }
+        walk(panel)
+        rows.sort(function(a, b) { return a.index - b.index })
+        return rows
+    }
+
+    function test_a_menu_row_can_carry_a_quiet_note() {
+        var select = make(greyedSelectComponent)
+        select.openMenu()
+        tryVerify(function() { return select.open })
+        var panel = findPanel(select)
+        var rows = menuRows(panel)
+        compare(rows.length, 3)
+        var note = findChild(rows[1], "menuOptionNote")
+        verify(note !== null && note.visible, "the greyed row says why")
+        compare(note.text, "Needs its account connected")
+        verify(sameColour(note.color, Glasshouse.Tokens.text3))
+        verify(!findChild(rows[0], "menuOptionNote").visible, "a row without a note has no second line")
+        verify(rows[1].height > rows[0].height, "a row with a note is taller")
+        verify(panel.implicitWidth >= Math.ceil(note.implicitWidth) + 27, "the note fits the menu")
+        keyClick(Qt.Key_Escape)
+        tryVerify(function() { return !select.menuShowing })
+    }
+
+    function test_a_disabled_menu_row_is_greyed_and_cannot_be_picked() {
+        var select = make(greyedSelectComponent)
+        watch(select, "picked")
+        select.forceActiveFocus()
+        keyClick(Qt.Key_Down)
+        tryVerify(function() { return select.open })
+        var panel = findPanel(select)
+        var rows = menuRows(panel)
+        verify(sameColour(findChild(rows[1], "menuOptionText").color, Glasshouse.Tokens.text3))
+        verify(sameColour(findChild(rows[0], "menuOptionText").color, Qt.rgba(1, 1, 1, 1)))   // the ticked row is lit
+        // the pointer cannot pick it, nor light it
+        mouseMove(rows[1], 40, 10)
+        verify(panel.hoveredIndex !== 1, "a greyed row is never lit")
+        mouseClick(rows[1], 40, 10)
+        compare(spy.count, 0)
+        // the keys step over it
+        if (!select.open) {
+            tryVerify(function() { return !select.menuShowing })
+            select.forceActiveFocus()
+            keyClick(Qt.Key_Down)
+            tryVerify(function() { return select.open })
+            panel = findPanel(select)
+        }
+        panel.hoveredIndex = 0
+        keyClick(Qt.Key_Down)
+        compare(panel.hoveredIndex, 2)
+        keyClick(Qt.Key_Up)
+        compare(panel.hoveredIndex, 0)
+        panel.hoveredIndex = 1                               // even when it is lit by force
+        keyClick(Qt.Key_Return)
+        compare(spy.count, 0)
+        panel.picked(1)                                      // a pick told by hand is let through: the
+        compare(spy.count, 1)                                // panel only keeps the person from it
+        tryVerify(function() { return !select.open })
+        // a menu with no greyed rows is as it was
+        var plain = make(selectComponent, { y: 300 })
+        plain.openMenu()
+        tryVerify(function() { return plain.open })
+        var plainRows = menuRows(findPanel(plain))
+        compare(plainRows[1].height, 28)
+        verify(sameColour(findChild(plainRows[1], "menuOptionText").color, Glasshouse.Tokens.text))
+        plain.closeMenu()
+        tryVerify(function() { return !plain.menuShowing })
+    }
+
+    function test_a_press_on_a_greyed_menu_row_leaves_the_menu_open() {
+        var select = make(greyedSelectComponent)
+        watch(select, "picked")
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        var panel = findPanel(select)
+        tryCompare(panel, "opacity", 1)
+        mouseClick(menuRows(panel)[1], 40, 10)
+        wait(50)
+        verify(select.open, "the menu is still open")
+        compare(spy.count, 0, "and nothing was picked")
+        // a press on another row still picks it and closes the menu
+        mouseClick(menuRows(panel)[2], 40, 10)
+        compare(spy.count, 1)
+        tryVerify(function() { return !select.menuShowing })
+    }
+
+    function test_a_menu_lines_up_with_the_edge_it_is_given() {
+        // as it always was: the menu's right edge on the button's, and a choice made with the
+        // pointer leaves the keyboard where it was
+        var plain = make(selectComponent, { x: 300, width: 120 })
+        mouseClick(plain)
+        tryVerify(function() { return plain.open })
+        var panel = findPanel(plain)
+        tryCompare(panel, "opacity", 1)
+        verify(panel.width > plain.width)
+        compare(Math.round(panel.mapToItem(null, panel.width, 0).x), Math.round(plain.mapToItem(null, plain.width, 0).x))
+        mouseClick(host, 600, 500)
+        tryVerify(function() { return !plain.menuShowing })
+        verify(!plain.activeFocus, "the pointer's choice leaves the keyboard alone")
+        // from the left edge, and the keyboard back on the button however the menu closed
+        var left = make(selectComponent, { y: 300, width: 120, menuEdge: "left", keyboardBack: true })
+        mouseClick(left)
+        tryVerify(function() { return left.open })
+        panel = findPanel(left)
+        tryCompare(panel, "opacity", 1)
+        compare(Math.round(panel.mapToItem(null, 0, 0).x), Math.round(left.mapToItem(null, 0, 0).x))
+        mouseClick(host, 600, 500)
+        tryVerify(function() { return !left.menuShowing })
+        verify(left.activeFocus, "the button has the keyboard again")
+    }
 }

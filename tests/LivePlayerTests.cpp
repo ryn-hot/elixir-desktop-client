@@ -5,9 +5,11 @@
 #include "live/LiveApiClient.h"
 #include "live/LiveTypes.h"
 #include "support/DeterministicScheduler.h"
+#include "support/LocalHttpServer.h"
 #include "support/ScriptedNetworkAccessManager.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -272,6 +274,116 @@ public:
   bool lowLatencyEnabled{false};
 };
 
+const QString kSecondSessionId =
+    QStringLiteral("7d1f2e3a-4b5c-4d6e-8f70-8192a3b4c5d6");
+const QString kThirdSessionId =
+    QStringLiteral("8e2a3b4c-5d6e-4f70-8a1b-2c3d4e5f6a7b");
+const QString kAccountSessionId =
+    QStringLiteral("a1000000-0000-4000-8000-000000000001");
+const QString kOtherAccountSessionId =
+    QStringLiteral("a2000000-0000-4000-8000-000000000002");
+const QString kProfileOne =
+    QStringLiteral("b1000000-0000-4000-8000-000000000001");
+const QString kProfileTwo =
+    QStringLiteral("b2000000-0000-4000-8000-000000000002");
+
+// The session state a signed-in person has, as the app's client holds it.
+QVariantMap accountState(const QString &accountSessionId, qint64 rightsNumber,
+                         const QString &profileId = kProfileOne) {
+  return {{QStringLiteral("session_id"), accountSessionId},
+          {QStringLiteral("home_id"),
+           QStringLiteral("c1000000-0000-4000-8000-000000000001")},
+          {QStringLiteral("active_profile_id"), profileId},
+          {QStringLiteral("active_profile_name"), QStringLiteral("Someone")},
+          {QStringLiteral("active_profile_type"), QStringLiteral("standard")},
+          {QStringLiteral("role"), QStringLiteral("member")},
+          {QStringLiteral("capabilities"),
+           QStringList{QStringLiteral("live.play")}},
+          {QStringLiteral("capability_revision"), rightsNumber}};
+}
+
+// The same answer for another playback.
+QByteArray forSession(QByteArray body, const QString &sessionId) {
+  body.replace(kSessionId.toUtf8(), sessionId.toUtf8());
+  return body;
+}
+
+bool isEnd(const CapturedNetworkRequest &request) {
+  return request.operation == QNetworkAccessManager::CustomOperation;
+}
+
+QList<CapturedNetworkRequest>
+endsSent(const ScriptedNetworkAccessManager &network) {
+  QList<CapturedNetworkRequest> ends;
+  for (const CapturedNetworkRequest &request : network.capturedRequests()) {
+    if (isEnd(request)) {
+      ends.append(request);
+    }
+  }
+  return ends;
+}
+
+QString endedSession(const CapturedNetworkRequest &request) {
+  return request.url.path().section(QLatin1Char('/'), -1);
+}
+
+// The ends kept for later, oldest first: the four single keys hold the oldest, a list the rest.
+QStringList keptEnds() {
+  QSettings settings;
+  QStringList ids;
+  const QString oldest =
+      settings.value(QStringLiteral("live/pendingEndSessionId")).toString();
+  if (!oldest.isEmpty()) {
+    ids.append(oldest);
+  }
+  const int size = settings.beginReadArray(QStringLiteral("live/pendingEndQueue"));
+  for (int index = 0; index < size; ++index) {
+    settings.setArrayIndex(index);
+    ids.append(settings.value(QStringLiteral("sessionId")).toString());
+  }
+  settings.endArray();
+  return ids;
+}
+
+// Writes down, in order, what the player and the Live client tell, with the player's values at
+// that moment.
+void recordOrder(LivePlayerController &controller, LiveApiClient &live,
+                 QStringList *entries) {
+  QObject::connect(&controller, &LivePlayerController::closedReasonChanged,
+                   &controller, [&controller, entries]() {
+                     entries->append(QStringLiteral("closedReasonChanged:") +
+                                     controller.closedReason());
+                   });
+  QObject::connect(&controller, &LivePlayerController::errorChanged,
+                   &controller, [&controller, entries]() {
+                     entries->append(QStringLiteral("errorChanged:") +
+                                     controller.errorCode());
+                   });
+  QObject::connect(&controller, &LivePlayerController::stateChanged,
+                   &controller, [&controller, entries]() {
+                     entries->append(QStringLiteral("stateChanged:") +
+                                     controller.state());
+                   });
+  QObject::connect(&live, &LiveApiClient::requestCancelled, &controller,
+                   [entries](quint64, quint64) {
+                     entries->append(QStringLiteral("requestCancelled"));
+                   });
+}
+
+// Starts a playback on the scripted network (its start and first heartbeat answered) and plays.
+void startAndPlay(LivePlayerController &controller,
+                  DeterministicScheduler &scheduler,
+                  const QVariant &expectedEndUtc = {}) {
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"),
+                   QStringLiteral("Fixture Event"), expectedEndUtc);
+  scheduler.runDue();
+  scheduler.runDue();
+  controller.observeMpv({{QStringLiteral("coreIdle"), false},
+                         {QStringLiteral("pausedForCache"), false},
+                         {QStringLiteral("paused"), false}});
+}
+
 } // namespace
 
 class LivePlayerTests final : public QObject {
@@ -303,6 +415,33 @@ private slots:
   void c22RouteExitDiscardsDelayedRecoveryReplyAndToken();
   void c22AdvancingPlaybackSuppressesStaleBufferingSignals();
   void c22MpvLifecycleEventsOwnTransportRecovery();
+  void cleanupIncompleteOnARefreshTakesTheSameRoadAsBefore();
+  void cleanupIncompleteOnAStartSaysTheServersWords();
+  void cleanupIncompleteOnAnEndKeepsTheEnd();
+  void closedReasonIsEmptyUntilTheAppClosesAPlayback();
+  void aChangeOfSignInClosesWithItsReason();
+  void theSignInChangeIsToldBeforeAnyCancellation_data();
+  void theSignInChangeIsToldBeforeAnyCancellation();
+  void theProgrammesEndClosesWithItsReason();
+  void theServerSayingEndedClosesWithItsReason();
+  void aFailureKeepsNoReason();
+  void thePersonsOwnStopHasNoReason();
+  void aNewStartEmptiesTheReason();
+  void aLiveEndGoesWithItsSignInAtASignOut();
+  void aLiveEndIsHandedOutBeforeTheLogout();
+  void aLiveEndGoesToTheServerItWasOpenedOn();
+  void anEndOfAnotherSignInIsKeptNotSent();
+  void aSecondEndIsNotDroppedWhileTheFirstIsOut();
+  void keptEndsWaitInLineAndGoAtTheNextChance();
+  void anEndCancelledAfterANewStartDoesNotBlockLaterEnds();
+  void keptEndsAreAShortLine();
+  void theQuitWaitsForTheLiveEndAtMostTwoSeconds();
+  void aCancelOfEverythingWhileAHeartbeatIsOutSaysTheSignInChangedFirst();
+  void aCancelOfEverythingWhileARecoveryIsOutClosesThePlayback();
+  void theQuitStartsNoRenewalWhenTheSignInIsNearItsEnd();
+  void theQuitsEndIsNotSentAgainAfterARefusal();
+  void anEndTurnedAwayInsideTheCallDoesNotBlockItsLaterSending();
+  void aLiveEndLeavesWithTheOldProfileBeforeTheProfileIsChosen();
 
 private:
   QTemporaryDir m_settingsDirectory;
@@ -1348,6 +1487,1024 @@ void LivePlayerTests::c22MpvLifecycleEventsOwnTransportRecovery() {
   QCOMPARE(controller.reconnectAttempt(), 1);
   controller.stop();
   scheduler.runDue();
+}
+
+namespace {
+
+const QString kCleanupIncomplete =
+    QStringLiteral("The Live session ended, but delivery cleanup is incomplete.");
+
+} // namespace
+
+void LivePlayerTests::cleanupIncompleteOnARefreshTakesTheSameRoadAsBefore() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse(true)));
+  network.enqueue(jsonResponse(detailResponse(4)));
+  network.enqueue(jsonResponse(
+      errorResponse(QStringLiteral("LIVE_CLEANUP_INCOMPLETE"), true,
+                    kCleanupIncomplete),
+      503));
+  // The replayed start is held, so that what follows the refusal is seen alone.
+  network.enqueue(jsonResponse(createdResponse(true), 200, 60'000));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  scheduler.runDue();
+  QCOMPARE(controller.revision(), qint64{4});
+  const QByteArray idempotencyKey =
+      header(network.capturedRequests().constFirst(), "Idempotency-Key");
+  QVERIFY(!idempotencyKey.isEmpty());
+
+  controller.observeMpv({{QStringLiteral("error"),
+                          QStringLiteral("HTTP error 401 Unauthorized")}});
+  controller.observeMpv({{QStringLiteral("error"),
+                          QStringLiteral("HTTP error 401 Unauthorized")}});
+  QCOMPARE(controller.state(), QStringLiteral("refreshing"));
+  const qsizetype before = network.capturedRequests().size();
+  QVERIFY(network.capturedRequests().constLast().url.path().endsWith(
+      QStringLiteral("/refresh")));
+  scheduler.runDue();
+
+  // The refusal replays the start once with the same key, as a network fault did.
+  QCOMPARE(network.capturedRequests().size(), before + 1);
+  const CapturedNetworkRequest &replay = network.capturedRequests().constLast();
+  QCOMPARE(replay.operation, QNetworkAccessManager::PostOperation);
+  QCOMPARE(replay.url.path(), QStringLiteral("/api/v1/live/sessions"));
+  QCOMPARE(header(replay, "Idempotency-Key"), idempotencyKey);
+  QCOMPARE(controller.state(), QStringLiteral("refreshing"));
+  controller.routeExited();
+  scheduler.runDue();
+}
+
+void LivePlayerTests::cleanupIncompleteOnAStartSaysTheServersWords() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(
+      errorResponse(QStringLiteral("LIVE_CLEANUP_INCOMPLETE"), true,
+                    kCleanupIncomplete),
+      503));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), QStringLiteral("LIVE_CLEANUP_INCOMPLETE"));
+  QCOMPARE(controller.failureMessage(), kCleanupIncomplete);
+  QVERIFY(controller.failureRetryable());
+  scheduler.runDue();
+  QCOMPARE(network.capturedRequests().size(), 1);
+  QCOMPARE(target.loadCount, 0);
+}
+
+void LivePlayerTests::cleanupIncompleteOnAnEndKeepsTheEnd() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(jsonResponse(
+      errorResponse(QStringLiteral("LIVE_CLEANUP_INCOMPLETE"), true,
+                    kCleanupIncomplete),
+      503));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  scheduler.runDue();
+  controller.routeExited();
+  scheduler.runDue();
+
+  QCOMPARE(network.capturedRequests().constLast().operation,
+           QNetworkAccessManager::CustomOperation);
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(failed.first().at(3).toMap().value(QStringLiteral("code")).toString(),
+           QStringLiteral("LIVE_CLEANUP_INCOMPLETE"));
+  // Still kept, so the next start sends the end again, as today.
+  QCOMPARE(
+      QSettings().value(QStringLiteral("live/pendingEndSessionId")).toString(),
+      kSessionId);
+}
+
+void LivePlayerTests::closedReasonIsEmptyUntilTheAppClosesAPlayback() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  QSignalSpy told(&controller, &LivePlayerController::closedReasonChanged);
+
+  QCOMPARE(controller.closedReason(), QString());
+  QCOMPARE(controller.property("closedReason").toString(), QString());
+  startAndPlay(controller, scheduler);
+  QCOMPARE(controller.state(), QStringLiteral("playing"));
+  QCOMPARE(controller.closedReason(), QString());
+  QCOMPARE(told.count(), 0);
+}
+
+void LivePlayerTests::aChangeOfSignInClosesWithItsReason() {
+  QStringList order;
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setSessionState(accountState(kAccountSessionId, 4));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  recordOrder(controller, live, &order);
+
+  auth.setSessionState(accountState(kAccountSessionId, 4, kProfileTwo));
+
+  QCOMPARE(order.count(QStringLiteral("closedReasonChanged:signInChanged")), 1);
+  const qsizetype reasonAt =
+      order.indexOf(QStringLiteral("closedReasonChanged:signInChanged"));
+  const qsizetype idleAt = order.indexOf(QStringLiteral("stateChanged:idle"));
+  QVERIFY2(reasonAt >= 0 && idleAt > reasonAt, qPrintable(order.join(u' ')));
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+  QCOMPARE(controller.state(), QStringLiteral("idle"));
+  scheduler.runDue();
+}
+
+void LivePlayerTests::theSignInChangeIsToldBeforeAnyCancellation_data() {
+  QTest::addColumn<QString>("road");
+  QTest::newRow("the sign-in forgotten") << QStringLiteral("forget");
+  QTest::newRow("new rights at a renewal") << QStringLiteral("rights");
+  QTest::newRow("a sign-out") << QStringLiteral("logout");
+}
+
+void LivePlayerTests::theSignInChangeIsToldBeforeAnyCancellation() {
+  QFETCH(QString, road);
+  QStringList order;
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setSessionState(accountState(kAccountSessionId, 4));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  // A heartbeat held on the wire when the change comes, then the end.
+  network.enqueue(jsonResponse(detailResponse(5), 200, 1'000));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  controller.sendHeartbeatNow();
+  QCOMPARE(network.capturedRequests().size(), 3);
+  recordOrder(controller, live, &order);
+
+  if (road == QStringLiteral("forget")) {
+    auth.setAuthToken(QString());
+  } else if (road == QStringLiteral("rights")) {
+    auth.setSessionState(accountState(kAccountSessionId, 5));
+  } else {
+    QSignalSpy done(&auth, &ApiClient::logoutCompleted);
+    auth.logout();
+    QVERIFY(done.wait(5'000));
+  }
+  scheduler.runDue();
+  scheduler.advance(1'000);
+
+  const QString record = order.join(u' ');
+  QVERIFY2(!order.isEmpty(), qPrintable(record));
+  QVERIFY2(order.first() == QStringLiteral("closedReasonChanged:signInChanged"),
+           qPrintable(record));
+  const QStringList states = order.filter(QStringLiteral("stateChanged:"));
+  QVERIFY2(!states.isEmpty() &&
+               states.first() == QStringLiteral("stateChanged:idle"),
+           qPrintable(record));
+  QVERIFY2(order.filter(QStringLiteral("errorChanged:")).isEmpty(),
+           qPrintable(record));
+  QVERIFY2(!order.contains(QStringLiteral("stateChanged:failed")) &&
+               !order.contains(QStringLiteral("stateChanged:unavailable")),
+           qPrintable(record));
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+  QCOMPARE(controller.state(), QStringLiteral("idle"));
+}
+
+void LivePlayerTests::theProgrammesEndClosesWithItsReason() {
+  QStringList order;
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  recordOrder(controller, live, &order);
+
+  // The stream reaches its end close to the listed end.
+  startAndPlay(controller, scheduler,
+               QDateTime::currentDateTimeUtc().addSecs(-10));
+  order.clear();
+  controller.observeMpv({{QStringLiteral("eofReached"), true}});
+  QCOMPARE(controller.state(), QStringLiteral("ended"));
+  QCOMPARE(controller.closedReason(), QStringLiteral("programmeEnded"));
+  QVERIFY2(order.indexOf(QStringLiteral("closedReasonChanged:programmeEnded")) <
+               order.indexOf(QStringLiteral("stateChanged:ended")),
+           qPrintable(order.join(u' ')));
+  scheduler.runDue();
+
+  // A break close to the listed end closes too, with the same reason.
+  startAndPlay(controller, scheduler,
+               QDateTime::currentDateTimeUtc().addSecs(10));
+  QCOMPARE(controller.closedReason(), QString());
+  controller.observeMpv(
+      {{QStringLiteral("error"), QStringLiteral("connection reset")}});
+  QCOMPARE(controller.state(), QStringLiteral("ended"));
+  QCOMPARE(controller.closedReason(), QStringLiteral("programmeEnded"));
+  scheduler.runDue();
+}
+
+void LivePlayerTests::theServerSayingEndedClosesWithItsReason() {
+  QStringList order;
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse(4, QStringLiteral("ended"))));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  recordOrder(controller, live, &order);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  scheduler.runDue();
+
+  QCOMPARE(controller.state(), QStringLiteral("ended"));
+  QCOMPARE(controller.closedReason(), QStringLiteral("serverEnded"));
+  QVERIFY2(order.indexOf(QStringLiteral("closedReasonChanged:serverEnded")) <
+               order.indexOf(QStringLiteral("stateChanged:ended")),
+           qPrintable(order.join(u' ')));
+}
+
+void LivePlayerTests::aFailureKeepsNoReason() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse(4, QStringLiteral("ended"))));
+  network.enqueue(jsonResponse(
+      errorResponse(QStringLiteral("LIVE_STREAM_UNAVAILABLE"), false), 422));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  // Ended by the server first, so that the failure after it has a reason to empty.
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  scheduler.runDue();
+  QCOMPARE(controller.closedReason(), QStringLiteral("serverEnded"));
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), QStringLiteral("LIVE_STREAM_UNAVAILABLE"));
+  QCOMPARE(controller.closedReason(), QString());
+}
+
+void LivePlayerTests::thePersonsOwnStopHasNoReason() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse(4, QStringLiteral("ended"))));
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse(4, QStringLiteral("ended"))));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  QSignalSpy told(&controller, &LivePlayerController::closedReasonChanged);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  scheduler.runDue();
+  QCOMPARE(controller.closedReason(), QStringLiteral("serverEnded"));
+  controller.routeExited();
+  QCOMPARE(controller.closedReason(), QString());
+  QCOMPARE(told.count(), 2);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  scheduler.runDue();
+  QCOMPARE(controller.closedReason(), QStringLiteral("serverEnded"));
+  controller.stop();
+  QCOMPARE(controller.closedReason(), QString());
+  QCOMPARE(controller.state(), QStringLiteral("ended"));
+}
+
+void LivePlayerTests::aNewStartEmptiesTheReason() {
+  QStringList order;
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(createdResponse()));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  auth.setAuthToken(QString());
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+  scheduler.runDue();
+
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  recordOrder(controller, live, &order);
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QCOMPARE(controller.closedReason(), QString());
+  QVERIFY2(!order.isEmpty() &&
+               order.first() == QStringLiteral("closedReasonChanged:"),
+           qPrintable(order.join(u' ')));
+  scheduler.runDue();
+}
+
+void LivePlayerTests::aLiveEndGoesWithItsSignInAtASignOut() {
+  QStringList order;
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  QSignalSpy ended(&live, &LiveApiClient::sessionEnded);
+  startAndPlay(controller, scheduler);
+  recordOrder(controller, live, &order);
+
+  auth.setAuthToken(QString());
+
+  QCOMPARE(endsSent(network).size(), 1);
+  const CapturedNetworkRequest end = endsSent(network).constFirst();
+  QCOMPARE(end.url.host(), QStringLiteral("server.example"));
+  QCOMPARE(end.url.path(), QStringLiteral("/api/v1/live/sessions/") + kSessionId);
+  QCOMPARE(end.url.query(), QStringLiteral("expectedRevision=4"));
+  QCOMPARE(header(end, QByteArrayLiteral("Authorization")),
+           QByteArrayLiteral("Bearer account-access-token"));
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  scheduler.runDue();
+  QCOMPARE(ended.count(), 1);
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+  QVERIFY2(order.indexOf(QStringLiteral("closedReasonChanged:signInChanged")) <
+               order.indexOf(QStringLiteral("stateChanged:idle")),
+           qPrintable(order.join(u' ')));
+}
+
+void LivePlayerTests::aLiveEndIsHandedOutBeforeTheLogout() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+
+  QSignalSpy done(&auth, &ApiClient::logoutCompleted);
+  auth.logout();
+  // The end is already handed to the network when logout() returns, before the server hears of
+  // the sign-out.
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(header(endsSent(network).constFirst(),
+                  QByteArrayLiteral("Authorization")),
+           QByteArrayLiteral("Bearer account-access-token"));
+  QCOMPARE(server.count("/api/v1/auth/logout"), 0);
+  QVERIFY(done.wait(5'000));
+  QCOMPARE(server.count("/api/v1/auth/logout"), 1);
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(endsSent(network).size(), 1);
+}
+
+void LivePlayerTests::aLiveEndGoesToTheServerItWasOpenedOn() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+
+  auth.setBaseUrl(QStringLiteral("https://other.example"));
+  QCoreApplication::processEvents();
+
+  QCOMPARE(endsSent(network).size(), 1);
+  const CapturedNetworkRequest end = endsSent(network).constFirst();
+  QCOMPARE(end.url.host(), QStringLiteral("server.example"));
+  QCOMPARE(header(end, QByteArrayLiteral("Authorization")),
+           QByteArrayLiteral("Bearer account-access-token"));
+  for (const CapturedNetworkRequest &request : network.capturedRequests()) {
+    QVERIFY(request.url.host() != QStringLiteral("other.example"));
+  }
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+}
+
+void LivePlayerTests::anEndOfAnotherSignInIsKeptNotSent() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setSessionState(accountState(kAccountSessionId, 4));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+
+  // Another account sign-in comes into force with the token kept: only the Live client's own
+  // telling reaches the player, with the new sign-in already in force.
+  auth.setSessionState(accountState(kOtherAccountSessionId, 4));
+  QCoreApplication::processEvents();
+  scheduler.runDue();
+  QCOMPARE(endsSent(network).size(), 0);
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  QCOMPARE(QSettings()
+               .value(QStringLiteral("live/pendingEndAccountSession"))
+               .toString(),
+           kAccountSessionId);
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+
+  // Its own sign-in back: the kept end goes, one turn later.
+  auth.setSessionState(accountState(kAccountSessionId, 4));
+  QCoreApplication::processEvents();
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(endedSession(endsSent(network).constFirst()), kSessionId);
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+}
+
+void LivePlayerTests::aSecondEndIsNotDroppedWhileTheFirstIsOut() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  ScriptedHttpResponse slowEnd = emptyResponse();
+  slowEnd.delayMs = 500;
+  network.enqueue(slowEnd);
+  network.enqueue(jsonResponse(forSession(createdResponse(), kSecondSessionId)));
+  network.enqueue(jsonResponse(forSession(detailResponse(), kSecondSessionId)));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  startAndPlay(controller, scheduler);
+  controller.routeExited();
+  startAndPlay(controller, scheduler);
+  QCOMPARE(controller.sessionId(), kSecondSessionId);
+  controller.routeExited();
+
+  const QList<CapturedNetworkRequest> ends = endsSent(network);
+  QCOMPARE(ends.size(), 2);
+  QCOMPARE(endedSession(ends.at(0)), kSessionId);
+  QCOMPARE(endedSession(ends.at(1)), kSecondSessionId);
+  QCOMPARE(keptEnds(), (QStringList{kSessionId, kSecondSessionId}));
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  scheduler.advance(500);
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(endsSent(network).size(), 2);
+}
+
+void LivePlayerTests::keptEndsWaitInLineAndGoAtTheNextChance() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  ScriptedHttpResponse lost;
+  lost.statusCode = 0;
+  lost.networkError = QNetworkReply::TemporaryNetworkFailureError;
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(lost);
+  network.enqueue(lost); // the first end, sent again at the second start
+  network.enqueue(jsonResponse(forSession(createdResponse(), kSecondSessionId)));
+  network.enqueue(jsonResponse(forSession(detailResponse(), kSecondSessionId)));
+  network.enqueue(lost);
+  network.enqueue(emptyResponse());
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(forSession(createdResponse(), kThirdSessionId)));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  startAndPlay(controller, scheduler);
+  controller.routeExited();
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  startAndPlay(controller, scheduler);
+  controller.routeExited();
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), (QStringList{kSessionId, kSecondSessionId}));
+
+  const qsizetype before = network.capturedRequests().size();
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QCOMPARE(network.capturedRequests().size(), before + 3);
+  QVERIFY(isEnd(network.capturedRequests().at(before)));
+  QCOMPARE(endedSession(network.capturedRequests().at(before)), kSessionId);
+  QVERIFY(isEnd(network.capturedRequests().at(before + 1)));
+  QCOMPARE(endedSession(network.capturedRequests().at(before + 1)),
+           kSecondSessionId);
+  QCOMPARE(network.capturedRequests().at(before + 2).operation,
+           QNetworkAccessManager::PostOperation);
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  controller.routeExited();
+}
+
+void LivePlayerTests::anEndCancelledAfterANewStartDoesNotBlockLaterEnds() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  ScriptedHttpResponse slowEnd = emptyResponse();
+  slowEnd.delayMs = 500;
+  network.enqueue(slowEnd);
+  network.enqueue(jsonResponse(forSession(createdResponse(), kSecondSessionId)));
+  network.enqueue(jsonResponse(forSession(detailResponse(), kSecondSessionId)));
+  network.enqueue(emptyResponse());
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  QSignalSpy cancelled(&live, &LiveApiClient::requestCancelled);
+
+  startAndPlay(controller, scheduler);
+  controller.routeExited();
+  QCOMPARE(endsSent(network).size(), 1);
+  startAndPlay(controller, scheduler);
+  // The first playback's end is the third request of this client: its start and first heartbeat
+  // came before it. Cancelled by hand after the new start, as a cancel of everything did before.
+  live.cancelAll();
+  live.cancel(3);
+  QCOMPARE(cancelled.count(), 1);
+  QCOMPARE(cancelled.first().at(0).toULongLong(), quint64{3});
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+
+  controller.routeExited();
+  QCOMPARE(endsSent(network).size(), 2);
+  QCOMPARE(endedSession(endsSent(network).at(1)), kSecondSessionId);
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+
+  // The cancelled end is still kept and goes at the next start.
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QCOMPARE(endsSent(network).size(), 3);
+  QCOMPARE(endedSession(endsSent(network).at(2)), kSessionId);
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  controller.routeExited();
+}
+
+void LivePlayerTests::keptEndsAreAShortLine() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  ScriptedHttpResponse lost;
+  lost.statusCode = 0;
+  lost.networkError = QNetworkReply::TemporaryNetworkFailureError;
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  QStringList playbacks;
+  for (int index = 0; index < 9; ++index) {
+    const QString id =
+        QStringLiteral("d000000%1-0000-4000-8000-000000000000").arg(index);
+    playbacks.append(id);
+    // Every kept end is sent again at each start and is lost again.
+    for (qsizetype kept = keptEnds().size(); kept > 0; --kept) {
+      network.enqueue(lost);
+    }
+    network.enqueue(jsonResponse(forSession(createdResponse(), id)));
+    network.enqueue(jsonResponse(forSession(detailResponse(), id)));
+    network.enqueue(lost);
+    startAndPlay(controller, scheduler);
+    QCOMPARE(controller.sessionId(), id);
+    controller.routeExited();
+    scheduler.runDue();
+  }
+  // Eight at most: the oldest went first.
+  QCOMPARE(keptEnds(), playbacks.mid(1));
+  QSettings settings;
+  QCOMPARE(settings.value(QStringLiteral("live/pendingEndRevision")).toLongLong(),
+           qint64{4});
+  QCOMPARE(settings.value(QStringLiteral("live/pendingEndServer")).toString(),
+           QStringLiteral("https://server.example"));
+}
+
+void LivePlayerTests::theQuitWaitsForTheLiveEndAtMostTwoSeconds() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  bool holdTheEnd = false;
+  server.setHandler([&holdTheEnd](const LocalHttpRequest &request) {
+    LocalHttpResponse response;
+    if (request.method == "DELETE") {
+      response.status = 204;
+      response.body = QByteArray();
+      response.delayMs = 300;
+      response.hold = holdTheEnd;
+    } else if (request.path.endsWith("/heartbeat")) {
+      response.body = detailResponse();
+    } else {
+      response.body = createdResponse();
+    }
+    return response;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  LiveApiClient live(&auth);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QTRY_COMPARE_WITH_TIMEOUT(controller.revision(), qint64{4}, 5'000);
+  QElapsedTimer clock;
+  clock.start();
+  QVERIFY(controller.finishBeforeQuit(2'000));
+  QVERIFY2(clock.elapsed() < 1'000, qPrintable(QString::number(clock.elapsed())));
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(controller.state(), QStringLiteral("ended"));
+
+  holdTheEnd = true;
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QTRY_COMPARE_WITH_TIMEOUT(controller.revision(), qint64{4}, 5'000);
+  clock.restart();
+  QVERIFY(!controller.finishBeforeQuit(2'000));
+  const qint64 waited = clock.elapsed();
+  QVERIFY2(waited >= 1'900 && waited <= 2'600, qPrintable(QString::number(waited)));
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  // Its late answer still clears what was kept.
+  server.release();
+  QTRY_COMPARE_WITH_TIMEOUT(keptEnds(), QStringList(), 5'000);
+}
+
+void LivePlayerTests::aCancelOfEverythingWhileAHeartbeatIsOutSaysTheSignInChangedFirst() {
+  QStringList order;
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  // A heartbeat held on the wire when everything is cancelled, then the end.
+  network.enqueue(jsonResponse(detailResponse(5), 200, 1'000));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  controller.sendHeartbeatNow();
+  QCOMPARE(network.capturedRequests().size(), 3);
+  recordOrder(controller, live, &order);
+
+  // No sign-in change was told first: only the guard sees the cancelled heartbeat.
+  live.cancelAll();
+
+  const QString record = order.join(u' ');
+  const qsizetype reasonAt =
+      order.indexOf(QStringLiteral("closedReasonChanged:signInChanged"));
+  const qsizetype errorAt =
+      order.indexOf(QStringLiteral("errorChanged:LIVE_CLIENT_CANCELLED"));
+  QVERIFY2(reasonAt >= 0 && errorAt > reasonAt, qPrintable(record));
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+  QCOMPARE(controller.errorCode(), QStringLiteral("LIVE_CLIENT_CANCELLED"));
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(endsSent(network).size(), 1);
+  scheduler.runDue();
+  scheduler.advance(1'000);
+  QCOMPARE(keptEnds(), QStringList());
+}
+
+void LivePlayerTests::aCancelOfEverythingWhileARecoveryIsOutClosesThePlayback() {
+  QStringList order;
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse(true)));
+  network.enqueue(jsonResponse(detailResponse(4)));
+  // The refresh of the stream is held on the wire when everything is cancelled.
+  network.enqueue(jsonResponse(createdResponse(true), 200, 60'000));
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(detailResponse(4)));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  scheduler.runDue();
+  scheduler.runDue();
+  QCOMPARE(controller.revision(), qint64{4});
+  controller.observeMpv({{QStringLiteral("error"),
+                          QStringLiteral("HTTP error 401 Unauthorized")}});
+  controller.observeMpv({{QStringLiteral("error"),
+                          QStringLiteral("HTTP error 401 Unauthorized")}});
+  QCOMPARE(controller.state(), QStringLiteral("refreshing"));
+  QVERIFY(network.capturedRequests().constLast().url.path().endsWith(
+      QStringLiteral("/refresh")));
+  const qsizetype before = network.capturedRequests().size();
+  recordOrder(controller, live, &order);
+
+  live.cancelAll();
+
+  // Closed, as the word says: no recovery goes on, only the playback's end is sent.
+  const QString record = order.join(u' ');
+  QCOMPARE(controller.state(), QStringLiteral("unavailable"));
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+  QCOMPARE(controller.errorCode(), QStringLiteral("LIVE_CLIENT_CANCELLED"));
+  const qsizetype reasonAt =
+      order.indexOf(QStringLiteral("closedReasonChanged:signInChanged"));
+  const qsizetype errorAt =
+      order.indexOf(QStringLiteral("errorChanged:LIVE_CLIENT_CANCELLED"));
+  QVERIFY2(reasonAt >= 0 && errorAt > reasonAt, qPrintable(record));
+  QCOMPARE(network.capturedRequests().size(), before + 1);
+  QVERIFY(isEnd(network.capturedRequests().constLast()));
+  QVERIFY(target.token.isEmpty());
+  scheduler.runDue();
+  QCOMPARE(controller.state(), QStringLiteral("unavailable"));
+  QCOMPARE(network.capturedRequests().size(), before + 1);
+  QCOMPARE(keptEnds(), QStringList());
+}
+
+void LivePlayerTests::theQuitStartsNoRenewalWhenTheSignInIsNearItsEnd() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  server.setHandler([](const LocalHttpRequest &) {
+    LocalHttpResponse response;
+    response.hold = true;
+    return response;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setRefreshToken(QStringLiteral("account-refresh-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  QSignalSpy refreshing(&auth, &ApiClient::refreshInFlightChanged);
+
+  // The sign-in's last minute: any other request would wait for a renewal first.
+  auth.setAccessTokenExpiresAt(
+      QDateTime::currentDateTimeUtc().addSecs(30).toString(Qt::ISODateWithMs));
+  QVERIFY(auth.accessTokenNearExpiry());
+  QVERIFY(!controller.finishBeforeQuit(50));
+
+  QCOMPARE(refreshing.count(), 0);
+  QVERIFY(!auth.refreshInFlight());
+  QCOMPARE(server.count("/api/v1/auth/refresh"), 0);
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(header(endsSent(network).constFirst(),
+                  QByteArrayLiteral("Authorization")),
+           QByteArrayLiteral("Bearer account-access-token"));
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+}
+
+void LivePlayerTests::theQuitsEndIsNotSentAgainAfterARefusal() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  server.setHandler([](const LocalHttpRequest &) {
+    LocalHttpResponse response;
+    response.hold = true;
+    return response;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setRefreshToken(QStringLiteral("account-refresh-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(jsonResponse(
+      errorResponse(QStringLiteral("LIVE_AUTH_REQUIRED"), false,
+                    QStringLiteral("Account authentication is required.")),
+      401));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  QSignalSpy refreshing(&auth, &ApiClient::refreshInFlightChanged);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+
+  QVERIFY(!controller.finishBeforeQuit(10));
+  QCOMPARE(endsSent(network).size(), 1);
+  // The refusal comes back: the end is kept for the next launch, not sent again after a renewal.
+  scheduler.runDue();
+
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(refreshing.count(), 0);
+  QCOMPARE(server.count("/api/v1/auth/refresh"), 0);
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+}
+
+void LivePlayerTests::anEndTurnedAwayInsideTheCallDoesNotBlockItsLaterSending() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  server.setHandler([](const LocalHttpRequest &) {
+    LocalHttpResponse response;
+    response.hold = true;
+    return response;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setRefreshToken(QStringLiteral("account-refresh-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(forSession(createdResponse(), kSecondSessionId)));
+  network.enqueue(jsonResponse(forSession(detailResponse(), kSecondSessionId)));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+
+  // The sign-in near its end and a renewal held: the line of requests waiting for it fills up.
+  auth.setAccessTokenExpiresAt(
+      QDateTime::currentDateTimeUtc().addSecs(30).toString(Qt::ISODateWithMs));
+  for (int index = 0; index < 64; ++index) {
+    Q_UNUSED(live.browseProviders(9))
+  }
+  QVERIFY(auth.refreshInFlight());
+  QCOMPARE(failed.count(), 0);
+
+  // The end is turned away inside the call that sends it.
+  controller.routeExited();
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(failed.first().at(3).toMap().value(QStringLiteral("code")).toString(),
+           QStringLiteral("LIVE_CLIENT_AUTH_QUEUE_FULL"));
+  QCOMPARE(endsSent(network).size(), 0);
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  // Nothing of it is waited for at a quit.
+  QVERIFY(controller.finishBeforeQuit(0));
+
+  // The sign-in renewed: the kept end goes at the next start.
+  auth.setAccessTokenExpiresAt(
+      QDateTime::currentDateTimeUtc().addSecs(3'600).toString(Qt::ISODateWithMs));
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(endedSession(endsSent(network).constFirst()), kSessionId);
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  controller.routeExited();
+}
+
+void LivePlayerTests::aLiveEndLeavesWithTheOldProfileBeforeTheProfileIsChosen() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  ScriptedNetworkAccessManager *liveNetwork = nullptr;
+  qsizetype endsWhenTheChoiceArrived = -1;
+  server.setHandler([&liveNetwork, &endsWhenTheChoiceArrived](
+                        const LocalHttpRequest &request) {
+    LocalHttpResponse response;
+    if (request.path.endsWith("/select") && liveNetwork) {
+      endsWhenTheChoiceArrived = endsSent(*liveNetwork).size();
+    }
+    response.status = 500;
+    response.body = "{}";
+    return response;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setSessionState(accountState(kAccountSessionId, 4));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  liveNetwork = &network;
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  network.enqueue(emptyResponse());
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+
+  auth.selectProfile(kProfileTwo);
+  // Handed to the network with the profile's own sign-in before the choice is even made.
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(header(endsSent(network).constFirst(),
+                  QByteArrayLiteral("Authorization")),
+           QByteArrayLiteral("Bearer account-access-token"));
+  QCOMPARE(controller.closedReason(), QStringLiteral("signInChanged"));
+  QCOMPARE(controller.state(), QStringLiteral("idle"));
+  QTRY_COMPARE_WITH_TIMEOUT(server.count(
+                                QByteArrayLiteral("/api/v1/profiles/") +
+                                kProfileTwo.toUtf8() + QByteArrayLiteral("/select")),
+                            1, 5'000);
+  QCOMPARE(endsWhenTheChoiceArrived, qsizetype{1});
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(endsSent(network).size(), 1);
 }
 
 QTEST_GUILESS_MAIN(LivePlayerTests)

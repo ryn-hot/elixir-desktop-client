@@ -154,7 +154,11 @@ TestCase {
         function endSession() { ended += 1 }
     }
     QtObject { id: liveCatalogModel }
-    QtObject { id: livePlayerController }
+    QtObject {
+        id: livePlayerController
+        property int routeExits: 0          // the times a player said the person left
+        function routeExited() { routeExits += 1 }
+    }
 
     Window {
         id: testWindow
@@ -185,6 +189,12 @@ TestCase {
         function setSearchQuery(text) { lastSearch = text }
         property int presses: 0             // clicks that reached the page
         TapHandler { onTapped: parent.presses += 1 }
+        // What a page that can be read again offers the toolbar's refresh button.
+        property bool refreshShown: false
+        property bool refreshBusy: false
+        property string refreshLabel: ""
+        property int refreshes: 0
+        function refreshNow() { refreshes += 1 }
     }
     Component { id: connectPage; Page { objectName: "connectView" } }
     Component { id: setupPage; Page { objectName: "marketplaceSetupView" } }
@@ -224,10 +234,76 @@ TestCase {
     }
     Component { id: playerPage; Page { objectName: "playerView" } }
     Component { id: livePlayerPage; Page { objectName: "livePlayerView" } }
+    // Live TV as the rebuilt page offers itself to the toolbar: it can be read again.
+    Component {
+        id: refreshingLivePage
+        Page { objectName: "liveView"; refreshShown: true; refreshLabel: "Refresh Live streams" }
+    }
+    // One programme's page, by its name.
+    Component { id: programmePage; Page { objectName: "liveDetailsView" } }
+    // Live TV as the rebuilt page hands the keyboard back when it becomes the page on top again:
+    // a moment later, and only while it is really in sight (every item up to the window shown).
+    Component {
+        id: carefulLivePage
+        Page {
+            id: careful
+            objectName: "liveView"
+            property int takes: 0
+            function inSight() {
+                for (var item = careful; item !== null; item = item.parent) {
+                    if (!item.visible) {
+                        return false
+                    }
+                }
+                return careful.Window.window !== null
+            }
+            function takeKeyboard() {
+                if (inSight()) {
+                    takes += 1
+                    careful.forceActiveFocus()
+                }
+            }
+            StackView.onActivated: Qt.callLater(careful.takeKeyboard)
+        }
+    }
+    // A Live page that takes the keyboard back whenever it becomes the page on top, in sight or
+    // not, at once and again a moment later.
+    Component {
+        id: blindLivePage
+        Page {
+            id: blind
+            objectName: "liveView"
+            function takeKeyboard() { blind.forceActiveFocus() }
+            StackView.onActivated: {
+                blind.forceActiveFocus()
+                Qt.callLater(blind.takeKeyboard)
+            }
+        }
+    }
+    // The Live player, as it tells the Live connection that the person left: once, when the
+    // page goes.
+    Component {
+        id: leavingLivePlayerPage
+        Page {
+            objectName: "livePlayerView"
+            Component.onDestruction: livePlayerController.routeExited()
+        }
+    }
     Component { id: detailsPage; Page { objectName: "detailsView" } }
     Component { id: reviewPage; Page { objectName: "acquisitionReviewView" } }
     Component { id: advancedPage; Page { objectName: "advancedExtensionsView" } }
     Component { id: controlPage; Page { objectName: "extensionControlView" } }
+    // An add-on's page that says which copy of the add-on it was opened for, as the real one does.
+    Component {
+        id: copyAddonPage
+        Page {
+            objectName: "extensionControlView"
+            property var stackView: null
+            property string extensionId: ""
+            property string instanceId: ""
+            property string note: ""
+        }
+    }
     Component { id: marketplacePage; Page { objectName: "communityMarketplaceView" } }
 
     // Stand-ins for the two Add-ons pages that count what the real ones read: each reads the
@@ -308,6 +384,7 @@ TestCase {
         sessionManager.controlPlaneCleared = 0
         playerController.begun = 0
         playerController.ended = 0
+        livePlayerController.routeExits = 0
         apiClient.homeRole = "owner"
         apiClient.activeProfileType = "account"
         apiClient.activeProfileId = "profile-1"
@@ -1033,9 +1110,252 @@ TestCase {
         settle(frame)
         compare(frame.current, "live")
         compare(frame.topName, "liveView")
-        verify(frame.topItem.liveModel === liveCatalogModel)
-        verify(frame.topItem.playerController === livePlayerController)
-        compare(frame.topItem.serverBaseUrl, "http://192.168.1.20:44301")
+        verify(frame.topItem.stackView === frame.navigationStack)
+    }
+
+    // Live TV is the rebuilt page, handed its own stack and nothing else: it reads the Live
+    // connection itself.
+    function test_live_tv_is_the_rebuilt_one() {
+        var frame = frameOnHome()
+        compare(frame.defaultPageSources.live, "live/LivePage.qml")
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        compare(frame.topName, "liveView")
+        compare(frame.navigationStack.depth, 2)              // over the place's empty base page
+        verify(frame.topItem.stackView === frame.navigationStack)
+        verify(frame.topItem.liveModel === null, "the page was handed the classic model")
+        verify(frame.topItem.client === null, "the page was handed the client")
+        verify(frame.topItem.playerController === null, "the page was handed the player")
+        compare(frame.topItem.serverBaseUrl, "")
+    }
+
+    // Opened from the sidebar or from a page, Live TV takes the keyboard: keys typed next would
+    // otherwise go to the page left behind, out of sight.
+    function test_live_tv_takes_the_keyboard_when_opened() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.topItem
+        home.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", home)
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        compare(frame.topName, "liveView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+
+        // Again through Add-ons' "Open live TV", with Live TV kept from before.
+        frame.open("extensions")
+        settle(frame)
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        frame.topItem.openLiveRequested()
+        settle(frame)
+        compare(frame.topName, "liveView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+
+        // A second click while in the place brings back its first page, with the keyboard.
+        frame.navigationStack.push(detailsPage, { stackView: frame.navigationStack }, StackView.Immediate)
+        frame.topItem.forceActiveFocus()
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        compare(frame.topName, "liveView")
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+    }
+
+    // True when the item lies inside the stack.
+    function within(item, stack) {
+        for (var at = item; at !== null && at !== undefined; at = at.parent) {
+            if (at === stack) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Left with one programme's page on top and opened again, from the sidebar or from Add-ons'
+    // "Open live TV": that page gets the keyboard, not the page of the place just left.
+    function test_back_to_live_tv_with_a_programme_on_top_gives_that_page_the_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.openLive()
+        settle(frame)
+        frame.navigationStack.push(programmePage, { stackView: frame.navigationStack }, StackView.Immediate)
+        var programme = frame.topItem
+        compare(programme.objectName, "liveDetailsView")
+        programme.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", programme)
+
+        frame.open("find_media")
+        settle(frame)
+        var find = frame.topItem
+        find.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", find)
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        compare(frame.topName, "liveDetailsView")
+        verify(frame.topItem === programme, "the programme's page was not kept")
+        tryCompare(testWindow, "activeFocusItem", programme)
+
+        // Again through Add-ons' "Open live TV".
+        frame.open("extensions")
+        settle(frame)
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        frame.topItem.openLiveRequested()
+        settle(frame)
+        compare(frame.topName, "liveDetailsView")
+        tryCompare(testWindow, "activeFocusItem", programme)
+    }
+
+    // An add-on's page pushed over the Live player (to connect its account), and the person goes
+    // elsewhere from the sidebar. The player is closed, which makes Live TV the page on top of its
+    // hidden place again; a Live page that hands the keyboard back only while in sight leaves it
+    // alone, and the keyboard does not end in the hidden place.
+    function test_leaving_live_from_an_add_on_page_over_the_player_leaves_no_keyboard_behind() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { live: carefulLivePage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        frame.openLive()
+        settle(frame)
+        var live = frame.topItem
+        var liveStack = frame.navigationStack
+        tryCompare(testWindow, "activeFocusItem", live)
+        var takesBefore = live.takes
+        liveStack.push(livePlayerPage, { stackView: liveStack }, StackView.Immediate)
+        liveStack.push(controlPage, { stackView: liveStack, extensionId: "sample.live" }, StackView.Immediate)
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        compare(frame.current, "home")
+        compare(liveStack.currentItem, live)                 // the player was closed
+        verify(!liveStack.visible)
+        wait(50)
+        compare(live.takes, takesBefore, "the hidden Live page took the keyboard")
+        verify(!within(testWindow.activeFocusItem, liveStack), "the keyboard stayed in the hidden Live place")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    // The same road with a Live page that takes the keyboard back blindly, at once and a moment
+    // later: the frame closes the player only once Live TV is out of sight, and hands the keyboard
+    // on from a place it hides, so the keyboard still does not end in the hidden place.
+    function test_leaving_live_over_the_player_keeps_the_keyboard_out_of_sight_whatever_the_page_does() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { live: blindLivePage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        frame.openLive()
+        settle(frame)
+        var live = frame.topItem
+        var liveStack = frame.navigationStack
+        liveStack.push(livePlayerPage, { stackView: liveStack }, StackView.Immediate)
+        liveStack.push(controlPage, { stackView: liveStack, extensionId: "sample.live" }, StackView.Immediate)
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+
+        mouseClick(child(frame, "navigation_find_media"))
+        settle(frame)
+        compare(frame.current, "find_media")
+        compare(liveStack.currentItem, live)
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, liveStack), "the keyboard stayed in the hidden Live place")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    // Signed out with the Live player open: every page is thrown away, and the player tells the
+    // Live connection once that the person left.
+    function test_a_sign_out_with_the_live_player_open_ends_its_playback_once() {
+        var frame = frameOnHome()
+        frame.openLive()
+        settle(frame)
+        frame.navigationStack.push(leavingLivePlayerPage, { stackView: frame.navigationStack }, StackView.Immediate)
+        compare(frame.topName, "livePlayerView")
+        compare(livePlayerController.routeExits, 0)
+        apiClient.authToken = ""
+        apiClient.authExpired("")
+        tryCompare(frame, "topName", "connectView")
+        tryCompare(livePlayerController, "routeExits", 1)
+        wait(50)
+        compare(livePlayerController.routeExits, 1)
+    }
+
+    // The toolbar's refresh button with a page that names it with nothing, and a press that comes
+    // when the page no longer offers a refresh.
+    function test_the_toolbar_refresh_speaks_refresh_without_a_name_and_asks_only_when_offered() {
+        var frame = makeFrame(Object.assign({}, standIns, { live: refreshingLivePage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        frame.openLive()
+        settle(frame)
+        var page = frame.topItem
+        var button = child(frame, "liveRefreshButton")
+        page.refreshLabel = ""
+        compare(button.label, "Refresh")
+        compare(button.Accessible.name, "Refresh")
+        button.clicked()
+        compare(page.refreshes, 1)
+        page.refreshShown = false
+        button.clicked()
+        compare(page.refreshes, 1, "a page that no longer offers a refresh was asked to read again")
+    }
+
+    // The toolbar's refresh button is the page's: shown when the page on top offers it, named by
+    // it, pressing it reads the page again, and a spinner takes its place while the page reads.
+    function test_the_toolbar_refresh_follows_the_page() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { live: refreshingLivePage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var slot = child(frame, "liveRefreshSlot")
+        var button = child(frame, "liveRefreshButton")
+        var busy = child(frame, "liveRefreshBusy")
+        verify(!slot.visible, "a page without refreshShown got the button")
+
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        var page = frame.topItem
+        compare(page.objectName, "liveView")
+        verify(slot.visible)
+        verify(button.visible)
+        verify(!busy.visible)
+        compare(button.width, 32)
+        compare(button.icon, "refresh")
+        compare(button.label, "Refresh Live streams")
+        compare(button.Accessible.name, "Refresh Live streams")
+        waitForRendering(frame)
+        mouseClick(button)
+        compare(page.refreshes, 1)
+
+        // While the page reads, the spinner, and nothing to press.
+        page.refreshBusy = true
+        verify(slot.visible)
+        verify(!button.visible)
+        verify(busy.visible)
+        page.refreshBusy = false
+        verify(button.visible)
+
+        // Tab reaches it from the page.
+        var probe = Qt.createQmlObject("import QtQuick; Item { width: 1; height: 1; activeFocusOnTab: true }", page)
+        probe.forceActiveFocus()
+        tryCompare(probe, "activeFocus", true)
+        for (var i = 0; i < 6 && !button.activeFocus; ++i) {
+            keyClick(Qt.Key_Tab)
+        }
+        verify(button.activeFocus, "Tab did not reach the refresh button")
+        keyClick(Qt.Key_Space)
+        compare(page.refreshes, 2)
+        probe.destroy()
+
+        // A page that stops offering it loses the button, and so does another place.
+        page.refreshShown = false
+        verify(!slot.visible)
+        page.refreshShown = true
+        verify(slot.visible)
+        frame.open("find_media")
+        settle(frame)
+        verify(!slot.visible)
     }
 
     // ---- Add-ons and one add-on's page ----
@@ -1045,7 +1365,7 @@ TestCase {
         compare(frame.defaultPageSources.extensions, "addons/AddonsPage.qml")
         compare(frame.defaultPageSources.addon, "addons/AddonPage.qml")
         // The other pages are where they were.
-        compare(frame.defaultPageSources.live, "../views/LiveView.qml")
+        compare(frame.defaultPageSources.live, "live/LivePage.qml")
         compare(frame.defaultPageSources.acquisition, "downloads/DownloadsPage.qml")
         compare(frame.defaultPageSources.settings, "settings/SettingsPage.qml")
         // The two pages are not read ahead.
@@ -1236,6 +1556,85 @@ TestCase {
         tryCompare(frame, "topName", "connectView")
         compare(frame.current, "home")
         compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    function frameWithCopies() {
+        var frame = makeFrame(Object.assign({}, standIns, { "addon": copyAddonPage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        return frame
+    }
+
+    // Asked for with the copy of the add-on (Live TV's "Connect…"): the add-on's page is opened
+    // for that copy; asked for without one, the page has none, as before.
+    function test_an_add_on_opened_for_one_copy_is_handed_that_copy() {
+        var frame = frameWithCopies()
+        frame.open("find_media")
+        settle(frame)
+        frame.openAddon("elixir.live.iptv", " copy-two ")
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.navigationStack.depth, 3)
+        compare(frame.topName, "extensionControlView")
+        compare(frame.topItem.extensionId, "elixir.live.iptv")
+        compare(frame.topItem.instanceId, "copy-two")
+
+        frame.open("find_media")
+        settle(frame)
+        frame.openAddon("elixir.modules.debrid")
+        settle(frame)
+        compare(frame.topItem.extensionId, "elixir.modules.debrid")
+        compare(frame.topItem.instanceId, "")
+    }
+
+    // The same add-on open for one copy: asked for another copy, its page takes the place of the
+    // one shown, out of sight or in sight; asked for the same copy, or with no copy said, the page
+    // is shown as it was left.
+    function test_another_copy_of_the_add_on_open_replaces_the_page() {
+        var frame = frameWithCopies()
+        frame.open("find_media")
+        settle(frame)
+        frame.openAddon("elixir.live.iptv", "copy-one")
+        settle(frame)
+        var stack = frame.navigationStack
+        var list = stack.get(1, StackView.DontLoad)
+        var first = frame.topItem
+        first.note = "a key half typed"
+
+        frame.open("find_media")
+        settle(frame)
+        frame.openAddon("elixir.live.iptv", "copy-one")
+        settle(frame)
+        verify(frame.topItem === first, "the same copy's page was built again")
+        compare(first.note, "a key half typed")
+
+        frame.open("find_media")
+        settle(frame)
+        frame.openAddon("elixir.live.iptv")
+        settle(frame)
+        verify(frame.topItem === first, "with no copy said, the open page was built again")
+
+        frame.open("find_media")
+        settle(frame)
+        frame.openAddon("elixir.live.iptv", "copy-two")
+        settle(frame)
+        compare(frame.current, "extensions")
+        verify(frame.navigationStack === stack)
+        compare(stack.depth, 3)
+        verify(stack.get(1, StackView.DontLoad) === list)
+        verify(frame.topItem !== first, "the other copy's page was not opened")
+        compare(frame.topItem.instanceId, "copy-two")
+        var second = frame.topItem
+
+        // In sight: the other copy takes its place over the list too.
+        frame.openAddon("elixir.live.iptv", "copy-one")
+        settle(frame)
+        compare(stack.depth, 3)
+        verify(stack.get(1, StackView.DontLoad) === list)
+        verify(frame.topItem !== second)
+        compare(frame.topItem.instanceId, "copy-one")
+        stack.pop()
+        settle(frame)
+        verify(frame.topItem === list)
     }
 
     function test_an_add_on_without_an_id_opens_nothing() {
@@ -1505,13 +1904,13 @@ TestCase {
         frame.navigationStack.pop()
         settle(frame)
         verify(!strip.visible)
-        // Not for the live player or the sign-in page, which take the whole window too.
+        // Also over the live player; not over the sign-in page, which takes the whole window too.
         frame.openLive()
         settle(frame)
         frame.navigationStack.push(livePlayerPage, { stackView: frame.navigationStack })
         settle(frame)
         verify(frame.covered)
-        verify(!strip.visible)
+        verify(strip.visible)
         apiClient.authToken = ""
         apiClient.authExpired("")
         tryCompare(frame, "topName", "connectView")

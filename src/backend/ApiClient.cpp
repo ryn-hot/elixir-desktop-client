@@ -248,6 +248,26 @@ QVariantMap parseApiErrorPayload(
         const QJsonDocument doc = QJsonDocument::fromJson(payload, &parseError);
         if (parseError.error == QJsonParseError::NoError && doc.isObject()) {
             const QJsonObject obj = doc.object();
+            // Live's routes answer a refusal in their own form, {"data": null, "meta": {...},
+            // "errors": [{"code", "message", "retryable", ...}]}, and in no other: the first
+            // error is the answer's.
+            if (path.startsWith(QStringLiteral("/api/v1/live/")) && obj.value("errors").isArray()) {
+                const QJsonArray errors = obj.value("errors").toArray();
+                const QJsonObject first = errors.isEmpty() ? QJsonObject() : errors.first().toObject();
+                const QString liveCode = first.value("code").toString().trimmed();
+                const QString liveMessage = first.value("message").toString().trimmed();
+                if (!liveCode.isEmpty() && !liveMessage.isEmpty()) {
+                    result.insert("code", liveCode);
+                    result.insert("message", liveMessage);
+                    if (first.value("retryable").isBool()) {
+                        result.insert("retryable", first.value("retryable").toBool());
+                    }
+                    if (first.value("retryAfterSeconds").isDouble()) {
+                        result.insert("retryAfterSeconds", first.value("retryAfterSeconds").toInt());
+                    }
+                    return result;
+                }
+            }
             const QString code = obj.value("code").toString().trimmed();
             if (!code.isEmpty()) {
                 result.insert("code", code);
@@ -530,6 +550,11 @@ void ApiClient::setAuthToken(const QString &value) {
     if (m_authToken == accepted) {
         return;
     }
+    if (accepted.isEmpty()) {
+        // Told while the sign-in and its server still hold, so that what must be said to the
+        // server under it (the end of a Live playback) can still go.
+        emit signInEnding();
+    }
     m_authToken = accepted;
     if (accepted.isEmpty()) {
         // The store first, then the add-on slots, both before authTokenChanged, each inside the
@@ -537,6 +562,8 @@ void ApiClient::setAuthToken(const QString &value) {
         clearMarketplaceState(QStringLiteral("Signed out."));
         // Before authTokenChanged, so that every page that hears of the sign-out reads empty lists.
         clearExtensionsState(QStringLiteral("Signed out."));
+        // Live's network settings belong to the sign-in that ends, as the add-on slots do.
+        clearLiveEgressState(QStringLiteral("Signed out."));
     }
     emit authTokenChanged();
 }
@@ -1046,6 +1073,10 @@ void ApiClient::refreshAuth() {
 }
 
 void ApiClient::logout() {
+    // Before the server is asked to end the sign-in, which it may do before anything sent later.
+    if (!m_authToken.isEmpty()) {
+        emit signInEnding();
+    }
     cancelOutstandingRequests(QStringLiteral("Signed out."));
     if (m_authToken.isEmpty()) {
         clearAuthenticationState(true);
@@ -1166,6 +1197,10 @@ void ApiClient::selectProfile(const QString &profileId, const QString &pin) {
     if (normalizedProfileId.isEmpty()) {
         emit requestFailed("/api/v1/profiles", "Profile id is required.");
         return;
+    }
+    // The sign-in of the profile being left still holds here; the answer replaces it.
+    if (!m_authToken.isEmpty()) {
+        emit signInEnding();
     }
     cancelOutstandingRequests(QStringLiteral("Profile changed."));
     m_profileSwitchInFlight = true;
@@ -4326,6 +4361,26 @@ void ApiClient::setLiveEgressLoading(bool loading) {
     emit liveEgressLoadingChanged();
 }
 
+// Both are emptied first and only then told, each only where it held something.
+void ApiClient::clearLiveEgressState(const QString &reason) {
+    const bool status = !m_liveEgressStatus.isEmpty();
+    const bool loading = m_liveEgressLoading;
+    if (!status && !loading) {
+        return;
+    }
+    m_liveEgressStatus.clear();
+    m_liveEgressLoading = false;
+    // Kept as it was around the signals, should one of them lead to another emptying.
+    const bool wasEmptying = m_emptyingExtensions;
+    const QString previousReason = m_emptyingReason;
+    m_emptyingExtensions = true;
+    m_emptyingReason = reason;
+    if (status) emit liveEgressChanged();
+    if (loading) emit liveEgressLoadingChanged();
+    m_emptyingExtensions = wasEmptying;
+    m_emptyingReason = previousReason;
+}
+
 void ApiClient::updateLiveEgressStatus(const QJsonObject &obj) {
     const QVariantMap value = obj.toVariantMap();
     if (m_liveEgressStatus == value) {
@@ -6699,6 +6754,8 @@ void ApiClient::cancelOutstandingRequests(const QString &reason) {
     // Last, so that the handlers of the requests failed above have run before the slots empty;
     // anything they asked for was turned away above.
     clearExtensionsState(reason);
+    // A read of them cut off above has no answer to come, so its busy mark goes here too.
+    clearLiveEgressState(reason);
 }
 
 void ApiClient::clearAuthenticationState(bool clearRefreshToken) {
@@ -6941,8 +6998,8 @@ bool isElixirErrorAnswer(const QByteArray &payload) {
         && obj.value("message").isString();
 }
 
-// The keys of an Elixir server's health answer that every version of it sends
-// (elixir-server/src/http/handlers/health.rs): a text status, the environment, the time,
+// The keys that every version of an Elixir server sends in the server's health answer:
+// a text status, the environment, the time,
 // the database's state and the mDNS part, which carries the server's name.
 bool isElixirHealthAnswer(const QJsonDocument &doc) {
     if (!doc.isObject()) {

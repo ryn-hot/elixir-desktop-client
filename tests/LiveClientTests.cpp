@@ -18,6 +18,7 @@
 #include <QNetworkRequest>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTimeZone>
@@ -482,6 +483,21 @@ private slots:
   void c31AdminTransportCoversEveryMutationAndCasBody();
   void c31AdminResponsesRejectSecretsAndMismatchedIdentity();
   void c31AdminInvalidInputNeverLeavesTheClient();
+  void browseCallsSendExactlyTheModelsRequests();
+  void browseAnswersCarryTheModelsNames();
+  void browseAnswersNeverReachTheClassicModel();
+  void browseBadInputFailsOneTurnLater();
+  void browseCallsAreCancelledAsAnyOther();
+  void browseFailuresCarryTheServersWords();
+  void browseGenerationStartIsTwoToTheFortieth();
+  void theThreeCodesTheServerSendsAreKnown();
+  void theLiveClientTellsTheSignInEndingBeforeItCancels();
+  void theLiveClientRelaysTheSignInEnding();
+  void anEndOnItsWayOutlivesACancelOfEverything();
+  void anEndIsNeverRenewedUnderAnotherSignIn();
+  void anEndToldAtASignOutStartsNoRenewal();
+  void anEndToldWhileTheSignInStillHoldsIsNotRenewed();
+  void aFinishedAnswerIsReadOnlyWhileItIsOpen();
 };
 
 void LiveClientTests::
@@ -1647,6 +1663,851 @@ void LiveClientTests::c31AdminInvalidInputNeverLeavesTheClient() {
     QCOMPARE(arguments.at(3).toMap().value(QStringLiteral("code")).toString(),
              QStringLiteral("LIVE_CLIENT_INVALID_REQUEST"));
   }
+}
+
+namespace {
+
+QSet<QString> keysOf(const QVariantMap &map) {
+  const QStringList keys = map.keys();
+  return QSet<QString>(keys.cbegin(), keys.cend());
+}
+
+QSet<QString> nameSet(std::initializer_list<const char *> names) {
+  QSet<QString> result;
+  for (const char *name : names) {
+    result.insert(QString::fromLatin1(name));
+  }
+  return result;
+}
+
+// One request as the server sees it: how it was sent, where, with which headers and how long
+// it may take.
+bool sameRequest(const CapturedNetworkRequest &left,
+                 const CapturedNetworkRequest &right) {
+  return left.operation == right.operation &&
+         left.url.toString(QUrl::FullyEncoded) ==
+             right.url.toString(QUrl::FullyEncoded) &&
+         left.headers == right.headers && left.body == right.body &&
+         left.transferTimeoutMs == right.transferTimeoutMs;
+}
+
+QByteArray liveRefusal(const QString &code, const QString &message,
+                       bool retryable) {
+  return QJsonDocument(
+             QJsonObject{
+                 {QStringLiteral("data"), QJsonValue::Null},
+                 {QStringLiteral("meta"), meta(QStringLiteral("none"))},
+                 {QStringLiteral("errors"),
+                  QJsonArray{QJsonObject{
+                      {QStringLiteral("code"), code},
+                      {QStringLiteral("message"), message},
+                      {QStringLiteral("retryable"), retryable},
+                  }}},
+             })
+      .toJson(QJsonDocument::Compact);
+}
+
+} // namespace
+
+void LiveClientTests::browseCallsSendExactlyTheModelsRequests() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  const quint64 start = quint64{1} << 40;
+  const QVariantMap filters{
+      {QStringLiteral("sport"), QStringLiteral("a+b")},
+      {QStringLiteral("live_now"), true},
+      {QStringLiteral("tags"),
+       QVariantList{QStringLiteral("x"), QStringLiteral("y")}},
+  };
+
+  for (int kind = 0; kind < 4; ++kind) {
+    quint64 classic = 0;
+    quint64 browse = 0;
+    switch (kind) {
+    case 0:
+      classic = live.listProviders(3);
+      browse = live.browseProviders(start);
+      break;
+    case 1:
+      classic = live.listCatalogs(3);
+      browse = live.browseCatalogs(start);
+      break;
+    case 2:
+      classic = live.listCatalogItems(kProviderId, QStringLiteral("live_events"),
+                                      filters, QStringLiteral("c"), 40, 3);
+      browse = live.browseCatalogItems(kProviderId,
+                                       QStringLiteral("live_events"), filters,
+                                       QStringLiteral("c"), 40, start);
+      break;
+    case 3:
+      classic = live.getItem(kProviderId,
+                             QStringLiteral("lvk1.item.fixture-key-value"), 3);
+      browse = live.browseItem(kProviderId,
+                               QStringLiteral("lvk1.item.fixture-key-value"),
+                               start);
+      break;
+    }
+    QVERIFY(classic > 0);
+    QVERIFY2(browse > classic, qPrintable(QString::number(kind)));
+    QCOMPARE(network.capturedRequests().size(), 2 * (kind + 1));
+    const CapturedNetworkRequest &expected =
+        network.capturedRequests().at(2 * kind);
+    const CapturedNetworkRequest &sent =
+        network.capturedRequests().at(2 * kind + 1);
+    QVERIFY2(sameRequest(expected, sent),
+             qPrintable(sent.url.toString(QUrl::FullyEncoded)));
+    QCOMPARE(capturedHeader(sent, QByteArrayLiteral("Authorization")),
+             QByteArrayLiteral("Bearer test-access-token"));
+    QCOMPARE(capturedHeader(sent, QByteArrayLiteral("Accept")),
+             QByteArrayLiteral("application/json"));
+    QCOMPARE(sent.transferTimeoutMs, kind == 0 ? 15'000 : 135'000);
+    live.cancel(classic);
+    live.cancel(browse);
+  }
+
+  const QString query =
+      network.capturedRequests().at(5).url.query(QUrl::FullyEncoded);
+  QCOMPARE(query, QStringLiteral("limit=40&cursor=c&filters[live_now]=true&"
+                                 "filters[sport]=a%2Bb&filters[tags]=x&"
+                                 "filters[tags]=y"));
+}
+
+void LiveClientTests::browseAnswersCarryTheModelsNames() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+
+  QJsonObject providers = QJsonDocument::fromJson(providersEnvelope()).object();
+  providers.insert(QStringLiteral("meta"), meta(QStringLiteral("stale")));
+  QJsonObject catalogs = QJsonDocument::fromJson(catalogsEnvelope()).object();
+  catalogs.insert(QStringLiteral("meta"),
+                  meta(QStringLiteral("fresh"), true));
+  catalogs.insert(
+      QStringLiteral("errors"),
+      QJsonArray{QJsonObject{
+          {QStringLiteral("code"), QStringLiteral("LIVE_PROVIDER_TIMEOUT")},
+          {QStringLiteral("message"),
+           QStringLiteral("The Live provider did not respond in time.")},
+          {QStringLiteral("retryable"), true},
+          {QStringLiteral("providerId"), kReplacementProviderId},
+      }});
+  QJsonObject page =
+      QJsonDocument::fromJson(pageEnvelope(QStringLiteral("First"))).object();
+  QJsonObject pageData = page.value(QStringLiteral("data")).toObject();
+  QJsonArray pageItems = pageData.value(QStringLiteral("items")).toArray();
+  QJsonObject open = item(QStringLiteral("Open ended"),
+                          QStringLiteral("2026-07-10T21:00:00Z"),
+                          QStringLiteral("lvk1.item.second-fixture-value"));
+  open.remove(QStringLiteral("endsAt"));
+  pageItems.append(open);
+  pageData.insert(QStringLiteral("items"), pageItems);
+  page.insert(QStringLiteral("data"), pageData);
+
+  network.enqueue(jsonResponse(QJsonDocument(providers).toJson()));
+  network.enqueue(jsonResponse(QJsonDocument(catalogs).toJson()));
+  network.enqueue(jsonResponse(QJsonDocument(page).toJson()));
+  network.enqueue(jsonResponse(itemEnvelope()));
+  LiveApiClient live(&auth, &network);
+  QSignalSpy answered(&live, &LiveApiClient::browseAnswered);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  const quint64 start = quint64{1} << 40;
+
+  const quint64 providersId = live.browseProviders(start);
+  const quint64 catalogsId = live.browseCatalogs(start + 1);
+  const quint64 pageId = live.browseCatalogItems(
+      kProviderId, QStringLiteral("live_events"), {}, {}, 40, start + 2);
+  const quint64 itemId = live.browseItem(
+      kProviderId, QStringLiteral("lvk1.item.fixture-key-value"), start + 3);
+  scheduler.runDue();
+  QCOMPARE(failed.count(), 0);
+  QCOMPARE(answered.count(), 4);
+
+  const QList<QVariant> first = answered.at(0);
+  QCOMPARE(first.at(0).toULongLong(), providersId);
+  QCOMPARE(first.at(1).toULongLong(), start);
+  QCOMPARE(first.at(2).toString(), QStringLiteral("providers"));
+  const QVariantMap providersData = first.at(3).toMap();
+  QCOMPARE(keysOf(providersData),
+           nameSet({"providers", "stale", "partial", "errors"}));
+  QCOMPARE(providersData.value(QStringLiteral("stale")).toBool(), true);
+  QCOMPARE(providersData.value(QStringLiteral("partial")).toBool(), false);
+  QCOMPARE(providersData.value(QStringLiteral("errors")).toList().size(), 0);
+  const QVariantList providerList =
+      providersData.value(QStringLiteral("providers")).toList();
+  QCOMPARE(providerList.size(), 1);
+  const QVariantMap provider = providerList.first().toMap();
+  QCOMPARE(keysOf(provider),
+           nameSet({"providerId", "instanceId", "extensionId", "name",
+                    "readiness", "disabledReason", "accountState",
+                    "contractVersion", "itemTypes", "protocols"}));
+  QCOMPARE(provider.value(QStringLiteral("instanceId")).toString(),
+           kInstanceId);
+  QCOMPARE(provider.value(QStringLiteral("disabledReason")).toString(),
+           QString());
+
+  const QList<QVariant> second = answered.at(1);
+  QCOMPARE(second.at(0).toULongLong(), catalogsId);
+  QCOMPARE(second.at(1).toULongLong(), start + 1);
+  QCOMPARE(second.at(2).toString(), QStringLiteral("catalogs"));
+  const QVariantMap catalogsData = second.at(3).toMap();
+  QCOMPARE(keysOf(catalogsData),
+           nameSet({"catalogs", "stale", "partial", "errors"}));
+  QCOMPARE(catalogsData.value(QStringLiteral("stale")).toBool(), false);
+  QCOMPARE(catalogsData.value(QStringLiteral("partial")).toBool(), true);
+  const QVariantList catalogErrors =
+      catalogsData.value(QStringLiteral("errors")).toList();
+  QCOMPARE(catalogErrors.size(), 1);
+  QCOMPARE(keysOf(catalogErrors.first().toMap()),
+           nameSet({"code", "message", "retryable", "providerId"}));
+  QCOMPARE(catalogErrors.first().toMap().value(QStringLiteral("providerId"))
+               .toString(),
+           kReplacementProviderId);
+  const QVariantMap catalog =
+      catalogsData.value(QStringLiteral("catalogs")).toList().first().toMap();
+  QCOMPARE(keysOf(catalog),
+           nameSet({"providerId", "catalogId", "name", "description",
+                    "itemTypes", "presentation", "order", "filters"}));
+  const QVariantMap filter =
+      catalog.value(QStringLiteral("filters")).toList().first().toMap();
+  QCOMPARE(keysOf(filter),
+           nameSet({"id", "label", "type", "required", "default", "options"}));
+  QCOMPARE(keysOf(filter.value(QStringLiteral("options")).toList().first()
+                      .toMap()),
+           nameSet({"value", "label"}));
+
+  const QList<QVariant> third = answered.at(2);
+  QCOMPARE(third.at(0).toULongLong(), pageId);
+  QCOMPARE(third.at(1).toULongLong(), start + 2);
+  QCOMPARE(third.at(2).toString(), QStringLiteral("page"));
+  const QVariantMap pageAnswer = third.at(3).toMap();
+  QCOMPARE(keysOf(pageAnswer),
+           nameSet({"providerId", "catalogId", "items", "cursor", "hasMore",
+                    "stale", "partial", "errors"}));
+  QCOMPARE(pageAnswer.value(QStringLiteral("providerId")).toString(),
+           kProviderId);
+  QCOMPARE(pageAnswer.value(QStringLiteral("catalogId")).toString(),
+           QStringLiteral("live_events"));
+  QCOMPARE(pageAnswer.value(QStringLiteral("cursor")).toString(), QString());
+  QCOMPARE(pageAnswer.value(QStringLiteral("hasMore")).toBool(), false);
+  const QVariantList items = pageAnswer.value(QStringLiteral("items")).toList();
+  QCOMPARE(items.size(), 2);
+  const QSet<QString> itemNames =
+      nameSet({"providerId", "itemKey", "itemType", "title", "subtitle",
+               "description", "status", "startsAt", "endsAt", "poster",
+               "background", "logo", "categories", "badges", "facts",
+               "startsAtUtc", "endsAtUtc", "startsAtLocal", "endsAtLocal"});
+  const QVariantMap firstItem = items.at(0).toMap();
+  QCOMPARE(keysOf(firstItem), itemNames);
+  const QDateTime startsAt =
+      firstItem.value(QStringLiteral("startsAt")).toDateTime();
+  QCOMPARE(startsAt, QDateTime(QDate(2026, 7, 10), QTime(20, 0), QTimeZone::UTC));
+  QCOMPARE(firstItem.value(QStringLiteral("startsAtUtc")).toDateTime(),
+           startsAt);
+  const QDateTime local =
+      firstItem.value(QStringLiteral("startsAtLocal")).toDateTime();
+  QCOMPARE(local, startsAt);
+  QCOMPARE(local.timeZone(), QTimeZone::systemTimeZone());
+  QCOMPARE(firstItem.value(QStringLiteral("endsAtLocal")).toDateTime(),
+           QDateTime(QDate(2026, 7, 10), QTime(22, 0), QTimeZone::UTC));
+  const QVariantMap secondItem = items.at(1).toMap();
+  QCOMPARE(keysOf(secondItem), itemNames);
+  QVERIFY(!secondItem.value(QStringLiteral("endsAt")).isValid());
+  QVERIFY(!secondItem.value(QStringLiteral("endsAtUtc")).isValid());
+  QVERIFY(!secondItem.value(QStringLiteral("endsAtLocal")).isValid());
+  QVERIFY(!secondItem.value(QStringLiteral("background")).isValid());
+
+  const QList<QVariant> fourth = answered.at(3);
+  QCOMPARE(fourth.at(0).toULongLong(), itemId);
+  QCOMPARE(fourth.at(1).toULongLong(), start + 3);
+  QCOMPARE(fourth.at(2).toString(), QStringLiteral("item"));
+  const QVariantMap itemAnswer = fourth.at(3).toMap();
+  QCOMPARE(keysOf(itemAnswer), nameSet({"item", "streams", "stale", "errors"}));
+  QCOMPARE(keysOf(itemAnswer.value(QStringLiteral("item")).toMap()), itemNames);
+  const QVariantList streams =
+      itemAnswer.value(QStringLiteral("streams")).toList();
+  QCOMPARE(streams.size(), 1);
+  QCOMPARE(keysOf(streams.first().toMap()),
+           nameSet({"streamOptionKey", "label", "quality", "language",
+                    "protocolHint", "priority"}));
+
+  // A page with a place for more says where it is.
+  network.enqueue(jsonResponse(pageEnvelope(
+      QStringLiteral("More"), QStringLiteral("lvk1.cursor.next-value"))));
+  live.browseCatalogItems(kProviderId, QStringLiteral("live_events"), {}, {},
+                          40, start + 4);
+  scheduler.runDue();
+  QCOMPARE(answered.count(), 5);
+  const QVariantMap more = answered.at(4).at(3).toMap();
+  QCOMPARE(more.value(QStringLiteral("cursor")).toString(),
+           QStringLiteral("lvk1.cursor.next-value"));
+  QCOMPARE(more.value(QStringLiteral("hasMore")).toBool(), true);
+}
+
+void LiveClientTests::browseAnswersNeverReachTheClassicModel() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(pageEnvelope(QStringLiteral("Classic"))));
+  LiveApiClient live(&auth, &network);
+  LiveCatalogModel model(&live);
+  model.selectCatalog(kProviderId, QStringLiteral("live_events"));
+  scheduler.runDue();
+  QCOMPARE(model.rowCount(), 1);
+
+  QSignalSpy providers(&live, &LiveApiClient::providersReceived);
+  QSignalSpy catalogs(&live, &LiveApiClient::catalogsReceived);
+  QSignalSpy pages(&live, &LiveApiClient::catalogPageReceived);
+  QSignalSpy items(&live, &LiveApiClient::itemReceived);
+  QSignalSpy answered(&live, &LiveApiClient::browseAnswered);
+  QSignalSpy loading(&model, &LiveCatalogModel::loadingChanged);
+  const QVariantMap lastError = model.lastError();
+  const QVariantList errors = model.errors();
+  const auto unchanged = [&]() {
+    return model.rowCount() == 1 &&
+           model.data(model.index(0), LiveCatalogModel::TitleRole).toString() ==
+               QStringLiteral("Classic") &&
+           model.lastError() == lastError && model.errors() == errors &&
+           !model.pageLoading() && !model.loadingMore() &&
+           !model.itemLoading() && loading.count() == 0;
+  };
+  const quint64 start = live.browseGenerationStart();
+
+  network.enqueue(jsonResponse(pageEnvelope(QStringLiteral("Browsed"))));
+  network.enqueue(jsonResponse(providersEnvelope()));
+  network.enqueue(jsonResponse(catalogsEnvelope()));
+  network.enqueue(jsonResponse(itemEnvelope()));
+  live.browseCatalogItems(kProviderId, QStringLiteral("live_events"), {}, {},
+                          40, start);
+  live.browseProviders(start);
+  live.browseCatalogs(start);
+  live.browseItem(kProviderId, QStringLiteral("lvk1.item.fixture-key-value"),
+                  start);
+  scheduler.runDue();
+  QCOMPARE(answered.count(), 4);
+  QVERIFY(unchanged());
+
+  network.enqueue(jsonResponse(errorEnvelope(), 504));
+  live.browseCatalogItems(kProviderId, QStringLiteral("live_events"), {}, {},
+                          40, start);
+  scheduler.runDue();
+  QVERIFY(unchanged());
+
+  network.enqueue(jsonResponse(pageEnvelope(QStringLiteral("Late")), 200, 50));
+  const quint64 cancelled = live.browseCatalogItems(
+      kProviderId, QStringLiteral("live_events"), {}, {}, 40, start);
+  live.cancel(cancelled);
+  scheduler.advance(50);
+  QVERIFY(unchanged());
+  QCOMPARE(answered.count(), 4);
+
+  QCOMPARE(providers.count(), 0);
+  QCOMPARE(catalogs.count(), 0);
+  QCOMPARE(pages.count(), 0);
+  QCOMPARE(items.count(), 0);
+
+  network.enqueue(jsonResponse(providersEnvelope()));
+  network.enqueue(jsonResponse(catalogsEnvelope()));
+  network.enqueue(jsonResponse(pageEnvelope(QStringLiteral("Classic"))));
+  model.refreshIndex();
+  scheduler.runDue();
+  scheduler.runDue();
+  QVERIFY(providers.count() == 1 && catalogs.count() == 1);
+  QCOMPARE(answered.count(), 4);
+}
+
+void LiveClientTests::browseBadInputFailsOneTurnLater() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy answered(&live, &LiveApiClient::browseAnswered);
+  const quint64 start = quint64{1} << 40;
+  QVariantMap many;
+  for (int index = 0; index < 13; ++index) {
+    many.insert(QStringLiteral("f%1").arg(index), QStringLiteral("x"));
+  }
+
+  QList<quint64> ids;
+  ids << live.browseCatalogItems(QStringLiteral("x"),
+                                 QStringLiteral("live_events"), {}, {}, 40,
+                                 start);
+  ids << live.browseCatalogItems(kProviderId, QStringLiteral("-x"), {}, {}, 40,
+                                 start);
+  ids << live.browseCatalogItems(kProviderId, QStringLiteral("live_events"),
+                                 many, {}, 40, start);
+  ids << live.browseCatalogItems(kProviderId, QStringLiteral("live_events"),
+                                 {{QStringLiteral("sport"), 7}}, {}, 40, start);
+  ids << live.browseItem(kProviderId, QStringLiteral("abc"), start);
+  ids << live.browseCatalogItems(kProviderId, QStringLiteral("live_events"), {},
+                                 {}, 0, start);
+  for (const quint64 id : ids) {
+    QVERIFY(id > 0);
+  }
+  QCOMPARE(QSet<quint64>(ids.cbegin(), ids.cend()).size(), ids.size());
+  QCOMPARE(failed.count(), 0);
+  QCOMPARE(network.capturedRequests().size(), 0);
+
+  QCoreApplication::processEvents();
+  QCOMPARE(failed.count(), 6);
+  QCOMPARE(network.capturedRequests().size(), 0);
+  QCOMPARE(answered.count(), 0);
+  for (int index = 0; index < failed.count(); ++index) {
+    const QList<QVariant> arguments = failed.at(index);
+    QCOMPARE(arguments.at(0).toULongLong(), ids.at(index));
+    QCOMPARE(arguments.at(1).toULongLong(), start);
+    QCOMPARE(arguments.at(2).toString(),
+             index == 4 ? QStringLiteral("/api/v1/live/items")
+                        : QStringLiteral("/api/v1/live/catalogs"));
+    QCOMPARE(arguments.at(3).toMap().value(QStringLiteral("code")).toString(),
+             QStringLiteral("LIVE_CLIENT_INVALID_REQUEST"));
+    QCOMPARE(arguments.at(3).toMap().value(QStringLiteral("retryable")).toBool(),
+             false);
+  }
+}
+
+void LiveClientTests::browseCallsAreCancelledAsAnyOther() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy cancelled(&live, &LiveApiClient::requestCancelled);
+  QSignalSpy answered(&live, &LiveApiClient::browseAnswered);
+  const quint64 start = quint64{1} << 40;
+
+  network.enqueue(jsonResponse(pageEnvelope(QStringLiteral("Late")), 200, 30));
+  const quint64 running = live.browseCatalogItems(
+      kProviderId, QStringLiteral("live_events"), {}, {}, 40, start + 5);
+  QCOMPARE(network.capturedRequests().size(), 1);
+  live.cancel(running);
+  QCOMPARE(cancelled.count(), 1);
+  QCOMPARE(cancelled.first().at(0).toULongLong(), running);
+  QCOMPARE(cancelled.first().at(1).toULongLong(), start + 5);
+  scheduler.advance(30);
+  QCOMPARE(answered.count(), 0);
+
+  const quint64 bad = live.browseItem(kProviderId, QStringLiteral("abc"), start);
+  QVERIFY(bad > running);
+  live.cancel(bad);
+  QCOMPARE(cancelled.count(), 2);
+  QCOMPARE(cancelled.at(1).at(0).toULongLong(), bad);
+  QCoreApplication::processEvents();
+  QCOMPARE(failed.count(), 0);
+
+  network.enqueue(jsonResponse(providersEnvelope(), 200, 30));
+  network.enqueue(jsonResponse(itemEnvelope(), 200, 30));
+  const quint64 one = live.browseProviders(start);
+  const quint64 two = live.browseItem(
+      kProviderId, QStringLiteral("lvk1.item.fixture-key-value"), start);
+  auth.setAuthToken(QString());
+  QCOMPARE(cancelled.count(), 4);
+  const QSet<quint64> both{cancelled.at(2).at(0).toULongLong(),
+                           cancelled.at(3).at(0).toULongLong()};
+  QCOMPARE(both, (QSet<quint64>{one, two}));
+  scheduler.advance(30);
+  QCOMPARE(answered.count(), 0);
+  QCOMPARE(failed.count(), 0);
+}
+
+void LiveClientTests::browseFailuresCarryTheServersWords() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(errorEnvelope(), 504));
+  network.enqueue(jsonResponse(errorEnvelope(), 504));
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy answered(&live, &LiveApiClient::browseAnswered);
+  const quint64 start = quint64{1} << 40;
+
+  const quint64 providersId = live.browseProviders(start);
+  const quint64 pageId = live.browseCatalogItems(
+      kProviderId, QStringLiteral("live_events"), {}, {}, 40, start + 1);
+  scheduler.runDue();
+  QCOMPARE(answered.count(), 0);
+  QCOMPARE(failed.count(), 2);
+  const QVariantMap expected{
+      {QStringLiteral("code"), QStringLiteral("LIVE_PROVIDER_TIMEOUT")},
+      {QStringLiteral("message"),
+       QStringLiteral("Live provider did not respond in time")},
+      {QStringLiteral("retryable"), true},
+      {QStringLiteral("retryAfterSeconds"), 15},
+      {QStringLiteral("providerId"), kProviderId},
+  };
+  QCOMPARE(failed.at(0).at(0).toULongLong(), providersId);
+  QCOMPARE(failed.at(0).at(1).toULongLong(), start);
+  QCOMPARE(failed.at(0).at(2).toString(),
+           QStringLiteral("/api/v1/live/providers"));
+  QCOMPARE(failed.at(0).at(3).toMap(), expected);
+  QCOMPARE(failed.at(1).at(0).toULongLong(), pageId);
+  QVERIFY(failed.at(1).at(2).toString().startsWith(
+      QStringLiteral("/api/v1/live/catalogs/") + kProviderId +
+      QStringLiteral("/live_events/items?")));
+  QCOMPARE(failed.at(1).at(3).toMap(), expected);
+}
+
+void LiveClientTests::browseGenerationStartIsTwoToTheFortieth() {
+  LiveApiClient live(nullptr);
+  QCOMPARE(live.browseGenerationStart(), quint64{1099511627776ULL});
+  QCOMPARE(live.property("browseGenerationStart").toULongLong(),
+           quint64{1099511627776ULL});
+}
+
+void LiveClientTests::theThreeCodesTheServerSendsAreKnown() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(
+      liveRefusal(QStringLiteral("LIVE_CLEANUP_INCOMPLETE"),
+                  QStringLiteral("The Live session ended, but delivery cleanup "
+                                 "is incomplete."),
+                  true),
+      503));
+  network.enqueue(jsonResponse(
+      liveRefusal(QStringLiteral("LIVE_KEY_NOT_CONFIGURED"),
+                  QStringLiteral("The requested Live key ID is not configured."),
+                  false),
+      404));
+  network.enqueue(jsonResponse(
+      liveRefusal(QStringLiteral("LIVE_KEY_ROTATION_INCOMPLETE"),
+                  QStringLiteral("The bounded Live key rotation could not "
+                                 "complete."),
+                  true),
+      409));
+  network.enqueue(jsonResponse(
+      liveRefusal(QStringLiteral("LIVE_SOMETHING_NEW"),
+                  QStringLiteral("Something new."), false),
+      409));
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+
+  QVERIFY(live.endSession(kSessionId, 3, 9) > 0);
+  live.rotateAdminKey(QStringLiteral("envelope"), QStringLiteral("key-2"), 1, 9);
+  live.rotateAdminKey(QStringLiteral("audit"), QStringLiteral("key-3"), 1, 9);
+  QVERIFY(live.listProviders(9) > 0);
+  scheduler.runDue();
+  QCOMPARE(failed.count(), 4);
+  const auto errorAt = [&failed](int index) {
+    return failed.at(index).at(3).toMap();
+  };
+  QCOMPARE(errorAt(0).value(QStringLiteral("code")).toString(),
+           QStringLiteral("LIVE_CLEANUP_INCOMPLETE"));
+  QCOMPARE(errorAt(0).value(QStringLiteral("message")).toString(),
+           QStringLiteral("The Live session ended, but delivery cleanup is "
+                          "incomplete."));
+  QCOMPARE(errorAt(0).value(QStringLiteral("retryable")).toBool(), true);
+  QCOMPARE(errorAt(1).value(QStringLiteral("code")).toString(),
+           QStringLiteral("LIVE_KEY_NOT_CONFIGURED"));
+  QCOMPARE(errorAt(1).value(QStringLiteral("message")).toString(),
+           QStringLiteral("The requested Live key ID is not configured."));
+  QCOMPARE(errorAt(1).value(QStringLiteral("retryable")).toBool(), false);
+  QCOMPARE(errorAt(2).value(QStringLiteral("code")).toString(),
+           QStringLiteral("LIVE_KEY_ROTATION_INCOMPLETE"));
+  QCOMPARE(errorAt(2).value(QStringLiteral("message")).toString(),
+           QStringLiteral("The bounded Live key rotation could not complete."));
+  QCOMPARE(errorAt(2).value(QStringLiteral("retryable")).toBool(), true);
+  QCOMPARE(errorAt(3).value(QStringLiteral("code")).toString(),
+           QStringLiteral("LIVE_CLIENT_NETWORK"));
+  QCOMPARE(errorAt(3).value(QStringLiteral("message")).toString(),
+           QStringLiteral("The Live request failed with HTTP 409."));
+}
+
+namespace {
+
+QVariantMap signedInState(qint64 rightsNumber) {
+  return {{QStringLiteral("session_id"),
+           QStringLiteral("a1000000-0000-4000-8000-000000000001")},
+          {QStringLiteral("home_id"),
+           QStringLiteral("c1000000-0000-4000-8000-000000000001")},
+          {QStringLiteral("active_profile_id"), kProfileId},
+          {QStringLiteral("active_profile_name"), QStringLiteral("Someone")},
+          {QStringLiteral("active_profile_type"), QStringLiteral("standard")},
+          {QStringLiteral("role"), QStringLiteral("member")},
+          {QStringLiteral("capabilities"),
+           QStringList{QStringLiteral("live.play")}},
+          {QStringLiteral("capability_revision"), rightsNumber}};
+}
+
+} // namespace
+
+void LiveClientTests::theLiveClientTellsTheSignInEndingBeforeItCancels() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  auth.setSessionState(signedInState(4));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(pageEnvelope(QStringLiteral("One")), 200, 30));
+  network.enqueue(jsonResponse(pageEnvelope(QStringLiteral("Two")), 200, 30));
+  network.enqueue(jsonResponse(itemEnvelope(), 200, 30));
+  LiveApiClient live(&auth, &network);
+  QStringList order;
+  QObject::connect(&live, &LiveApiClient::signInEnding, &live,
+                   [&order]() { order.append(QStringLiteral("signInEnding")); });
+  QObject::connect(&live, &LiveApiClient::requestCancelled, &live,
+                   [&order](quint64, quint64) {
+                     order.append(QStringLiteral("requestCancelled"));
+                   });
+  QObject::connect(&live, &LiveApiClient::authContextInvalidated, &live,
+                   [&order]() {
+                     order.append(QStringLiteral("authContextInvalidated"));
+                   });
+  const quint64 start = live.browseGenerationStart();
+
+  live.browseCatalogItems(kProviderId, QStringLiteral("live_events"), {}, {},
+                          40, start);
+  live.browseCatalogItems(kProviderId, QStringLiteral("sports"), {}, {}, 40,
+                          start + 1);
+  QVERIFY(live.getSession(kSessionId, 7) > 0);
+  QCOMPARE(network.capturedRequests().size(), 3);
+
+  // New rights at a renewal: the sign-in is kept, the context changes.
+  auth.setSessionState(signedInState(5));
+  QCOMPARE(order, (QStringList{QStringLiteral("signInEnding"),
+                               QStringLiteral("requestCancelled"),
+                               QStringLiteral("requestCancelled"),
+                               QStringLiteral("requestCancelled"),
+                               QStringLiteral("authContextInvalidated")}));
+
+  order.clear();
+  auth.setSessionState(signedInState(5));
+  QCOMPARE(order, QStringList());
+  scheduler.advance(30);
+}
+
+void LiveClientTests::theLiveClientRelaysTheSignInEnding() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  LiveApiClient live(&auth);
+  QSignalSpy ending(&live, &LiveApiClient::signInEnding);
+  QString tokenThen;
+  QObject::connect(&live, &LiveApiClient::signInEnding, &live,
+                   [&auth, &tokenThen]() { tokenThen = auth.authToken(); });
+
+  auth.setAuthToken(QString());
+  QCOMPARE(ending.count(), 1);
+  QCOMPARE(tokenThen, QStringLiteral("test-access-token"));
+}
+
+void LiveClientTests::anEndOnItsWayOutlivesACancelOfEverything() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  ScriptedHttpResponse ended;
+  ended.statusCode = 204;
+  ended.delayMs = 30;
+  network.enqueue(ended);
+  network.enqueue(jsonResponse(itemEnvelope(), 200, 30));
+  network.enqueue(ended);
+  LiveApiClient live(&auth, &network);
+  QSignalSpy endedSpy(&live, &LiveApiClient::sessionEnded);
+  QSignalSpy cancelled(&live, &LiveApiClient::requestCancelled);
+
+  const quint64 end = live.endSession(kSessionId, 3, 9);
+  const quint64 other = live.getSession(kSessionId, 9);
+  live.cancelAll();
+  QCOMPARE(cancelled.count(), 1);
+  QCOMPARE(cancelled.first().at(0).toULongLong(), other);
+  scheduler.advance(30);
+  QCOMPARE(endedSpy.count(), 1);
+  QCOMPARE(endedSpy.first().at(0).toULongLong(), end);
+
+  // A cancel by hand still stops it.
+  const quint64 second = live.endSession(kSessionId, 4, 9);
+  live.cancel(second);
+  QCOMPARE(cancelled.count(), 2);
+  QCOMPARE(cancelled.at(1).at(0).toULongLong(), second);
+  scheduler.advance(30);
+  QCOMPARE(endedSpy.count(), 1);
+
+  // The sign-in emptied cancels everything else but lets an end on its way finish.
+  network.enqueue(ended);
+  const quint64 third = live.endSession(kSessionId, 5, 9);
+  auth.setAuthToken(QString());
+  scheduler.advance(30);
+  QCOMPARE(endedSpy.count(), 2);
+  QCOMPARE(endedSpy.at(1).at(0).toULongLong(), third);
+}
+
+void LiveClientTests::anEndIsNeverRenewedUnderAnotherSignIn() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  auth.setRefreshToken(QStringLiteral("test-refresh-token"));
+  auth.setSessionState(signedInState(4));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(
+      liveRefusal(QStringLiteral("LIVE_AUTH_REQUIRED"),
+                  QStringLiteral("Account authentication is required."),
+                  false),
+      401, 30));
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy refreshing(&auth, &ApiClient::refreshInFlightChanged);
+
+  const quint64 end = live.endSession(kSessionId, 3, 9);
+  auth.setSessionState(signedInState(5));
+  scheduler.advance(30);
+
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(failed.first().at(0).toULongLong(), end);
+  QCOMPARE(failed.first().at(3).toMap().value(QStringLiteral("code")).toString(),
+           QStringLiteral("LIVE_AUTH_REQUIRED"));
+  QCOMPARE(refreshing.count(), 0);
+  QCOMPARE(network.capturedRequests().size(), 1);
+}
+
+void LiveClientTests::anEndToldAtASignOutStartsNoRenewal() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  auth.setRefreshToken(QStringLiteral("test-refresh-token"));
+  // The sign-in is near its end, which would otherwise hold a request for a renewal.
+  auth.setAccessTokenExpiresAt(
+      QDateTime::currentDateTimeUtc().addSecs(-1).toString(Qt::ISODateWithMs));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(
+      liveRefusal(QStringLiteral("LIVE_AUTH_REQUIRED"),
+                  QStringLiteral("Account authentication is required."),
+                  false),
+      401, 30));
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy refreshing(&auth, &ApiClient::refreshInFlightChanged);
+  quint64 end = 0;
+  // What the player does when it is told.
+  QObject::connect(&live, &LiveApiClient::signInEnding, &live, [&live, &end]() {
+    end = live.endSession(kSessionId, 3, 9);
+  });
+
+  auth.setAuthToken(QString());
+  QVERIFY(end > 0);
+  QCOMPARE(network.capturedRequests().size(), 1);
+  QCOMPARE(capturedHeader(network.capturedRequests().constFirst(),
+                          QByteArrayLiteral("Authorization")),
+           QByteArrayLiteral("Bearer test-access-token"));
+  QVERIFY(!auth.refreshInFlight());
+  scheduler.advance(30);
+  // Refused, and not sent again after a renewal: nobody is signed in now.
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(failed.first().at(0).toULongLong(), end);
+  QCOMPARE(refreshing.count(), 0);
+  QCOMPARE(network.capturedRequests().size(), 1);
+}
+
+void LiveClientTests::anEndToldWhileTheSignInStillHoldsIsNotRenewed() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  auth.setRefreshToken(QStringLiteral("test-refresh-token"));
+  auth.setSessionState(signedInState(4));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(
+      liveRefusal(QStringLiteral("LIVE_AUTH_REQUIRED"),
+                  QStringLiteral("Account authentication is required."),
+                  false),
+      401, 30));
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy refreshing(&auth, &ApiClient::refreshInFlightChanged);
+  quint64 end = 0;
+  QObject::connect(&live, &LiveApiClient::signInEnding, &live, [&live, &end]() {
+    if (end == 0) {
+      end = live.endSession(kSessionId, 3, 9);
+    }
+  });
+
+  // The sign-in, its context and the renewal key all still hold when the refusal comes back, as
+  // when a sign-out's own answer has not come yet: the end is not sent again after a renewal.
+  auth.setSessionState(signedInState(5));
+  QVERIFY(end > 0);
+  scheduler.advance(30);
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(failed.first().at(0).toULongLong(), end);
+  QCOMPARE(refreshing.count(), 0);
+  QCOMPARE(network.capturedRequests().size(), 1);
+}
+
+// Over a real connection: an answer that was given, one that was refused, a request cancelled
+// while its answer is still held back, and a connection the server closed before any answer each
+// end without Qt's warning about reading a closed reply.
+void LiveClientTests::aFinishedAnswerIsReadOnlyWhileItIsOpen() {
+  QTest::failOnWarning(QRegularExpression(QStringLiteral("device not open")));
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  server.setHandler([](const LocalHttpRequest &request) {
+    LocalHttpResponse response;
+    if (request.path == "/api/v1/live/providers") {
+      response.body = providersEnvelope();
+      return response;
+    }
+    response.status = 404;
+    response.body = liveRefusal(QStringLiteral("LIVE_DISABLED"),
+                                QStringLiteral("Live is not enabled."), false);
+    return response;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  LiveApiClient live(&auth);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy answered(&live, &LiveApiClient::browseAnswered);
+  const quint64 start = live.browseGenerationStart();
+
+  live.browseProviders(start);
+  QTRY_COMPARE_WITH_TIMEOUT(answered.count(), 1, 10'000);
+  live.browseCatalogs(start + 1);
+  QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 10'000);
+
+  // One cancelled while the server still holds its answer.
+  QSignalSpy cancelled(&live, &LiveApiClient::requestCancelled);
+  server.setHandler([](const LocalHttpRequest &) {
+    LocalHttpResponse response;
+    response.hold = true;
+    return response;
+  });
+  const quint64 held = live.browseProviders(start + 3);
+  QTRY_COMPARE_WITH_TIMEOUT(server.held(), 1, 10'000);
+  live.cancel(held);
+  QTRY_COMPARE_WITH_TIMEOUT(cancelled.count(), 1, 10'000);
+  QCOMPARE(cancelled.first().at(0).toULongLong(), held);
+
+  // A server that takes the connection and closes it at once.
+  QTcpServer closing;
+  QVERIFY(closing.listen(QHostAddress::LocalHost, 0));
+  QObject::connect(&closing, &QTcpServer::newConnection, &closing, [&closing]() {
+    while (QTcpSocket *socket = closing.nextPendingConnection()) {
+      socket->close();
+      socket->deleteLater();
+    }
+  });
+  auth.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(closing.serverPort()));
+  live.browseProviders(start + 2);
+  QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, 10'000);
+  QCOMPARE(answered.count(), 1);
 }
 
 // A main with a GUI application: the pictures' tests make QML Images.

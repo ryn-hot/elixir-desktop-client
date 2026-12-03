@@ -6,7 +6,9 @@ import ".."
 // "Technical details" (the info icon) at the right, marked while its panel is open. The title and
 // the line are cut short before they reach the info button.
 //
-// In:  title, line, technicalOpen, narrow (16 at the sides instead of 32).
+// In:  title, line, technicalOpen, narrow (16 at the sides instead of 32), showInfo (false for a
+//      player that puts "Technical details" elsewhere: the info button goes and the title's
+//      column reaches the right side).
 // Signals: backRequested(), technicalRequested().
 Item {
     id: root
@@ -14,6 +16,7 @@ Item {
     property string line: ""
     property bool technicalOpen: false
     property bool narrow: false
+    property bool showInfo: true
     signal backRequested()
     signal technicalRequested()
 
@@ -32,7 +35,7 @@ Item {
     }
     Column {
         x: back.x + back.width + 14; anchors.verticalCenter: parent.verticalCenter
-        width: Math.max(0, info.x - x - 24)
+        width: Math.max(0, (root.showInfo ? info.x - 24 : root.width - root.side) - x)
         spacing: 1
         Txt {
             objectName: "playerTitle"
@@ -51,6 +54,7 @@ Item {
     IconBtn {
         id: info
         objectName: "playerInfo"
+        visible: root.showInfo
         x: root.width - root.side - width; anchors.verticalCenter: parent.verticalCenter
         icon: "info"; label: "Technical details"; size: 36; iconSize: 19
         variant: "onArt"

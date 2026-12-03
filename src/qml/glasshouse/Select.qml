@@ -5,14 +5,23 @@ import QtQuick.Controls
 // options: strings, or { value, label }. It does not change itself: picking another option
 // asks for it (`picked`), and the button follows `value`. A value that is none of the options
 // shows `placeholder`. Tab reaches it; Space, Return, Enter and Down open the menu, Escape
-// closes it.
+// closes it. `notes` (a quiet line under each option) and `disabledRows` (options that cannot be
+// picked, by their places) are handed to the menu as they are. `menuEdge` "left" opens the menu
+// from the button's left edge, growing to the right, where the button stands at the left of a
+// page; `keyboardBack` gives the button the keyboard whenever its menu closes, also after the
+// pointer. Left as they are, the menu opens from the button's right edge and only someone
+// working from the keyboard is put back on the button.
 Item {
     id: root
     property var options: []
+    property var notes: []
+    property var disabledRows: []
     property var value: undefined
     property string placeholder: ""
     property bool busy: false
     property string label: ""             // what the choice is for, for a screen reader
+    property string menuEdge: "right"     // the button's edge the menu lines up with: "right" or "left"
+    property bool keyboardBack: false     // the button takes the keyboard whenever its menu closes
     property bool hovered: hover.hovered
     property bool pressed: tap.pressed
     readonly property bool open: menu.opened
@@ -100,12 +109,12 @@ Item {
     Popup {
         id: menu
         objectName: "selectMenu"
-        // Below the button, its right edge on the button's; above it when there is no room
-        // below. Which, is worked out each time the menu opens: the page may have been scrolled
-        // since the last time.
+        // Below the button, its right edge on the button's (or its left edge, with `menuEdge`
+        // "left"); above it when there is no room below. Which, is worked out each time the menu
+        // opens: the page may have been scrolled since the last time.
         readonly property real below: root.height + 6
         property bool fitsBelow: true
-        x: root.width - width
+        x: root.menuEdge === "left" ? 0 : root.width - width
         y: fitsBelow ? below : -panel.implicitHeight - 6
         width: Math.max(root.width, panel.implicitWidth)
         height: panel.implicitHeight
@@ -122,9 +131,10 @@ Item {
         // press) it would let that same press through to whatever was under the pointer.
         closePolicy: Popup.CloseOnEscape
         // Someone working from the keyboard is put back on the button, not left nowhere.
-        onClosed: if (root.hadKeyboard) root.forceActiveFocus()
+        onClosed: if (root.hadKeyboard || root.keyboardBack) root.forceActiveFocus()
         Overlay.modal: PressShield {}
-        Overlay.onReleased: menu.close()
+        // A release that ends a press on a greyed option chose nothing, and leaves the menu open.
+        Overlay.onReleased: if (!panel.greyedHeld) menu.close()
         background: Item {}
         enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Tokens.dHover } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Tokens.dPress } }
@@ -133,6 +143,8 @@ Item {
             objectName: "selectPanel"
             focus: true
             options: root.labels
+            notes: root.notes
+            disabledRows: root.disabledRows
             index: root.current
             onPicked: function(i) {
                 var wanted = root.optionValue(root.options[i])

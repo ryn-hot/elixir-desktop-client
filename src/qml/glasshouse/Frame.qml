@@ -8,8 +8,8 @@ import "addons"
 // the other.
 //
 // Home, the library pages, Settings, a title's page, Downloads, the review page, Find & Add, the
-// player, the sign-in page, Add-ons, one add-on's page, the add-on store and the first start are
-// rebuilt for this look; the rest are still classic. What differs is how you move between them:
+// player, the sign-in page, Add-ons, one add-on's page, the add-on store, the first start, Live TV,
+// one programme and the Live player are rebuilt for this look; the rest are still classic. What differs is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. The classic frame has
@@ -144,7 +144,7 @@ Item {
         "connect": "welcome/WelcomePage.qml",
         "setup": "addons/FirstStartPage.qml",
         "library": "HomePage.qml",
-        "live": "../views/LiveView.qml",
+        "live": "live/LivePage.qml",
         "find_media": "find/FindPage.qml",
         "acquisition": "downloads/DownloadsPage.qml",
         "extensions": "addons/AddonsPage.qml",
@@ -193,11 +193,6 @@ Item {
         }
         if (isLibrary(id)) {
             return { source: pageSource("library"), properties: { stackView: stack, sectionFilter: sections[id] } }
-        }
-        if (id === "live") {
-            return { source: pageSource("live"), properties: {
-                stackView: stack, liveModel: liveCatalogModel, client: apiClient,
-                playerController: livePlayerController, serverBaseUrl: apiClient.baseUrl } }
         }
         if (id === "extensions") {
             return { source: pageSource("extensions"), properties: { stackView: stack, openLiveRequested: root.openLive } }
@@ -388,16 +383,37 @@ Item {
 
     // A video must not go on playing in a destination that is no longer showing. If the stack
     // holds a player, with or without a page opened over it, the stack is taken back to the
-    // page the player was opened from. Closing the player's page ends its session.
+    // page the player was opened from. Closing the player's page ends its session. True when a
+    // player was closed.
     function closePlayers(stack) {
         if (!stack) {
-            return
+            return false
         }
         for (var i = 1; i < stack.depth; ++i) {
             var page = stack.get(i, StackView.DontLoad)
             var name = page ? String(page.objectName) : ""
             if (name === "playerView" || name === "livePlayerView") {
                 stack.pop(stack.get(i - 1, StackView.DontLoad), StackView.Immediate)
+                return true
+            }
+        }
+        return false
+    }
+
+    // A player closed on the way out of a place makes the page under it the one on top again,
+    // and the stack hands that page the keyboard, as a page may take it itself. The place is out
+    // of sight by then, and an item that turns hidden keeps the keyboard, so keys typed next
+    // would reach a page nobody sees. The frame takes the keyboard out of the hidden place, now
+    // and once more a moment later for a page that takes it back late. Nothing is shown or ringed
+    // instead: the keyboard waits on the frame until a page or a click takes it.
+    function keyboardOutOfPlace(id) {
+        var stack = stacks[id]
+        if (!stack || stack.visible || id === current) {
+            return
+        }
+        for (var item = root.Window.activeFocusItem; item; item = item.parent) {
+            if (item === stack) {
+                root.forceActiveFocus()
                 return
             }
         }
@@ -449,13 +465,18 @@ Item {
             // This entry's own page is already on top, opened from where you are (the downloads
             // list opened from a film's page). Stay, as the classic frame does.
         } else {
-            closePlayers(currentStack)
+            var left = current
+            var closed = closePlayers(currentStack)
             var from = cameFrom.slice()
             from.push(current)
             cameFrom = from
             fresh = !stacks[id]
             current = id
             ensureStack(id)
+            if (closed) {
+                keyboardOutOfPlace(left)
+                Qt.callLater(root.keyboardOutOfPlace, left)
+            }
         }
         if (isLibrary(id) && !fresh) {
             // A click on a library entry has always asked for the library again. The page is
@@ -498,8 +519,18 @@ Item {
         resetAll(true)
     }
 
+    // Live TV takes the keyboard when it is opened, from the sidebar or from a page: keys typed
+    // next would otherwise go to the page left behind, which is out of sight. The page on top
+    // gets it: Live TV itself, or one programme's page when the person left from there. A page
+    // that becomes visible again is not told so by its stack, so the frame hands it over.
     function openLive() {
         open("live")
+        var stack = stacks["live"]
+        var page = stack ? stack.currentItem : null
+        var name = page !== null ? String(page.objectName) : ""
+        if (current === "live" && (name === "liveView" || name === "liveDetailsView")) {
+            page.forceActiveFocus()
+        }
     }
 
     // True while the sign-in page has a press of its own under way (a page without a store has
@@ -572,12 +603,15 @@ Item {
 
     // One add-on's page, opened in the Add-ons place wherever it was asked for: the list first, the
     // add-on's page over it, so Back leads to the list and a second Back to where the person was.
-    // Pages inside the Add-ons place may push on their own stack instead.
-    function openAddon(extensionId) {
+    // Pages inside the Add-ons place may push on their own stack instead. The copy of the add-on,
+    // when one is said (an add-on that can be set up more than once, as a Live TV source), is
+    // handed to the add-on's page; without one the page opens as it always has.
+    function openAddon(extensionId, instanceId) {
         var id = String(extensionId === undefined || extensionId === null ? "" : extensionId).trim()
         if (id === "") {
             return
         }
+        var copy = String(instanceId === undefined || instanceId === null ? "" : instanceId).trim()
         if (apiClient.authToken === "") {
             open("extensions")              // the sign-in page, or the wait for a kept sign-in
             return
@@ -585,14 +619,19 @@ Item {
         var kept = stacks["extensions"]
         var top = kept ? kept.currentItem : null
         if (kept && kept.depth === 3 && top !== null && String(top.objectName) === "extensionControlView"
-                && String(top.extensionId) === id) {
-            // That add-on's page is already over the list: show it as it was left.
+                && String(top.extensionId) === id
+                && (copy === "" || String(top.instanceId === undefined ? "" : top.instanceId) === copy)) {
+            // That add-on's page (that copy's, when one is said) is already over the list: show
+            // it as it was left.
             if (current !== "extensions") {
                 open("extensions")
             }
             return
         }
         var properties = { stackView: null, extensionId: id }
+        if (copy !== "") {
+            properties.instanceId = copy
+        }
         if (current === "extensions" && kept) {
             // In sight. Pages over the list are swapped for the add-on's page in one step, so the
             // list never comes on top on the way and reads nothing; over the list itself the page
@@ -865,7 +904,8 @@ Item {
         Glow { cx: 20; cy: behind.height * 0.62; radius: 400; color: Qt.hsla(0.62, 0.75, 0.50, 0.28) }
         Glow { cx: 140; cy: behind.height; radius: 440; color: Qt.hsla(0.68, 0.72, 0.52, 0.32) }
         Glow { cx: behind.width - 60; cy: behind.height + 80; radius: 620; color: Qt.hsla(0.65, 0.70, 0.45, 0.09) }
-        // Over a film the strip under the window's buttons is black, as the picture's edge is.
+        // Over a film or live TV the strip under the window's buttons is black, as the picture's
+        // edge is.
         // The sign-in page draws its own ground there, so nothing of the frame shows.
         // It takes no press, so the window is moved by it as before.
         Rectangle {
@@ -873,7 +913,7 @@ Item {
             width: behind.width
             height: root.topInset
             color: "black"
-            visible: root.topName === "playerView" && height > 0
+            visible: (root.topName === "playerView" || root.topName === "livePlayerView") && height > 0
         }
     }
 
@@ -936,6 +976,38 @@ Item {
         searchVisible: root.topName === "homeView" || pageSearches
         searchPlaceholder: pageSearches ? String(root.topItem.searchPlaceholder) : "Search your library"
         searchText: pageSearches ? String(root.topItem.searchQuery || "") : root.topName === "homeView" ? libraryModel.searchQuery : ""
+        // A page that can be read again says so with refreshShown, and the frame puts its one
+        // refresh button at the toolbar's right; while the page reads, a spinner takes its place.
+        readonly property bool pageRefreshes: root.topItem !== null && root.topItem.refreshShown === true
+                                              && typeof root.topItem.refreshNow === "function"
+        items: [
+            Item {
+                objectName: "liveRefreshSlot"
+                visible: toolbar.pageRefreshes
+                width: 32; height: 32
+                IconBtn {
+                    objectName: "liveRefreshButton"
+                    anchors.fill: parent
+                    size: 32; variant: "filled"; icon: "refresh"; iconSize: 15
+                    tabStop: true
+                    label: root.topItem !== null && typeof root.topItem.refreshLabel === "string"
+                           && root.topItem.refreshLabel !== "" ? root.topItem.refreshLabel : "Refresh"
+                    visible: !(root.topItem !== null && root.topItem.refreshBusy === true)
+                    onClicked: {
+                        if (toolbar.pageRefreshes) {
+                            root.topItem.refreshNow()
+                        }
+                    }
+                }
+                Rectangle {
+                    objectName: "liveRefreshBusy"
+                    visible: root.topItem !== null && root.topItem.refreshBusy === true
+                    anchors.fill: parent; radius: Tokens.rControl
+                    color: Tokens.fill; border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.08)
+                    Spinner { anchors.centerIn: parent; size: 15; color: Tokens.text }
+                }
+            }
+        ]
         onBack: root.currentStack.pop()
         onSearchEdited: function(text) {
             if ((root.topName === "homeView" || pageSearches) && typeof root.topItem.setSearchQuery === "function") {
