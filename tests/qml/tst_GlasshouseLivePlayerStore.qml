@@ -1506,6 +1506,9 @@ TestCase {
         var at = new Date(2026, 11, 2, 21, 16, 45).getTime()
         var end = at + 15000
         make({ listedEnd: end, clockMs: at })
+        // The player's clock is the test's as well: on the computer's own clock this evening is
+        // long over, and a break after a programme's end is not tried again.
+        sb.nowMs = at
         verify(!store.endTimer.running, "nothing waits before the playback begins")
         playNow()
         compare(store.endPassed, false)
@@ -1533,6 +1536,7 @@ TestCase {
 
         // The listed end given anew starts it again; an end too far for a timer needs none.
         make({ listedEnd: at + 60000, clockMs: at })
+        sb.nowMs = at
         playNow()
         compare(store.endTimer.interval, 60000)
         store.listedEnd = at + 30000
