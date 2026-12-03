@@ -137,7 +137,21 @@ Item {
         }
     }
     onTopNameChanged: checkWaiting()
-    onCurrentChanged: checkWaiting()
+    // A change of place moves no keyboard by itself: the place left is only hidden, and a hidden
+    // item keeps the keyboard. So it is taken out at once, and once more a moment later for a
+    // control that takes it back once while the frame is taking it (one that hands the keyboard on
+    // as it loses it): the watch below does not act then. A page that took it back every time
+    // would still keep it; no page does. The place now in sight gets back what was taken from it.
+    onCurrentChanged: {
+        checkWaiting()
+        keyboardOutOfHiddenPlaces()
+        Qt.callLater(root.keyboardOutOfHiddenPlaces)
+        Qt.callLater(root.keyboardBackInPlace)
+    }
+    // Whatever takes the keyboard later in a place out of sight (an answer, a timer, a menu that
+    // closes and gives it back to its button, the window coming back to the front) loses it again
+    // at once.
+    Window.onActiveFocusItemChanged: keyboardOutOfHiddenPlaces()
 
     // The pages, by what they are. A test may put stand-ins in pageSources.
     readonly property var defaultPageSources: ({
@@ -261,6 +275,9 @@ Item {
         stacks = ({})
         cameFrom = []
         current = "home"
+        // Often Home before as well, so no change of place is told: the old places, hidden and not
+        // yet deleted, must not keep the keyboard.
+        keyboardOutOfHiddenPlaces()
         for (var gone in old) {
             old[gone].destroy()
         }
@@ -400,23 +417,82 @@ Item {
         return false
     }
 
-    // A player closed on the way out of a place makes the page under it the one on top again,
-    // and the stack hands that page the keyboard, as a page may take it itself. The place is out
-    // of sight by then, and an item that turns hidden keeps the keyboard, so keys typed next
-    // would reach a page nobody sees. The frame takes the keyboard out of the hidden place, now
-    // and once more a moment later for a page that takes it back late. Nothing is shown or ringed
-    // instead: the keyboard waits on the frame until a page or a click takes it.
-    function keyboardOutOfPlace(id) {
-        var stack = stacks[id]
-        if (!stack || stack.visible || id === current) {
+    // Keys typed into a place out of sight would act on a page nobody sees: a download asked for,
+    // a setting written, a film started. When the keyboard is in a stack of pages that is not the
+    // place in sight, the frame takes it. Any stack but the one in sight counts, a stack thrown
+    // away and not yet deleted too. The place in sight is read from `stacks` itself, not from
+    // `currentStack` or a stack's `visible`, whose bindings may not have run yet. Nothing is
+    // shown or ringed instead: the keyboard waits on the frame until a page or a click takes it.
+    //
+    // Left alone: a sheet, a menu or a question (drawn in the window's overlay, never in a
+    // stack), the sidebar, the toolbar and the toasts, and a page covered by a player (it is in
+    // the place in sight).
+    //
+    // The stack remembers the first control the frame takes the keyboard from while the place is
+    // out of sight, and how that control had got it; later takes leave it as it is. That is the
+    // control that held the keyboard at the change of place. When the keyboard was elsewhere at
+    // the change (the toolbar's search, a menu, a window behind another), it is a control of the
+    // hidden page that takes the keyboard later: the page's own choice of where it belongs.
+    property bool takingKeyboard: false
+    function keyboardOutOfHiddenPlaces() {
+        if (takingKeyboard) {
             return
         }
-        for (var item = root.Window.activeFocusItem; item; item = item.parent) {
-            if (item === stack) {
-                root.forceActiveFocus()
-                return
+        var at = root.Window.activeFocusItem
+        var stack = null
+        for (var item = at; item; item = item.parent) {
+            if (item.parent === pages) {
+                stack = item
+                break
             }
         }
+        if (stack === null || stack === stacks[current]) {
+            return
+        }
+        takingKeyboard = true
+        if (stack.keyboardTakenFrom === null) {
+            stack.keyboardTakenHow = typeof at.focusReason === "number" ? at.focusReason : Qt.OtherFocusReason
+            stack.keyboardTakenFrom = at
+        }
+        root.forceActiveFocus()
+        takingKeyboard = false
+    }
+
+    // A place in sight again, a moment after the change (or at once, from Live TV's road): the
+    // control the frame took the keyboard from gets it back, the way it had it, so a ring that
+    // Tab had placed is there again and no new ring appears. Only when nobody took the keyboard
+    // meanwhile (the page itself, Live TV's or Settings' road, a click): nobody means the keyboard
+    // is on the frame, on the window itself or nowhere. And only when the control is still shown,
+    // switched on and on the page on top: it may have been hidden or switched off, and a page may
+    // have been put over it (still sliding in, so the page under it is still shown) or taken
+    // away, while the place was out of sight. Otherwise the keyboard waits on the frame. True
+    // when the control got the keyboard back.
+    function keyboardBackInPlace() {
+        var stack = stacks[current]
+        if (!stack) {
+            return false
+        }
+        var item = stack.keyboardTakenFrom
+        var how = stack.keyboardTakenHow
+        stack.keyboardTakenFrom = null
+        stack.keyboardTakenHow = Qt.OtherFocusReason
+        var window = root.Window.window
+        var at = root.Window.activeFocusItem
+        if (item === null || (at !== null && at !== root && !(window && at === window.contentItem))) {
+            return false
+        }
+        var onTop = false
+        for (var up = item; up; up = up.parent) {
+            if (up === stack.currentItem) {
+                onTop = true
+                break
+            }
+        }
+        if (onTop && item.visible && item.enabled) {
+            item.forceActiveFocus(how)
+            return true
+        }
+        return false
     }
 
     // A destination's first page was closed with its own Back button: return to where the
@@ -465,18 +541,15 @@ Item {
             // This entry's own page is already on top, opened from where you are (the downloads
             // list opened from a film's page). Stay, as the classic frame does.
         } else {
-            var left = current
-            var closed = closePlayers(currentStack)
+            // A player closed here makes the page under it the one on top, and the stack hands
+            // that page the keyboard; the change of place then takes it out, as from any page.
+            closePlayers(currentStack)
             var from = cameFrom.slice()
             from.push(current)
             cameFrom = from
             fresh = !stacks[id]
             current = id
             ensureStack(id)
-            if (closed) {
-                keyboardOutOfPlace(left)
-                Qt.callLater(root.keyboardOutOfPlace, left)
-            }
         }
         if (isLibrary(id) && !fresh) {
             // A click on a library entry has always asked for the library again. The page is
@@ -522,13 +595,16 @@ Item {
     // Live TV takes the keyboard when it is opened, from the sidebar or from a page: keys typed
     // next would otherwise go to the page left behind, which is out of sight. The page on top
     // gets it: Live TV itself, or one programme's page when the person left from there. A page
-    // that becomes visible again is not told so by its stack, so the frame hands it over.
+    // that becomes visible again is not told so by its stack, so the frame hands it over. When
+    // the frame took the keyboard from a control of that page on the way out, that control gets
+    // it back first, the way it had it: the page's own rule would put it on a card instead of the
+    // control the person left (its Filter button, say). The page is handed it only otherwise.
     function openLive() {
         open("live")
         var stack = stacks["live"]
         var page = stack ? stack.currentItem : null
         var name = page !== null ? String(page.objectName) : ""
-        if (current === "live" && (name === "liveView" || name === "liveDetailsView")) {
+        if (current === "live" && (name === "liveView" || name === "liveDetailsView") && !keyboardBackInPlace()) {
             page.forceActiveFocus()
         }
     }

@@ -27,6 +27,12 @@ StackView {
     property var reviewPage: Qt.resolvedUrl("downloads/ReviewPage.qml")
     // A page drawn on the window's own wash says so; the stack's background then stays away.
     readonly property bool seeThrough: currentItem !== null && currentItem.seeThrough === true
+    // The control the frame took the keyboard from when this place went out of sight, and how
+    // that control had got it (by Tab, by a click...), so that the frame can give it back the
+    // same way when the place is in sight again. Empty when the frame took nothing, and empty by
+    // itself once that control is deleted.
+    property Item keyboardTakenFrom: null
+    property int keyboardTakenHow: Qt.OtherFocusReason
 
     initialItem: hasBase ? baseComponent : null
     onCurrentItemChanged: {

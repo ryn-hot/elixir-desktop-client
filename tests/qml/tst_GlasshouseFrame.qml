@@ -4137,4 +4137,1281 @@ TestCase {
         wait(50)
         verify(input.activeFocus, "the search lost the keyboard")
     }
+
+    // ---- the keyboard and a change of place ----
+    //
+    // A place out of sight is only hidden, and a hidden item keeps the keyboard: keys typed next
+    // would act on a page nobody sees. The frame takes the keyboard out of every place that is not
+    // in sight, and when a place comes into sight again it gives the keyboard back to the control
+    // it took it from.
+
+    // The stack of pages that holds the keyboard now, or null when none does.
+    function stackWithKeyboard(frame) {
+        var pages = child(frame, "glasshousePages")
+        for (var at = testWindow.activeFocusItem; at !== null && at !== undefined; at = at.parent) {
+            if (at.parent === pages) {
+                return at
+            }
+        }
+        return null
+    }
+    // True when no stack but the place in sight holds the keyboard.
+    function keyboardOnlyInSight(frame) {
+        var holder = stackWithKeyboard(frame)
+        return holder === null || holder === frame.stacks[frame.current]
+    }
+    // A control in a page that can hold the keyboard.
+    function probeIn(page) {
+        return Qt.createQmlObject("import QtQuick; Item { width: 1; height: 1 }", page)
+    }
+
+    // A press in the sidebar takes no keyboard itself: the frame takes it out of the place left,
+    // and it waits on the frame.
+    function test_a_press_in_the_sidebar_takes_the_keyboard_out_of_the_place_left() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+
+        mouseClick(child(frame, "navigation_settings"))
+        compare(frame.current, "settings")
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard stayed in the place left")
+        settle(frame)
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard went back into the place left")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    function test_every_road_that_changes_the_place_takes_the_keyboard_out_data() {
+        return [
+            { tag: "open", from: "home", to: "find_media" },
+            { tag: "showLibrarySection", from: "home", to: "movies" },
+            { tag: "openAcquisition", from: "home", to: "acquisition" },
+            { tag: "openLibraryList", from: "home", to: "series" },
+            { tag: "openAddon from out of sight", from: "home", to: "extensions" },
+            { tag: "openStore from out of sight", from: "home", to: "extensions" },
+            { tag: "the online sign-in running out in Settings", from: "settings", to: "home" },
+            { tag: "openLive with an add-on's page on top of Live", from: "home", to: "live" }
+        ]
+    }
+    // Every road that changes the place leaves the keyboard in no place but the one in sight: at
+    // once, and a moment later.
+    function test_every_road_that_changes_the_place_takes_the_keyboard_out(data) {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        if (data.to === "series") {
+            // A page over the list, so that the road brings the hidden place back to its list.
+            frame.open("series")
+            settle(frame)
+            frame.navigationStack.push(detailsPage, { stackView: frame.navigationStack }, StackView.Immediate)
+            frame.open("home")
+            settle(frame)
+        }
+        if (data.to === "live") {
+            frame.open("live")
+            settle(frame)
+            frame.navigationStack.push(controlPage, { stackView: frame.navigationStack, extensionId: "sample.live" }, StackView.Immediate)
+            frame.open("home")
+            settle(frame)
+        }
+        if (data.from !== frame.current) {
+            frame.open(data.from)
+            settle(frame)
+        }
+        var left = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+
+        if (data.tag === "open") {
+            frame.open("find_media")
+        } else if (data.tag === "showLibrarySection") {
+            frame.showLibrarySection("movies")
+        } else if (data.tag === "openAcquisition") {
+            frame.openAcquisition()
+        } else if (data.tag === "openLibraryList") {
+            frame.openLibraryList("series")
+        } else if (data.tag === "openAddon from out of sight") {
+            frame.openAddon("sample.x")
+        } else if (data.tag === "openStore from out of sight") {
+            frame.openStore({})
+        } else if (data.tag === "the online sign-in running out in Settings") {
+            controlPlaneClient.authExpired("")
+        } else {
+            compare(frame.stacks["live"].currentItem.objectName, "extensionControlView")
+            frame.openLive()
+        }
+        compare(frame.current, data.to)
+        verify(!within(testWindow.activeFocusItem, left), "the keyboard stayed in the place left")
+        verify(keyboardOnlyInSight(frame), "a place out of sight holds the keyboard")
+        settle(frame)
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, left), "the keyboard went back into the place left")
+        verify(keyboardOnlyInSight(frame), "a place out of sight holds the keyboard a moment later")
+    }
+
+    // Letters typed after leaving a place go into no field of it.
+    function test_a_field_in_a_place_left_takes_no_letters() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var field = Qt.createQmlObject("import QtQuick; TextInput { width: 100; height: 20 }", frame.topItem)
+        field.forceActiveFocus()
+        tryCompare(field, "activeFocus", true)
+        mouseClick(child(frame, "navigation_acquisition"))
+        settle(frame)
+        compare(frame.current, "acquisition")
+        keyClick("a")
+        keyClick(Qt.Key_Return)
+        compare(field.text, "", "letters went into a field out of sight")
+    }
+
+    // A Home page that takes the keyboard itself a moment after it is put out of sight, as a page
+    // does that hears an answer late.
+    Component {
+        id: lateLibraryPage
+        Page {
+            id: late
+            objectName: "homeView"
+            property int takes: 0
+            Timer {
+                id: lateTake
+                interval: 100
+                onTriggered: {
+                    late.takes += 1
+                    late.forceActiveFocus()
+                }
+            }
+            onVisibleChanged: if (!visible) lateTake.restart()
+        }
+    }
+    // A page out of sight that takes the keyboard late, after the change of place is over, does not
+    // keep it.
+    function test_a_page_out_of_sight_that_takes_the_keyboard_late_does_not_keep_it() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: lateLibraryPage }))
+        frame.navigationStack.replace(lateLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var page = frame.topItem
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(frame.current, "settings")
+        tryCompare(page, "takes", 1)
+        verify(!within(testWindow.activeFocusItem, home), "the page out of sight kept the keyboard it took late")
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, home), "the page out of sight holds the keyboard a moment later")
+    }
+
+    // A Home page with a menu that gives the keyboard back to its button when it closes, without
+    // asking whether the button is in sight.
+    Component {
+        id: menuLibraryPage
+        Page {
+            id: withMenu
+            objectName: "homeView"
+            property alias button: menuButton
+            property alias menu: menu
+            Item { id: menuButton; width: 20; height: 20; activeFocusOnTab: true }
+            Popup {
+                id: menu
+                modal: false
+                focus: true
+                width: 80; height: 40
+                onClosed: menuButton.forceActiveFocus()
+            }
+        }
+    }
+    // A menu open in a place that goes out of sight, closed afterwards: its button does not get
+    // the keyboard back there.
+    function test_a_menu_closing_in_a_place_left_does_not_put_the_keyboard_back_there() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: menuLibraryPage }))
+        frame.navigationStack.replace(menuLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var page = frame.topItem
+        page.button.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", page.button)
+        page.menu.open()
+        tryCompare(page.menu, "opened", true)
+        verify(!within(testWindow.activeFocusItem, home), "the menu did not take the keyboard")
+
+        frame.open("settings")
+        compare(frame.current, "settings")
+        page.menu.close()
+        tryCompare(page.menu, "visible", false)
+        verify(!within(testWindow.activeFocusItem, home), "the closing menu put the keyboard back into the place left")
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard is in the place left a moment later")
+    }
+
+    // Back from a place's first page closes the place: the keyboard leaves it at once, and the
+    // place gone back to has its control's keyboard again.
+    function test_back_from_a_first_page_takes_the_keyboard_out_of_the_place_closed() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.open("movies")
+        settle(frame)
+        var films = frame.topItem
+        var filmsProbe = probeIn(films)
+        filmsProbe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", filmsProbe)
+        frame.open("settings")
+        settle(frame)
+        var closed = frame.navigationStack
+        var settingsProbe = probeIn(frame.topItem)
+        settingsProbe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", settingsProbe)
+
+        // Where the keyboard is the moment the place changes, after the frame's own handling.
+        var heldInClosed = null
+        frame.currentChanged.connect(function() {
+            if (heldInClosed === null) {
+                heldInClosed = within(testWindow.activeFocusItem, closed)
+            }
+        })
+        frame.navigationStack.pop()
+        tryCompare(frame, "current", "movies")
+        compare(heldInClosed, false, "the place closed held the keyboard when the place changed")
+        verify(!within(testWindow.activeFocusItem, closed), "the keyboard stayed in the place closed")
+        tryCompare(testWindow, "activeFocusItem", filmsProbe)
+    }
+
+    // A second window, to put the test window behind.
+    Component {
+        id: otherWindow
+        Window { width: 200; height: 120; visible: true; transientParent: null }
+    }
+    // The window put behind another and brought back to the front: the place left while it was
+    // behind does not get the keyboard back.
+    function test_the_window_coming_back_to_the_front_gives_a_place_left_no_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        var other = createTemporaryObject(otherWindow, null)
+        other.requestActivate()
+        tryCompare(testWindow, "active", false)
+
+        frame.open("settings")
+        settle(frame)
+        wait(50)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        verify(!within(testWindow.activeFocusItem, home), "the place left got the keyboard back with the window")
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, home), "the place left holds the keyboard a moment later")
+    }
+
+    // A Home page with controls of the kinds that show where the keyboard is: the kit's button,
+    // whose ring shows while it holds the keyboard, and controls that show a ring only when Tab
+    // brought the keyboard (visualFocus, read from focusReason).
+    Component {
+        id: ringLibraryPage
+        Page {
+            objectName: "homeView"
+            property alias start: ringStart
+            property alias button: ringButton
+            property alias tabbed: ringTabbed
+            property alias clicked: ringClicked
+            Item { id: ringStart; width: 10; height: 10; activeFocusOnTab: true }
+            Glasshouse.Btn { id: ringButton; y: 20; text: "Play" }
+            Control { id: ringTabbed; y: 60; width: 20; height: 20; focusPolicy: Qt.StrongFocus }
+            Control { id: ringClicked; y: 90; width: 20; height: 20; focusPolicy: Qt.StrongFocus }
+        }
+    }
+    function ringOf(button) {
+        return find(button, function(it) { return it.border !== undefined && it.border.width === 3 })
+    }
+    // Tab from the page's first stop until the control holds the keyboard.
+    function tabTo(page, control) {
+        page.start.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(page.start, "activeFocus", true)
+        for (var i = 0; i < 8 && !control.activeFocus; ++i) {
+            keyClick(Qt.Key_Tab)
+        }
+        verify(control.activeFocus, "Tab did not reach the control")
+    }
+    // Out of a place and back: the control that held the keyboard holds it again, the way it held
+    // it. A ring that Tab had placed is there again, and a control that held the keyboard without
+    // Tab gets no ring.
+    function test_coming_back_gives_the_control_its_keyboard_again_as_it_held_it() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: ringLibraryPage }))
+        frame.navigationStack.replace(ringLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var page = frame.topItem
+
+        // Tab placed the ring on a control.
+        tabTo(page, page.tabbed)
+        verify(page.tabbed.visualFocus, "Tab placed no ring")
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard stayed in the place left")
+        verify(!page.tabbed.activeFocus)
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page.tabbed)
+        verify(page.tabbed.visualFocus, "the ring Tab had placed is not there again")
+
+        // The kit's button, reached by Tab: its ring goes with the place and comes back with it.
+        tabTo(page, page.button)
+        var ring = ringOf(page.button)
+        verify(ring !== null)
+        verify(ring.visible, "the button showed no ring")
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard stayed in the place left")
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page.button)
+        verify(ring.visible, "the button's ring is not there again")
+
+        // A control that got the keyboard from a click: back again, and no ring.
+        page.clicked.forceActiveFocus(Qt.MouseFocusReason)
+        tryCompare(testWindow, "activeFocusItem", page.clicked)
+        verify(!page.clicked.visualFocus)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard stayed in the place left")
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page.clicked)
+        verify(!page.clicked.visualFocus, "a ring appeared that was not there")
+    }
+
+    // A control on the Add-ons list, then one add-on's page put over the list at once while the
+    // place is out of sight: the stack hides the list as soon as the page is on it, so coming
+    // back, the control under the page on top is given nothing. The control is hidden here and
+    // not on the page on top; either check alone refuses it. The case only the check of the page
+    // on top refuses (a page still sliding over the control) has a test of its own below.
+    function test_coming_back_gives_nothing_to_a_control_hidden_under_a_page_put_on_top() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.open("extensions")
+        settle(frame)
+        var addOns = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        verify(!within(testWindow.activeFocusItem, addOns), "the keyboard stayed in the place left")
+
+        frame.openAddon("sample.x")
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.topName, "extensionControlView")
+        wait(50)
+        verify(!probe.activeFocus, "the keyboard was given to the page under the page on top")
+        verify(keyboardOnlyInSight(frame), "a place out of sight holds the keyboard")
+    }
+
+    // Meanwhile the person put the keyboard in the toolbar's search: coming back leaves it there.
+    function test_coming_back_leaves_the_keyboard_where_the_person_put_it() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard stayed in the place left")
+
+        var search = child(frame, "glasshouseSearch")
+        verify(search.visible)
+        var input = find(search, function(it) { return it.cursorPosition !== undefined && it.echoMode !== undefined })
+        verify(input !== null)
+        input.forceActiveFocus()
+        tryCompare(input, "activeFocus", true)
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        compare(frame.current, "home")
+        wait(50)
+        verify(input.activeFocus, "the search lost the keyboard")
+        verify(!probe.activeFocus)
+    }
+
+    // The install sheet holds the keyboard, and the place changes under it: the keyboard stays in
+    // the sheet.
+    function test_a_road_taken_while_the_install_sheet_holds_the_keyboard_leaves_it_in_the_sheet() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        var overlay = host.Overlay.overlay
+        tryVerify(function() { return within(testWindow.activeFocusItem, overlay) }, 1000, "the sheet did not take the keyboard")
+        var held = testWindow.activeFocusItem
+
+        frame.open("settings")
+        compare(frame.current, "settings")
+        compare(testWindow.activeFocusItem, held, "the change of place took the keyboard from the sheet")
+        wait(50)
+        compare(testWindow.activeFocusItem, held, "the sheet lost the keyboard a moment later")
+
+        frame.installs.openAddonAsked("sample.x")
+        compare(frame.current, "extensions")
+        compare(testWindow.activeFocusItem, held, "the road to an add-on took the keyboard from the sheet")
+        wait(50)
+        compare(testWindow.activeFocusItem, held, "the sheet lost the keyboard a moment later")
+        sheet.close()
+        tryCompare(sheet, "visible", false)
+    }
+
+    // A Home page that takes the keyboard back at every turn of the event loop, in sight or not,
+    // and counts the times it tried, the times it held the keyboard and the keys that reach it.
+    Component {
+        id: stubbornLibraryPage
+        Page {
+            id: stubborn
+            objectName: "homeView"
+            property bool taking: false
+            property int grabs: 0
+            property int held: 0
+            property int keys: 0
+            Keys.onPressed: function(event) {
+                stubborn.keys += 1
+                event.accepted = true
+            }
+            onActiveFocusChanged: if (activeFocus) held += 1
+            Timer {
+                interval: 1
+                repeat: true
+                running: stubborn.taking
+                onTriggered: {
+                    stubborn.grabs += 1
+                    stubborn.forceActiveFocus()
+                }
+            }
+        }
+    }
+    // A page out of sight that takes the keyboard back at every turn: no key typed reaches it, the
+    // window goes on answering, and the trade between the page and the frame does not grow. What
+    // happens is counted and said.
+    function test_a_stubborn_page_out_of_sight_gets_no_key() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: stubbornLibraryPage }))
+        frame.navigationStack.replace(stubbornLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var page = frame.topItem
+        page.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", page)
+        page.taking = true
+
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(frame.current, "settings")
+        var heldBefore = page.held
+        for (var i = 0; i < 10; ++i) {
+            keyClick(Qt.Key_Space)
+            keyClick("a")
+            keyClick(Qt.Key_Return)
+            wait(10)
+            verify(!within(testWindow.activeFocusItem, home), "the page out of sight held the keyboard between turns")
+        }
+        compare(page.keys, 0, "a key reached the page out of sight")
+        verify(page.grabs > 0, "the page did not try to take the keyboard back")
+
+        // The trade, counted over two equal spans.
+        var tries = page.grabs
+        var held = page.held
+        var began = Date.now()
+        wait(100)
+        var firstTries = page.grabs - tries
+        var firstHeld = page.held - held
+        var firstTook = Date.now() - began
+        tries = page.grabs
+        held = page.held
+        began = Date.now()
+        wait(100)
+        var secondTries = page.grabs - tries
+        var secondHeld = page.held - held
+        var secondTook = Date.now() - began
+        console.info("a page out of sight that takes the keyboard back at every turn: " + firstTries + " and "
+                     + secondTries + " tries in two spans of 100 ms (which took " + firstTook + " and "
+                     + secondTook + " ms); the page saw itself hold the keyboard " + firstHeld + " and "
+                     + secondHeld + " times then, " + (page.held - heldBefore) + " times in all since it was put out of sight")
+        verify(firstTook < 1000 && secondTook < 1000, "the window stopped answering")
+        verify(secondTries <= firstTries * 2 + 20, "the trade grows")
+        verify(!within(testWindow.activeFocusItem, home), "the page out of sight holds the keyboard")
+        compare(page.keys, 0, "a key reached the page out of sight")
+        page.taking = false
+    }
+
+    // ---- the keyboard and a change of place: the harder roads ----
+
+    // The control the keyboard was taken from is gone when its place comes back: nothing is
+    // given, nothing is touched, and the keyboard waits on the frame.
+    function test_a_control_gone_while_its_place_was_out_of_sight_is_given_nothing() {
+        failOnWarning(/./)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        verify(home.keyboardTakenFrom === probe, "the frame did not remember the control")
+        probe.destroy()
+        wait(0)
+        verify(home.keyboardTakenFrom === null, "the frame still holds a control that is gone")
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        wait(50)
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    // A page put over the place while it is out of sight and taken off again before it comes
+    // back: the control is on the page on top again, so it gets the keyboard back.
+    function test_a_page_pushed_and_popped_out_of_sight_leaves_the_control_its_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var page = frame.topItem
+        var probe = probeIn(page)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        home.push(detailsPage, { stackView: home }, StackView.Immediate)
+        verify(keyboardOnlyInSight(frame), "the page pushed out of sight took the keyboard")
+        home.pop(StackView.Immediate)
+        compare(home.currentItem, page)
+        verify(keyboardOnlyInSight(frame), "the page popped out of sight took the keyboard")
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", probe)
+    }
+
+    // Two places left one after the other, and come back to in the other order: each gets its own
+    // control back.
+    function test_two_places_left_in_a_row_each_get_their_own_control_back() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var homeProbe = probeIn(frame.topItem)
+        homeProbe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", homeProbe)
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        var filmsProbe = probeIn(frame.topItem)
+        filmsProbe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", filmsProbe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(testWindow.activeFocusItem, frame)
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", filmsProbe)
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", homeProbe)
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", filmsProbe)
+    }
+
+    // Away and back within one turn: the control gets its keyboard back.
+    function test_away_and_back_at_once_gives_the_control_its_keyboard_again() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        frame.open("settings")
+        frame.open("home")
+        compare(frame.current, "home")
+        tryCompare(testWindow, "activeFocusItem", probe)
+        wait(50)
+        compare(testWindow.activeFocusItem, probe)
+    }
+
+    // A place thrown away while it holds what the frame remembers (its stack popped to the
+    // base while out of sight): nothing of it holds the keyboard, and nothing goes wrong.
+    function test_a_place_thrown_away_while_it_holds_the_frames_memory() {
+        failOnWarning(/./)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        var closed = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_movies"))
+        settle(frame)
+        verify(closed.keyboardTakenFrom === probe)
+        closed.pop(StackView.Immediate)
+        tryVerify(function() { return frame.stacks["settings"] === undefined }, 1000, "the place was not thrown away")
+        settle(frame)
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, closed), "the place thrown away holds the keyboard")
+        verify(keyboardOnlyInSight(frame), "a place out of sight holds the keyboard")
+    }
+
+    // A sign-out with the keyboard deep in a place: the sign-in page's field gets it, and keeps it.
+    function test_a_sign_out_with_the_keyboard_deep_in_a_place_leaves_the_sign_in_field_it() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { connect: focusedConnectPage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        frame.navigationStack.push(detailsPage, { stackView: frame.navigationStack }, StackView.Immediate)
+        var deepHome = probeIn(frame.topItem)
+        deepHome.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", deepHome)
+        frame.open("acquisition")
+        settle(frame)
+        frame.navigationStack.push(reviewPage, { stackView: frame.navigationStack }, StackView.Immediate)
+        var deep = probeIn(frame.topItem)
+        deep.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", deep)
+
+        apiClient.authToken = ""
+        tryCompare(frame, "topName", "connectView")
+        var field = frame.topItem.field
+        tryCompare(testWindow, "activeFocusItem", field)
+        wait(50)
+        compare(testWindow.activeFocusItem, field, "the field lost the keyboard")
+    }
+
+    // The install sheet open across a change of place, then closed: the keyboard is never left in
+    // the place left at the end of a turn, and it ends in the place in sight or on the frame.
+    function test_the_install_sheet_closed_after_a_change_of_place_gives_the_place_left_nothing() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        verify(frame.openInstall(subtitleRequest))
+        var sheet = installSheetOf(frame)
+        tryCompare(sheet, "opened", true)
+        var overlay = host.Overlay.overlay
+        tryVerify(function() { return within(testWindow.activeFocusItem, overlay) }, 1000, "the sheet did not take the keyboard")
+
+        var probeHeld = 0
+        probe.activeFocusChanged.connect(function() { if (probe.activeFocus) probeHeld += 1 })
+        frame.open("settings")
+        compare(frame.current, "settings")
+        sheet.close()
+        var turns = 0
+        var seenInHome = 0
+        while (sheet.visible && turns < 200) {
+            if (within(testWindow.activeFocusItem, home)) {
+                seenInHome += 1
+            }
+            wait(1)
+            turns += 1
+        }
+        verify(!sheet.visible)
+        for (var i = 0; i < 20; ++i) {
+            if (within(testWindow.activeFocusItem, home)) {
+                seenInHome += 1
+            }
+            wait(5)
+        }
+        console.info("the install sheet closed after a change of place: the keyboard ends on "
+                     + String(testWindow.activeFocusItem) + ", seen in the place left " + seenInHome
+                     + " times, the control there told it held the keyboard " + probeHeld + " times")
+        compare(seenInHome, 0, "the keyboard was in the place left at the end of a turn")
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard ended in the place left")
+        verify(testWindow.activeFocusItem === frame || within(testWindow.activeFocusItem, frame.navigationStack)
+               || testWindow.activeFocusItem === null || testWindow.activeFocusItem === testWindow.contentItem,
+               "the keyboard ended somewhere else: " + String(testWindow.activeFocusItem))
+    }
+
+    // A Home page with the kit's pop-up button, whose menu puts the keyboard back on the button
+    // when it closes.
+    Component {
+        id: selectLibraryPage
+        Page {
+            objectName: "homeView"
+            property alias select: pageSelect
+            Glasshouse.Select { id: pageSelect; options: ["One", "Two"]; value: "One" }
+        }
+    }
+    // The pop-up button's menu closing after its place was left: the button does not keep the
+    // keyboard out of sight.
+    function test_a_select_menu_closing_in_a_place_left_puts_no_keyboard_there() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: selectLibraryPage }))
+        frame.navigationStack.replace(selectLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var select = frame.topItem.select
+        select.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(testWindow, "activeFocusItem", select)
+        select.openMenu()
+        tryCompare(select, "open", true)
+        verify(!within(testWindow.activeFocusItem, home), "the menu did not take the keyboard")
+
+        frame.open("settings")
+        select.closeMenu()
+        tryCompare(select, "menuShowing", false)
+        verify(!select.activeFocus, "the button holds the keyboard out of sight")
+        verify(!within(testWindow.activeFocusItem, home), "the closing menu put the keyboard into the place left")
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard is in the place left a moment later")
+    }
+
+    // The place changed while the window is behind another, and the place come back to the same
+    // way: its control holds the keyboard once the window is in front again.
+    function test_a_place_come_back_to_while_the_window_is_behind_gets_its_control_back() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        var other = createTemporaryObject(otherWindow, null)
+        other.requestActivate()
+        tryCompare(testWindow, "active", false)
+        frame.open("home")
+        settle(frame)
+        wait(50)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        tryCompare(testWindow, "activeFocusItem", probe)
+    }
+
+    // Live TV with an add-on's page on top: Live's road forces only its own pages, so the control
+    // on the add-on's page gets its keyboard back from the frame.
+    function test_live_tv_with_an_add_on_page_on_top_gives_its_control_back() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.openLive()
+        settle(frame)
+        frame.navigationStack.push(controlPage, { stackView: frame.navigationStack, extensionId: "sample.live" }, StackView.Immediate)
+        var live = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        verify(!within(testWindow.activeFocusItem, live))
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        compare(frame.topName, "extensionControlView")
+        tryCompare(testWindow, "activeFocusItem", probe)
+    }
+
+    // Settings opened at a row from a page: the Settings page holds the keyboard; back on the page
+    // left, its control has it again; and Settings, come to again, its page.
+    function test_settings_at_a_row_and_back_gives_each_place_its_own() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = withRebuiltSettings()
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        verify(frame.openSettingsAt("sources.store"))
+        settle(frame)
+        var page = frame.topItem
+        tryCompare(testWindow, "activeFocusItem", page)
+        wait(50)
+        compare(testWindow.activeFocusItem, page, "the frame moved the keyboard off the Settings page")
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page)
+    }
+
+    // A second press on the entry of the place in sight takes nothing from it, and remembers
+    // nothing.
+    function test_a_second_press_on_the_place_in_sight_takes_nothing() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        var stack = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        compare(testWindow.activeFocusItem, probe, "the press took the keyboard from the place in sight")
+        settle(frame)
+        wait(50)
+        compare(testWindow.activeFocusItem, probe, "the keyboard left the place in sight")
+        verify(stack.keyboardTakenFrom === null, "the frame remembered a control of the place in sight")
+
+        // Over the Add-ons list: the press brings the list back, and the frame takes nothing.
+        frame.open("extensions")
+        settle(frame)
+        frame.navigationStack.push(controlPage, { stackView: frame.navigationStack, extensionId: "sample.x" }, StackView.Immediate)
+        var over = probeIn(frame.topItem)
+        over.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", over)
+        mouseClick(child(frame, "navigation_extensions"))
+        settle(frame)
+        wait(50)
+        compare(frame.topName, "extensionsView")
+        verify(testWindow.activeFocusItem !== frame, "the frame took the keyboard from the place in sight")
+        verify(frame.navigationStack.keyboardTakenFrom === null, "the frame remembered a control of the place in sight")
+    }
+
+    // A player over the page: the page under it is in the place in sight, and the frame leaves
+    // it alone.
+    function test_a_page_under_a_player_is_left_alone() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        home.push(playerPage, { stackView: home }, StackView.Immediate)
+        verify(frame.covered)
+        // The stack hands the player the keyboard; the frame takes nothing from the place.
+        verify(within(testWindow.activeFocusItem, home), "the frame took the keyboard from the place under the player")
+        wait(50)
+        verify(within(testWindow.activeFocusItem, home), "the frame took the keyboard from the place under the player")
+        frame.topItem.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", frame.topItem)
+        verify(home.keyboardTakenFrom === null)
+        home.pop(StackView.Immediate)
+        wait(50)
+        verify(testWindow.activeFocusItem !== frame, "the frame took the keyboard in the place in sight")
+    }
+
+    // Live TV as the rebuilt page guards itself out of sight: hidden with the keyboard on one of
+    // its controls, it holds the keyboard on itself and remembers that control and how it came
+    // there; back in sight still holding it, it gives that control the keyboard again. Otherwise
+    // its rule puts the keyboard on its card.
+    Component {
+        id: parkingLivePage
+        Page {
+            id: parking
+            objectName: "liveView"
+            property alias filterButton: parkingFilter
+            property alias card: parkingCard
+            Item { id: parkingFilter; width: 10; height: 10; activeFocusOnTab: true }
+            Item { id: parkingCard; y: 20; width: 10; height: 10; activeFocusOnTab: true }
+            function keyboardIn(item) {
+                var window = parking.Window.window
+                for (var at = window ? window.activeFocusItem : null; at !== null && at !== undefined; at = at.parent) {
+                    if (at === item) {
+                        return true
+                    }
+                }
+                return false
+            }
+            function inSight() {
+                for (var at = parking; at !== null; at = at.parent) {
+                    if (!at.visible) {
+                        return false
+                    }
+                }
+                return parking.Window.window !== null
+            }
+            function keepKeyboard() {
+                if (inSight() && parking.Window.window.activeFocusItem === parking) {
+                    parkingCard.forceActiveFocus()
+                }
+            }
+            onActiveFocusChanged: {
+                if (activeFocus) {
+                    Qt.callLater(parking.keepKeyboard)
+                } else {
+                    away = null
+                }
+            }
+            property Item away: null
+            property int awayReason: Qt.OtherFocusReason
+            onVisibleChanged: {
+                if (!visible) {
+                    parkKeyboard()
+                } else if (away !== null) {
+                    Qt.callLater(parking.comeBack)
+                }
+            }
+            function parkKeyboard() {
+                var window = parking.Window.window
+                if (!window || !keyboardIn(parking) || window.activeFocusItem === parking) {
+                    return
+                }
+                away = window.activeFocusItem
+                awayReason = Qt.OtherFocusReason
+                for (var step = 0; step < 32 && window.activeFocusItem !== parking && keyboardIn(parking); ++step) {
+                    window.activeFocusItem.focus = false
+                }
+            }
+            function comeBack() {
+                var item = away
+                away = null
+                var window = parking.Window.window
+                if (!inSight() || !window || window.activeFocusItem !== parking) {
+                    return
+                }
+                if (item !== null) {
+                    item.forceActiveFocus(awayReason)
+                } else {
+                    keepKeyboard()
+                }
+            }
+        }
+    }
+    // Live TV left from the sidebar with the keyboard on its Filter button, and opened again from
+    // the sidebar: the Filter button has the keyboard again, as Live TV's own guard gives it.
+    function test_live_tv_left_and_opened_again_gives_its_control_back() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { live: parkingLivePage }))
+        frame.navigationStack.replace(libraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        frame.openLive()
+        settle(frame)
+        var page = frame.topItem
+        compare(page.objectName, "liveView")
+        tryCompare(testWindow, "activeFocusItem", page.card)
+        page.filterButton.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(testWindow, "activeFocusItem", page.filterButton)
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        wait(20)
+        verify(!page.filterButton.activeFocus, "the Filter button holds the keyboard out of sight")
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        wait(50)
+        compare(testWindow.activeFocusItem, page.filterButton, "the Filter button did not get the keyboard back")
+    }
+
+    // The same with one programme's page on top: the control on it has the keyboard again.
+    function test_live_tv_left_from_a_programme_gives_its_control_back() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        frame.openLive()
+        settle(frame)
+        frame.navigationStack.push(programmePage, { stackView: frame.navigationStack }, StackView.Immediate)
+        var programme = frame.topItem
+        var probe = probeIn(programme)
+        probe.forceActiveFocus(Qt.TabFocusReason)
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_find_media"))
+        settle(frame)
+        verify(!probe.activeFocus)
+        mouseClick(child(frame, "navigation_live"))
+        settle(frame)
+        compare(frame.topItem, programme)
+        tryCompare(testWindow, "activeFocusItem", probe)
+        wait(50)
+        compare(testWindow.activeFocusItem, probe, "the programme's control lost the keyboard again")
+    }
+
+    // The frame thrown away (a change of look) while it holds the keyboard itself and remembers a
+    // control of a place out of sight: nothing goes wrong, and a new frame works as before.
+    function test_a_frame_thrown_away_while_it_holds_the_keyboard() {
+        failOnWarning(/./)
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(testWindow.activeFocusItem, frame)
+        frame.destroy()
+        wait(0)
+        wait(20)
+        var next = frameOnHome()
+        var again = probeIn(next.topItem)
+        again.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", again)
+        mouseClick(child(next, "navigation_settings"))
+        settle(next)
+        compare(testWindow.activeFocusItem, next)
+        mouseClick(child(next, "navigation_home"))
+        settle(next)
+        tryCompare(testWindow, "activeFocusItem", again)
+    }
+
+    // A Home page that takes the keyboard back at once, inside the very change that took it away,
+    // whenever it loses it. No page does this; what happens is said.
+    Component {
+        id: graspingLibraryPage
+        Page {
+            id: grasping
+            objectName: "homeView"
+            property bool grasp: false
+            property int grabs: 0
+            property int keys: 0
+            Keys.onPressed: function(event) {
+                grasping.keys += 1
+                event.accepted = true
+            }
+            onActiveFocusChanged: {
+                if (!activeFocus && grasp && grabs < 50) {
+                    grabs += 1
+                    grasping.forceActiveFocus()
+                }
+            }
+        }
+    }
+    function test_a_page_that_grasps_the_keyboard_back_at_once() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: graspingLibraryPage }))
+        frame.navigationStack.replace(graspingLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var page = frame.topItem
+        page.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", page)
+        page.grasp = true
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        wait(50)
+        keyClick("a")
+        console.info("a page that grasps the keyboard back at once: " + page.grabs + " grabs; the keyboard ends on "
+                     + String(testWindow.activeFocusItem) + "; keys that reached it: " + page.keys)
+        page.grasp = false
+        // No loop: the frame does nothing while it is taking the keyboard, so the page wins once
+        // at each try and the tries end.
+        verify(page.grabs < 10, "the frame and the page traded the keyboard without end")
+        // The page wins: the frame does not take the keyboard again while it is taking it.
+        expectFailContinue("", "a page that takes the keyboard back inside the change keeps it")
+        verify(!within(testWindow.activeFocusItem, home), "the page out of sight kept the keyboard")
+        expectFailContinue("", "a page that takes the keyboard back inside the change keeps it")
+        compare(page.keys, 0, "a key reached the page out of sight")
+    }
+
+    // ---- the keyboard and a change of place: each part of the frame's rule ----
+
+    // A Home page whose field, when it loses the keyboard, hands it on to its row, as an editor
+    // that closes when the keyboard leaves it does.
+    Component {
+        id: handingLibraryPage
+        Page {
+            id: handing
+            objectName: "homeView"
+            property alias field: handingField
+            property alias row: handingRow
+            property int handed: 0
+            Item { id: handingRow; width: 20; height: 20 }
+            Item {
+                id: handingField
+                y: 30; width: 20; height: 20
+                onActiveFocusChanged: {
+                    if (!activeFocus) {
+                        handing.handed += 1
+                        handingRow.forceActiveFocus()
+                    }
+                }
+            }
+        }
+    }
+    // The field hands the keyboard on inside the very take of the change of place, while the frame
+    // is taking it and hears nothing: the frame's second look a moment later takes it from the row.
+    // Coming back, the field the keyboard was taken from has it again.
+    function test_a_control_that_hands_the_keyboard_on_as_it_loses_it_keeps_nothing_in_a_place_left() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: handingLibraryPage }))
+        frame.navigationStack.replace(handingLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var page = frame.topItem
+        page.field.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", page.field)
+
+        mouseClick(child(frame, "navigation_settings"))
+        compare(frame.current, "settings")
+        compare(page.handed, 1, "the field did not hand the keyboard on")
+        settle(frame)
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, home), "the row the keyboard was handed to holds it out of sight a moment later")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page.field)
+    }
+
+    // Signed in again as the person who runs the server: everything is thrown away, Home stays the
+    // place, and the new first page (the first start) takes no keyboard. Right after the reset the
+    // keyboard is in no stack thrown away.
+    function test_a_reset_that_keeps_home_leaves_no_keyboard_in_the_old_places() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var old = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        compare(frame.current, "home")
+
+        frame.resetAll(true)
+        compare(frame.current, "home")
+        compare(frame.topName, "marketplaceSetupView")
+        verify(!within(testWindow.activeFocusItem, old), "the old Home holds the keyboard right after the reset")
+        verify(keyboardOnlyInSight(frame), "a place thrown away holds the keyboard")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    // A Home page with two controls, the second of which takes the keyboard itself a moment after
+    // the page is put out of sight.
+    Component {
+        id: twoControlLibraryPage
+        Page {
+            id: twoControls
+            objectName: "homeView"
+            property alias first: firstControl
+            property alias late: lateControl
+            property int takes: 0
+            Item { id: firstControl; width: 20; height: 20 }
+            Item { id: lateControl; y: 30; width: 20; height: 20 }
+            Timer {
+                id: lateControlTake
+                interval: 100
+                onTriggered: {
+                    twoControls.takes += 1
+                    lateControl.forceActiveFocus()
+                }
+            }
+            onVisibleChanged: if (!visible) lateControlTake.restart()
+        }
+    }
+    // A control holds the keyboard when its place is left, and another control of the page takes
+    // it late while the place is out of sight: coming back, the control that held it at the change
+    // gets it, not the late one.
+    function test_coming_back_gives_the_control_held_at_the_change_not_a_late_taker() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = makeFrame(Object.assign({}, standIns, { library: twoControlLibraryPage }))
+        frame.navigationStack.replace(twoControlLibraryPage, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        var home = frame.navigationStack
+        var page = frame.topItem
+        page.first.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", page.first)
+
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        tryCompare(page, "takes", 1)
+        verify(!within(testWindow.activeFocusItem, home), "the late control kept the keyboard out of sight")
+
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", page.first)
+        wait(50)
+        compare(testWindow.activeFocusItem, page.first, "the keyboard moved off the control held at the change")
+        verify(!page.late.activeFocus, "the late control got the keyboard")
+    }
+
+    // The control the keyboard was taken from is hidden while its place is out of sight: coming
+    // back, it is given nothing, and the keyboard waits on the frame.
+    function test_a_control_hidden_while_its_place_was_out_of_sight_is_given_nothing() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(testWindow.activeFocusItem, frame)
+
+        probe.visible = false
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        wait(50)
+        verify(!probe.activeFocus, "a hidden control was given the keyboard")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    // The same with the control switched off meanwhile.
+    function test_a_control_switched_off_while_its_place_was_out_of_sight_is_given_nothing() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(testWindow.activeFocusItem, frame)
+
+        probe.enabled = false
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        wait(50)
+        verify(!probe.activeFocus, "a control switched off was given the keyboard")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    // A page put over the control with the stack's own slide while the place is out of sight, and
+    // the place come back to before the slide is over: the page under it is still shown, but it is
+    // not the page on top, so its control is given nothing.
+    function test_coming_back_while_a_page_still_slides_over_the_control_gives_it_nothing() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var home = frame.navigationStack
+        var page = frame.topItem
+        var probe = probeIn(page)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(testWindow.activeFocusItem, frame)
+
+        home.push(detailsPage, { stackView: home })
+        verify(home.busy, "the page was put on without its slide")
+        frame.open("home")
+        compare(frame.current, "home")
+        wait(0)
+        verify(home.busy && page.visible, "the slide was over before the frame gave the keyboard back")
+        verify(!probe.activeFocus, "the control under the page on top was given the keyboard")
+        settle(frame)
+        wait(50)
+        verify(!probe.activeFocus, "the control under the page on top holds the keyboard")
+        compare(testWindow.activeFocusItem, frame, "the keyboard did not wait on the frame")
+    }
+
+    // Meanwhile the keyboard fell to the window's own content item, which is nobody's: coming
+    // back, the control gets it again.
+    function test_coming_back_with_the_keyboard_on_the_window_itself_gives_the_control_its_keyboard() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = frameOnHome()
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(testWindow.activeFocusItem, frame)
+
+        for (var i = 0; i < 16 && testWindow.activeFocusItem !== null && testWindow.activeFocusItem !== testWindow.contentItem; ++i) {
+            testWindow.activeFocusItem.focus = false
+        }
+        compare(testWindow.activeFocusItem, testWindow.contentItem, "the keyboard is not on the window's own content item")
+        frame.open("home")
+        compare(frame.current, "home")
+        tryCompare(testWindow, "activeFocusItem", probe)
+    }
 }
