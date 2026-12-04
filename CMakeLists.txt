@@ -336,7 +336,10 @@ if(BUILD_TESTING)
             c22AdvancingPlaybackSuppressesStaleBufferingSignals
             c22MpvLifecycleEventsOwnTransportRecovery
             lpi2AccountRequiredDoesNotRetryOrFailOver
-            c22RouteExitDiscardsDelayedRecoveryReplyAndToken)
+            c22RouteExitDiscardsDelayedRecoveryReplyAndToken
+            anUnknownAnswerToAHeartbeatTakesTheNetworkRoad
+            anUnknownAnswerToARenewalReplaysTheStartAsBefore
+            anUnknownAnswerToAMoveToAnotherPictureReplaysTheStart)
     add_test(
         NAME c30-live-player
         COMMAND elixir-client-live-player-tests
@@ -440,9 +443,10 @@ if(BUILD_TESTING)
         NAME glasshouse-frame-qml
         COMMAND elixir-client-qml-tests
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_GlasshouseFrame.qml")
+    # Some forty seconds by itself, so it is given two minutes.
     set_tests_properties(glasshouse-frame-qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
-        TIMEOUT 60
+        TIMEOUT 120
         LABELS "client;qml")
     add_test(
         NAME glasshouse-home-qml
@@ -512,9 +516,9 @@ if(BUILD_TESTING)
             TIMEOUT ${store_test_limit}
             LABELS "client;qml;addons")
     endforeach()
-    # Live TV, one programme and the Live player: their stand-ins, words, stores, parts and pages,
-    # one file each, so a failure names its file. Each is given the limit after its name, some
-    # five times its run time or more. c10-qml runs them too.
+    # Live TV, one programme, the Live player and Live TV set-up: their stand-ins, words, stores,
+    # parts and pages, one file each, so a failure names its file. Each is given the limit after
+    # its name, some five times its run time or more. c10-qml runs them too.
     foreach(live_test IN ITEMS
         LiveBrowseStandIn:30
         GlasshouseLiveText:30
@@ -526,7 +530,14 @@ if(BUILD_TESTING)
         LivePlayerStandIn:30
         GlasshouseLivePlayerText:30
         GlasshouseLivePlayerStore:120
-        GlasshouseLivePlayer:120)
+        GlasshouseLivePlayer:120
+        LiveSetupStandIn:30
+        GlasshouseLiveSetupText:30
+        GlasshouseLiveSetupStore:30
+        GlasshouseLiveSetupKeeper:30
+        GlasshouseLiveSetupParts:300
+        GlasshouseLiveSetupProtectParts:60
+        GlasshouseLiveSetup:120)
         string(REPLACE ":" ";" live_test_parts "${live_test}")
         list(GET live_test_parts 0 live_test_file)
         list(GET live_test_parts 1 live_test_limit)

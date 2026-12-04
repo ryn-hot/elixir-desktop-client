@@ -6,7 +6,8 @@ import QtQuick
 //
 //   who    who the row is for: you (anyone signed in) | admin (may change settings) | owner |
 //          live (may manage Live TV) | live-owner (the owner who may also manage Live TV and
-//          change settings) | scan (may scan the library). The page shows a row only to them.
+//          change settings) | live-setup (may use some part of Live TV set-up) | scan (may scan
+//          the library). The page shows a row only to them.
 //   was    the words the classic Settings screen used for the same thing. Never shown; a search
 //          for an old name still finds the row.
 //   ids    the feature records of the classic screen that the row takes over.
@@ -864,8 +865,8 @@ QtObject {
             "group": "server",
             "section": "live-tv",
             "title": "Set up Live TV…",
-            "help": "Channels, the guide and who can watch.",
-            "who": "live",
+            "help": "Where Live TV comes from, who can watch it and who is watching.",
+            "who": "live-setup",
             "was": "Open Live administration",
             "ids": [
                 "SET-120"
@@ -875,9 +876,9 @@ QtObject {
             "group": "server",
             "section": "live-tv",
             "title": "Protect Live TV",
-            "help": "Whether this server fetches Live TV streams through the VPN.",
+            "help": "Whether this server fetches Live TV through the VPN.",
             "who": "live-owner",
-            "was": "",
+            "was": "Live stream egress",
             "ids": [
                 "SET-052"
             ]

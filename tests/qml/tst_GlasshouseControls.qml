@@ -78,7 +78,23 @@ TestCase {
             ]
         }
     }
-    Component { id: textBoxComponent; Glasshouse.TextBox { x: 40; y: 40; width: 420; label: "Settings from your VPN company"; placeholder: "Paste the text here" } }
+    // A task panel whose subtitle is given at its making: short, long, or none.
+    Component {
+        id: subtitledSheetComponent
+        Glasshouse.Sheet {
+            id: subtitled
+            title: "Change who can watch"
+            Column {
+                width: subtitled.innerWidth
+                Glasshouse.Txt { text: "Which add-ons may Sam watch?" }
+                Item { width: 1; height: 120 }
+            }
+            footer: [ Glasshouse.Btn { text: "Cancel"; onClicked: subtitled.close() } ]
+        }
+    }
+    // One line of text in the subtitle's size, to measure a line by.
+    Component { id: oneLineComponent; Glasshouse.Txt { } }
+    Component { id: textBoxComponent;Glasshouse.TextBox { x: 40; y: 40; width: 420; label: "Settings from your VPN company"; placeholder: "Paste the text here" } }
     Component { id: subRowComponent; Glasshouse.SubRow { width: 500; title: "Living room"; detail: "192.168.1.20"; Glasshouse.StatusWord { text: "Answers" } } }
     Component {
         id: menuOverButtonComponent
@@ -125,6 +141,62 @@ TestCase {
             title: "Servers at home"; help: "Elixir servers this computer can see on your home network."
             actions: [ Glasshouse.Btn { objectName: "rowAction"; text: "Look again" } ]
             Item { objectName: "rowList"; width: stackedRow.innerWidth; height: 60 }
+        }
+    }
+    // A row that is one button, after a button the keyboard can start from.
+    Component {
+        id: pressableRowComponent
+        Column {
+            width: 700
+            // Return, Enter and Space that the row lets go on reach what holds it, and are counted.
+            property int passedOn: 0
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                    passedOn += 1
+                }
+                event.accepted = false
+            }
+            property alias row: pressRow
+            property alias before: beforeRow
+            Glasshouse.Btn { id: beforeRow; objectName: "beforeRow"; text: "Before" }
+            Glasshouse.SettingsRow {
+                id: pressRow
+                width: 700
+                pressable: true
+                title: "Protect Live TV"
+                help: "Whether this server fetches Live TV through the VPN."
+                status: "Use the VPN when it works"
+                statusTone: "good"
+            }
+        }
+    }
+    // A row that is one button, inside a focus scope of its own, as a page holds its rows.
+    Component {
+        id: scopedPressableRowComponent
+        FocusScope {
+            width: 700; height: column.height
+            property int passedOn: 0
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                    passedOn += 1
+                }
+                event.accepted = false
+            }
+            property alias row: scopedRow
+            property alias before: scopedBefore
+            Column {
+                id: column
+                width: 700
+                Glasshouse.Btn { id: scopedBefore; text: "Before" }
+                Glasshouse.SettingsRow {
+                    id: scopedRow
+                    width: 700
+                    pressable: true
+                    title: "Protect Live TV"
+                    help: "Whether this server fetches Live TV through the VPN."
+                    status: "Use the VPN when it works"
+                }
+            }
         }
     }
     Component { id: navComponent; Glasshouse.NavItem { x: 40; y: 60; width: 200; label: "Home"; icon: "home" } }
@@ -198,6 +270,66 @@ TestCase {
         compare(spy.count, 1)
     }
 
+    // A held key ticks once. QtTest cannot mark a key as the keyboard's own repeat, so a held key
+    // is sent as the keyboard sends one here: more presses with no release between them.
+    function test_a_held_key_ticks_a_checkbox_once() {
+        var check = make(checkComponent)
+        check.asked.connect(function(wanted) { check.checked = wanted })   // its owner does what it asks
+        var other = make(plainBtnComponent, { x: 400, y: 300 })
+        watch(check, "asked")
+        check.forceActiveFocus()
+        tryCompare(check, "activeFocus", true)
+
+        keyPress(Qt.Key_Space)
+        compare(spy.count, 1, "the press itself")
+        verify(check.checked)
+        keyPress(Qt.Key_Space)
+        keyPress(Qt.Key_Space)
+        keyPress(Qt.Key_Space)
+        compare(spy.count, 1, "the key held down asks nothing more")
+        verify(check.checked, "the tick stays as the one press left it")
+        keyRelease(Qt.Key_Space)
+
+        // one press flips it once, by Space, Return and Enter alike
+        keyClick(Qt.Key_Space)
+        compare(spy.count, 2)
+        verify(!check.checked)
+        keyClick(Qt.Key_Return)
+        compare(spy.count, 3)
+        verify(check.checked)
+        keyClick(Qt.Key_Enter)
+        compare(spy.count, 4)
+        verify(!check.checked)
+        keyPress(Qt.Key_Return)
+        keyPress(Qt.Key_Return)
+        keyRelease(Qt.Key_Return)
+        compare(spy.count, 5, "a held Return asks once")
+        verify(check.checked)
+
+        // a press the keyboard marks as its own repeat asks nothing, and is taken
+        verify(typeof check.keyPressed === "function", "the tick takes its keys in one place")
+        var repeat = { key: Qt.Key_Space, isAutoRepeat: true, accepted: false }
+        check.keyPressed(repeat)
+        compare(spy.count, 5)
+        compare(repeat.accepted, true)
+
+        // a key held while the keyboard went elsewhere does not stop the next press
+        keyPress(Qt.Key_Space)
+        compare(spy.count, 6)
+        other.forceActiveFocus()
+        tryCompare(other, "activeFocus", true)
+        keyRelease(Qt.Key_Space)
+        check.forceActiveFocus()
+        tryCompare(check, "activeFocus", true)
+        keyClick(Qt.Key_Space)
+        compare(spy.count, 7)
+
+        // busy, it asks nothing however the key comes
+        check.busy = true
+        keyClick(Qt.Key_Space)
+        compare(spy.count, 7)
+    }
+
     function test_a_segmented_control_asks_for_the_segment_pressed() {
         var control = make(segmentedComponent)
         watch(control, "picked")
@@ -214,6 +346,86 @@ TestCase {
         control.busy = true
         mouseClick(segments[1])
         compare(spy.count, 1)
+    }
+    // A press of the pointer on a segment, straight or through an item laid over it (as a
+    // recorded run presses), gives the control no keyboard, so no ring is drawn; the keyboard stays
+    // where it was. A keyboard given by code (a page handing it on) draws the ring.
+    Component { id: segmentHolderComponent; Item { x: 300; y: 300; width: 20; height: 20; activeFocusOnTab: true } }
+    function test_a_pointer_press_on_a_segment_draws_no_ring() {
+        var control = make(segmentedComponent)
+        var holder = make(segmentHolderComponent)
+        var ring = null
+        for (var c = 0; c < control.children.length; ++c) {
+            if (control.children[c].border !== undefined && control.children[c].border.width === 3) {
+                ring = control.children[c]
+            }
+        }
+        verify(ring !== null, "the control has a keyboard ring")
+        watch(control, "picked")
+        holder.forceActiveFocus()
+        mouseClick(findSegment(control, 1))
+        compare(spy.count, 1, "the press asked")
+        verify(!control.activeFocus, "a pointer's press gives no keyboard")
+        verify(!ring.visible, "and draws no ring")
+        verify(holder.activeFocus, "the keyboard stays where it was")
+        // nothing holds the keyboard at all
+        holder.focus = false
+        mouseClick(findSegment(control, 2))
+        verify(!control.activeFocus)
+        verify(!ring.visible)
+        // through an item laid over the segment, as a recorded run presses
+        var cover = Qt.createQmlObject("import QtQuick; Item { anchors.fill: parent }", findSegment(control, 2))
+        mouseClick(cover)
+        compare(spy.count, 3, "the press through the cover asked")
+        verify(!control.activeFocus)
+        verify(!ring.visible)
+        cover.destroy()
+        // the keyboard given by code: the ring is drawn
+        control.forceActiveFocus()
+        verify(ring.visible, "a keyboard given by code draws the ring")
+        holder.forceActiveFocus()
+        verify(!ring.visible)
+    }
+    // After a pointer's press, Tab from the item before it brings the keyboard and its ring; Left
+    // and Right then ask for the neighbours.
+    Component {
+        id: segmentedAfterComponent
+        Column {
+            x: 40; y: 120
+            property alias before: beforeSeg
+            property alias control: afterSeg
+            Glasshouse.Btn { id: beforeSeg; text: "Before" }
+            Glasshouse.Segmented { id: afterSeg; options: ["Any", "Prefer", "Hold back"] }
+        }
+    }
+    function test_tab_after_a_pointer_press_on_a_segment_brings_the_ring() {
+        var holder = make(segmentedAfterComponent)
+        var control = holder.control
+        var ring = null
+        for (var c = 0; c < control.children.length; ++c) {
+            if (control.children[c].border !== undefined && control.children[c].border.width === 3) {
+                ring = control.children[c]
+            }
+        }
+        verify(ring !== null)
+        watch(control, "picked")
+        holder.before.forceActiveFocus()
+        mouseClick(findSegment(control, 1))
+        compare(spy.count, 1)
+        verify(!ring.visible, "the pointer's press: no ring")
+        verify(holder.before.activeFocus, "the keyboard where it was")
+        keyClick(Qt.Key_Tab)
+        verify(control.activeFocus, "Tab reaches the control")
+        verify(ring.visible, "Tab draws the ring")
+        keyClick(Qt.Key_Right)
+        compare(spy.count, 2)
+        compare(spy.signalArguments[1][0], 1, "Right asks for the next to the one shown")
+        control.index = 2
+        keyClick(Qt.Key_Right)
+        compare(spy.count, 2, "none past the last")
+        keyClick(Qt.Key_Left)
+        compare(spy.count, 3)
+        compare(spy.signalArguments[2][0], 1)
     }
     function findSegment(control, wanted) {
         var found = null
@@ -581,6 +793,72 @@ TestCase {
         tryVerify(function() { return sheet.opened })
         mouseClick(findChild(sheet.contentItem, "sheetCancel"))
         tryVerify(function() { return !sheet.visible })
+    }
+
+    function openSheet(subtitle) {
+        var sheet = make(subtitledSheetComponent, { subtitle: subtitle })
+        sheet.open()
+        tryVerify(function() { return sheet.opened })
+        waitForRendering(sheet.contentItem)
+        return sheet
+    }
+    function oneLine(sheet) {
+        var sub = findChild(sheet.contentItem, "sheetSubtitle")
+        var line = createTemporaryObject(oneLineComponent, host, { text: "Step 1 of 3", "font.pixelSize": sub.font.pixelSize })
+        verify(line !== null)
+        return line.height
+    }
+
+    // A short subtitle sits where it always has: one line under the title, the head 78 high.
+    function test_a_short_subtitle_measures_as_it_always_has() {
+        var sheet = openSheet("Step 1 of 3")
+        var sub = findChild(sheet.contentItem, "sheetSubtitle")
+        var body = findChild(sheet.contentItem, "sheetBody")
+        var summary = findChild(sheet.contentItem, "sheetSummary")
+        var line = oneLine(sheet)
+        compare(sub.text, "Step 1 of 3")
+        compare(sub.x, 24)
+        compare(sub.y, 46)
+        compare(sub.width, sheet.width - 48)
+        compare(sub.height, line, "one line, as tall as a line of its size")
+        compare(sub.lineCount, 1)
+        verify(!sub.truncated)
+        compare(body.y, 78, "the head is as high as it always was")
+        compare(sheet.height, 78 + body.height + summary.height + 64)
+        compare(sheet.room, Math.max(160, sheet.parent.height - 220))
+        sheet.close()
+        tryVerify(function() { return !sheet.visible })
+
+        var none = openSheet("")
+        verify(!findChild(none.contentItem, "sheetSubtitle").visible)
+        compare(findChild(none.contentItem, "sheetBody").y, 60, "no subtitle, a head of 60")
+        compare(none.room, Math.max(160, none.parent.height - 220))
+    }
+
+    // A long subtitle (a long name in it) wraps and is read whole; the head grows for it.
+    function test_a_long_subtitle_wraps_and_is_whole() {
+        var words = "For Sam and Kids: the add-on called Northgate Harbor City Sports and Weather Channels of the Whole Coast and its islands"
+        compare(words.length, 120)
+        var sheet = openSheet(words)
+        var sub = findChild(sheet.contentItem, "sheetSubtitle")
+        var body = findChild(sheet.contentItem, "sheetBody")
+        var summary = findChild(sheet.contentItem, "sheetSummary")
+        var close = findChild(sheet.contentItem, "sheetClose")
+        var line = oneLine(sheet)
+        compare(sub.text, words)
+        verify(!sub.truncated, "nothing of it is cut")
+        verify(sub.lineCount >= 2, "it wraps")
+        compare(sub.y, 46)
+        compare(sub.width, sheet.width - 48)
+        verify(sub.height >= 2 * line - 1, "as tall as its lines")
+        verify(sub.y >= close.y + close.height, "under the x, not beside it")
+        // the head grows by what the lines after the first take; the gap under them is the
+        // short subtitle's own gap
+        compare(Math.round(body.y - (sub.y + sub.height)), Math.round(78 - 46 - line))
+        verify(body.y > 78)
+        compare(sheet.height, body.y + body.height + summary.height + 64)
+        // what the head takes, the content gives up before it scrolls
+        compare(sheet.room, Math.max(160, sheet.parent.height - 220 - (body.y - 78)))
     }
 
     function test_a_text_box_takes_pasted_text_and_can_keep_a_secret_out_of_sight() {
@@ -1222,5 +1500,287 @@ TestCase {
         mouseClick(host, 600, 500)
         tryVerify(function() { return !left.menuShowing })
         verify(left.activeFocus, "the button has the keyboard again")
+    }
+
+    // A choice made with the pointer gives the keyboard back the way a click gives it: held, with
+    // no ring drawn. Opened or picked by the keys, the ring is drawn as always.
+    function test_a_choice_made_with_the_pointer_takes_the_keyboard_back_without_a_ring() {
+        var select = make(selectComponent, { keyboardBack: true })
+        var ring = findChild(select, "selectRing")
+        verify(ring !== null, "the button has a keyboard ring")
+        watch(select, "picked")
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        var rows = menuRows(findPanel(select))
+        compare(rows.length, 3)
+        mouseClick(rows[1])
+        compare(spy.count, 1)
+        tryVerify(function() { return !select.menuShowing })
+        tryCompare(select, "activeFocus", true)
+        verify(!ring.visible, "a pointer's choice draws no ring")
+        verify(!select.ringShown)
+        // closed with the pointer beside the menu: the same
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        mouseClick(host, 600, 500)
+        tryVerify(function() { return !select.menuShowing })
+        tryCompare(select, "activeFocus", true)
+        verify(!ring.visible, "a pointer's close draws no ring")
+        // a key on the button afterwards shows where the keyboard is
+        keyClick(Qt.Key_Down)
+        tryVerify(function() { return select.open })
+        keyClick(Qt.Key_Escape)
+        tryVerify(function() { return !select.menuShowing })
+        tryCompare(select, "activeFocus", true)
+        verify(ring.visible, "after the keys, the ring is drawn")
+        // a button that had the keyboard before a pointer's choice: no ring either
+        select.forceActiveFocus()
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        mouseClick(menuRows(findPanel(select))[2])
+        tryVerify(function() { return !select.menuShowing })
+        tryCompare(select, "activeFocus", true)
+        verify(!ring.visible, "a pointer's choice on a focused button draws no ring")
+        // the keyboard leaves and comes back by Tab: the ring is drawn again
+        var other = make(plainBtnComponent, { y: 300 })
+        other.forceActiveFocus()
+        tryCompare(select, "activeFocus", false)
+        select.forceActiveFocus()
+        tryCompare(select, "activeFocus", true)
+        verify(ring.visible, "the keyboard that comes back shows its ring")
+    }
+
+    // A button that does not take the keyboard back after a pointer's choice: when the keyboard
+    // reaches it later, its ring is drawn.
+    function test_the_keyboard_reaching_a_button_after_a_pointers_choice_draws_the_ring() {
+        var select = make(selectComponent, {})
+        var ring = findChild(select, "selectRing")
+        verify(ring !== null)
+        watch(select, "picked")
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        mouseClick(menuRows(findPanel(select))[1])
+        compare(spy.count, 1)
+        tryVerify(function() { return !select.menuShowing })
+        verify(!select.activeFocus, "the pointer's choice leaves the keyboard alone")
+        select.forceActiveFocus()
+        tryCompare(select, "activeFocus", true)
+        verify(ring.visible, "the keyboard reaching it later shows its ring")
+        // and the same after a pointer's close beside the menu
+        var other = make(plainBtnComponent, { y: 300 })
+        other.forceActiveFocus()
+        tryCompare(select, "activeFocus", false)
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        mouseClick(host, 600, 500)
+        tryVerify(function() { return !select.menuShowing })
+        select.forceActiveFocus()
+        tryCompare(select, "activeFocus", true)
+        verify(ring.visible, "after a close beside the menu, the keyboard reaching it shows its ring")
+    }
+
+    function test_a_choice_made_with_the_keys_draws_the_ring() {
+        var select = make(selectComponent, { keyboardBack: true })
+        var ring = findChild(select, "selectRing")
+        verify(ring !== null, "the button has a keyboard ring")
+        watch(select, "picked")
+        // opened and picked by the keys
+        select.forceActiveFocus()
+        verify(ring.visible)
+        keyClick(Qt.Key_Down)
+        tryVerify(function() { return select.open })
+        verify(!ring.visible, "no ring while the menu is open")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(spy.count, 1)
+        tryVerify(function() { return !select.menuShowing })
+        tryCompare(select, "activeFocus", true)
+        verify(ring.visible, "a key's choice draws the ring")
+        verify(select.ringShown)
+        // opened with the pointer, picked by the keys
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(spy.count, 2)
+        tryVerify(function() { return !select.menuShowing })
+        tryCompare(select, "activeFocus", true)
+        verify(ring.visible, "a pick by the keys draws the ring")
+        // opened with the pointer, closed by Escape
+        mouseClick(select)
+        tryVerify(function() { return select.open })
+        keyClick(Qt.Key_Escape)
+        tryVerify(function() { return !select.menuShowing })
+        tryCompare(select, "activeFocus", true)
+        verify(ring.visible, "a close by Escape draws the ring")
+    }
+
+    // A row can be one button: the whole row is pressed, by the pointer and by the keyboard, and
+    // shows a status word and a chevron where a row holding a control shows its control.
+    function test_a_pressable_settings_row_is_one_button() {
+        failOnWarning(/activeFocusOnTab/)
+        var holder = make(pressableRowComponent)
+        var row = holder.row
+        watch(row, "activated")
+        compare(row.Accessible.role, Accessible.Button)
+        compare(row.Accessible.name, "Protect Live TV")
+        compare(row.Accessible.description, "Whether this server fetches Live TV through the VPN. Use the VPN when it works")
+        verify(row.isSettingsRow)
+
+        // its status word and chevron at the right, the words stopping before them
+        var status = findChild(row, "rowStatus"), chevron = findChild(row, "rowChevron"), title = findChild(row, "rowTitle")
+        verify(status !== null && status.visible)
+        compare(status.text, "Use the VPN when it works")
+        compare(status.tone, "good")
+        verify(chevron !== null && chevron.visible)
+        compare(Math.round(chevron.width), 32)
+        var chevronAt = chevron.mapToItem(row, 0, 0), statusAt = status.mapToItem(row, 0, 0)
+        compare(Math.round(chevronAt.x + chevron.width), row.width - 18)
+        compare(Math.round(statusAt.x + status.width), Math.round(chevronAt.x) - 12)
+        verify(title.mapToItem(row, 0, 0).x + title.width <= statusAt.x)
+        row.status = ""
+        verify(!status.visible, "no status word for none")
+        verify(chevron.visible)
+        row.status = "Off"
+        row.statusTone = "quiet"
+        compare(status.tone, "quiet")
+
+        // Tab comes to it, and the ring shows while it has the keyboard
+        var ring = findChild(row, "rowRing")
+        verify(ring !== null)
+        verify(!ring.visible)
+        holder.before.forceActiveFocus()
+        tryCompare(holder.before, "activeFocus", true)
+        keyClick(Qt.Key_Tab)
+        tryCompare(row, "activeFocus", true)
+        verify(ring.visible)
+
+        // Return, Enter and Space press it once each; a held key's repeats press nothing more
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Enter)
+        keyClick(Qt.Key_Space)
+        compare(spy.count, 3)
+        verify(typeof row.keyPressed === "function", "the row takes its keys in one place")
+        var repeat = { isAutoRepeat: true, accepted: false }
+        row.keyPressed(repeat)
+        compare(spy.count, 3)
+        compare(repeat.accepted, true, "a repeat is taken, not passed on")
+        // Each of the three keys takes the road through keyPressed with its own event: the
+        // presses above were taken, and the same real keys on a row that is not pressable go on
+        // to what holds the row, which only keyPressed lets them do.
+        compare(holder.passedOn, 0, "a pressable row takes Return, Enter and Space")
+        row.pressable = false
+        verify(!row.activeFocus, "a row that stops being pressable gives the keyboard up first")
+        verify(!row.activeFocusOnTab)
+        row.forceActiveFocus()
+        tryCompare(row, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        compare(holder.passedOn, 1, "Return reaches keyPressed")
+        keyClick(Qt.Key_Enter)
+        compare(holder.passedOn, 2, "Enter reaches keyPressed")
+        keyClick(Qt.Key_Space)
+        compare(holder.passedOn, 3, "Space reaches keyPressed")
+        compare(spy.count, 3)
+        row.pressable = true
+
+        // a click anywhere on it presses it
+        mouseClick(row, 40, row.height / 2)
+        compare(spy.count, 4)
+        mouseClick(row, row.width - 30, row.height / 2)
+        compare(spy.count, 5)
+
+        // hover and press colours
+        var fill = findChild(row, "rowPressFill")
+        verify(fill !== null)
+        mouseMove(row, 200, row.height / 2)
+        tryVerify(function() { return Math.abs(fill.color.a - 0.06) < 0.01 && fill.color.r > 0.99 }, 1000, "hover")
+        mousePress(row, 200, row.height / 2)
+        tryVerify(function() { return Math.abs(fill.color.a - 0.22) < 0.01 && fill.color.r < 0.01 }, 1000, "pressed")
+        mouseRelease(row, 200, row.height / 2)
+        compare(spy.count, 6)
+        mouseMove(host, 880, 580)
+
+        // a search's lighting works on a pressable row as on any row
+        row.flash()
+        verify(row.flashing)
+    }
+
+    // A row that stops being pressable while it holds the keyboard gives it up first, to the focus
+    // scope around it, with no ring, and only then leaves the Tab order; Qt has nothing to warn
+    // about. Given the keyboard again by code it lets every key through; pressable again, it is a
+    // Tab stop again.
+    function test_a_row_that_stops_being_pressable_gives_the_keyboard_up_first() {
+        failOnWarning(/./)                               // no warning of any kind
+        var holder = make(scopedPressableRowComponent)
+        var row = holder.row, ring = findChild(row, "rowRing")
+        watch(row, "activated")
+        holder.forceActiveFocus()
+        holder.before.forceActiveFocus()
+        tryCompare(holder.before, "activeFocus", true)
+        keyClick(Qt.Key_Tab)
+        tryCompare(row, "activeFocus", true)
+        verify(row.activeFocusOnTab)
+        verify(ring.visible)
+
+        row.pressable = false
+        verify(!row.activeFocus, "the row no longer holds the keyboard")
+        verify(!row.focus)
+        compare(testWindow.activeFocusItem, holder, "the scope around it holds the keyboard itself")
+        verify(!holder.before.activeFocus, "the scope gives it to no control of its own")
+        verify(!ring.visible, "no ring")
+        verify(!row.activeFocusOnTab, "no longer a Tab stop")
+
+        // still given the keyboard by code, it lets every key through
+        row.forceActiveFocus()
+        tryCompare(row, "activeFocus", true)
+        verify(!ring.visible)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Enter)
+        keyClick(Qt.Key_Space)
+        compare(holder.passedOn, 3, "Return, Enter and Space go on to what holds the row")
+        compare(spy.count, 0)
+
+        // pressable again, a Tab stop again
+        row.pressable = true
+        verify(row.activeFocusOnTab)
+        verify(ring.visible)
+        holder.before.forceActiveFocus()
+        tryCompare(holder.before, "activeFocus", true)
+        keyClick(Qt.Key_Tab)
+        tryCompare(row, "activeFocus", true)
+        keyClick(Qt.Key_Return)
+        compare(spy.count, 1)
+
+        // a row that is not pressable and does not hold the keyboard simply leaves the Tab order
+        holder.before.forceActiveFocus()
+        row.pressable = false
+        verify(!row.activeFocusOnTab)
+        verify(holder.before.activeFocus, "the keyboard stays where it was")
+        keyClick(Qt.Key_Tab)
+        verify(!row.activeFocus, "Tab passes it by")
+    }
+
+    // A row holding a control is as it always was: no Tab stop of its own, no press of its own,
+    // and the control's keys go to the control.
+    function test_a_settings_row_with_a_control_is_as_before() {
+        var row = make(rowComponent)
+        compare(row.pressable, false)
+        compare(row.activeFocusOnTab, false)
+        compare(row.Accessible.role, Accessible.Grouping)
+        compare(row.Accessible.description, "When an episode ends, the next one starts after a short wait.")
+        verify(findChild(row, "rowStatus") === null || !findChild(row, "rowStatus").visible)
+        verify(findChild(row, "rowChevron") === null || !findChild(row, "rowChevron").visible)
+        watch(row, "activated")
+        mouseClick(row, 40, row.height / 2)
+        compare(spy.count, 0, "a click on its words presses nothing")
+        row.toggle.forceActiveFocus()
+        tryCompare(row.toggle, "activeFocus", true)
+        keyClick(Qt.Key_Space)
+        compare(apiClient.sent("save"), 1, "the control's own key reaches it")
+        compare(spy.count, 0)
+        var key = { isAutoRepeat: false, accepted: true }
+        row.keyPressed(key)
+        compare(key.accepted, false, "a key the row's control lets through goes on past the row")
+        compare(spy.count, 0)
     }
 }

@@ -6631,6 +6631,48 @@ private slots:
         QCOMPARE(client.authToken(), QStringLiteral("live-admin-access"));
     }
 
+    // A code the app does not know comes through the app's own client as itself: Live's set-up
+    // words it there. Nothing on this road turns it into another failure.
+    void an_unknown_code_of_lives_network_settings_comes_as_itself() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const HttpRequest &request) -> HttpResponse {
+            if (request.path != "/api/v1/live/admin/egress") {
+                return {404, R"({"message":"not found"})", 0};
+            }
+            return {request.method == "GET" ? 503 : 409,
+                    liveRefusal("LIVE_NOT_YET_KNOWN", "A Live answer this app does not know.", true), 0};
+        });
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("live-admin-access"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy failed(&client, &ApiClient::requestFailed);
+        QSignalSpy detailed(&client, &ApiClient::requestFailedDetailed);
+
+        client.fetchLiveEgressStatus();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QCOMPARE(detailed.count(), 1);
+        QCOMPARE(detailed.first().at(1).toMap(),
+                 (QVariantMap{{"endpoint", QStringLiteral("/api/v1/live/admin/egress")},
+                              {"status", 503},
+                              {"code", QStringLiteral("LIVE_NOT_YET_KNOWN")},
+                              {"message", QStringLiteral("A Live answer this app does not know.")},
+                              {"retryable", true}}));
+        QVERIFY(!client.liveEgressLoading());
+
+        client.updateLiveEgressPolicy(QStringLiteral("server_default"), QString(),
+                                      QStringLiteral("off"), QString(), false, 7);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, 5000);
+        QCOMPARE(detailed.at(1).at(1).toMap(),
+                 (QVariantMap{{"endpoint", QStringLiteral("/api/v1/live/admin/egress")},
+                              {"status", 409},
+                              {"code", QStringLiteral("LIVE_NOT_YET_KNOWN")},
+                              {"message", QStringLiteral("A Live answer this app does not know.")},
+                              {"retryable", true}}));
+        QVERIFY(!client.liveEgressLoading());
+    }
+
     void lives_form_is_read_only_on_lives_routes() {
         FakeHttpServer server;
         QVERIFY(server.start());

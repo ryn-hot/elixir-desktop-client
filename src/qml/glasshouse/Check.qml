@@ -24,9 +24,29 @@ Item {
     Accessible.onPressAction: want()
     Accessible.onToggleAction: want()
     function want() { if (live && !(radio && checked)) asked(radio ? true : !checked) }
-    Keys.onSpacePressed: want()
-    Keys.onReturnPressed: want()
-    Keys.onEnterPressed: want()
+    Keys.onSpacePressed: function(event) { keyPressed(event) }
+    Keys.onReturnPressed: function(event) { keyPressed(event) }
+    Keys.onEnterPressed: function(event) { keyPressed(event) }
+    // Return, Enter and Space ask once per press, as every button of the kit. A held key asks
+    // nothing more: neither the presses the keyboard marks as its repeats, nor a second press of
+    // the key that is still down (its release not come). The release, or the keyboard going
+    // elsewhere, ends the hold; a release goes on to whatever else listens.
+    function keyPressed(event) {
+        event.accepted = true
+        if (event.isAutoRepeat || (held.key !== 0 && event.key === held.key)) {
+            return
+        }
+        held.key = event.key
+        want()
+    }
+    QtObject { id: held; property int key: 0 }
+    Keys.onReleased: function(event) {
+        if (!event.isAutoRepeat && event.key === held.key) {
+            held.key = 0
+        }
+        event.accepted = false
+    }
+    onActiveFocusChanged: if (!activeFocus) held.key = 0
     Rectangle {
         visible: root.activeFocus
         x: -3; y: box.y - 3; width: box.width + 6; height: box.height + 6; radius: root.radio ? 12 : 8

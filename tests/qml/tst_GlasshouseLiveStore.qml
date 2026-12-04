@@ -334,10 +334,10 @@ TestCase {
             { name: "this person's own row is the strictest", mode: "prefer_protected",
               rows: [serverRow("off"), ownRow("require_protected")], vpn: true },
             { name: "another person's row does not count", mode: "off",
-              rows: [serverRow("prefer_protected"), ownRow("require_protected", "p-other")], vpn: false },
+              rows: [serverRow("off"), ownRow("require_protected", "p-other")], vpn: false },
             { name: "a row of another kind does not count", mode: "off",
               rows: [{ id: "x1", scopeType: "provider", scopeKey: "any", mode: "require_protected" }], vpn: false },
-            { name: "none of the three asks for it", mode: "prefer_protected",
+            { name: "none of the three asks for it", mode: "off",
               rows: [serverRow("off"), ownRow("off")], vpn: false }
         ]
         for (var i = 0; i < cases.length; ++i) {
@@ -354,6 +354,102 @@ TestCase {
         apiClient.activeProfileId = "p-owner"
         apiClient.liveEgressStatus = apiClient.sampleEgress({ ready: true, mode: "off",
                                                               assignments: [serverRow("require_protected")] })
+        shown()
+        compare(store.notice.kind, "", "a VPN that is ready needs no line")
+    }
+
+    // 1d
+    // While the server says its VPN is not ready it refuses a programme from the internet under
+    // every rule but "Off", whether or not "play without it" is switched on. So the line shows
+    // exactly when the rule in force (the strictest of the three) is not "Off", and the switch
+    // makes no difference.
+    function test_the_vpn_line_shows_whenever_the_rule_in_force_is_not_off_data() {
+        var modes = ["off", "prefer_protected", "require_protected"]
+        var rows = []
+        var fallbacks = [true, false]
+        for (var f = 0; f < fallbacks.length; ++f) {
+            for (var b = 0; b < modes.length; ++b) {
+                for (var s = -1; s < modes.length; ++s) {
+                    for (var o = -1; o < modes.length; ++o) {
+                        var strictest = Math.max(b, s, o)
+                        rows.push({ tag: "default " + modes[b] + ", server row " + (s < 0 ? "none" : modes[s])
+                                         + ", own row " + (o < 0 ? "none" : modes[o])
+                                         + ", play without it " + (fallbacks[f] ? "on" : "off"),
+                                    builtIn: modes[b], server: s < 0 ? "" : modes[s], own: o < 0 ? "" : modes[o],
+                                    ownKey: "p-owner", fallback: fallbacks[f], ready: false, vpn: strictest > 0 })
+                    }
+                }
+            }
+        }
+        rows.push({ tag: "another person's row does not count", builtIn: "off", server: "off",
+                    own: "require_protected", ownKey: "p-other", fallback: true, ready: false, vpn: false })
+        rows.push({ tag: "a VPN that is ready needs no line", builtIn: "prefer_protected", server: "",
+                    own: "", ownKey: "p-owner", fallback: false, ready: true, vpn: false })
+        return rows
+    }
+    function test_the_vpn_line_shows_whenever_the_rule_in_force_is_not_off(data) {
+        var rows = []
+        if (data.server !== "") {
+            rows.push({ id: "s1", scopeType: "server_default", scopeKey: "server", mode: data.server,
+                        policyId: null, allowFallback: data.fallback, revision: 1 })
+        }
+        if (data.own !== "") {
+            rows.push({ id: "a1", scopeType: "profile", scopeKey: data.ownKey, mode: data.own,
+                        policyId: null, allowFallback: data.fallback, revision: 1 })
+        }
+        apiClient.activeProfileId = "p-owner"
+        apiClient.liveEgressStatus = apiClient.sampleEgress({ ready: data.ready, mode: data.builtIn,
+                                                              allowFallback: data.fallback, assignments: rows })
+        shown()
+        compare(store.vpnNeeded(), data.vpn)
+        compare(store.notice.kind, data.vpn ? "vpn" : "")
+    }
+
+    // 1e
+    // The server also uses a rule saved for one add-on. While the VPN is not ready, such a rule
+    // other than "Off" for an add-on Live TV shows refuses that add-on's programmes, so the line
+    // shows; the same rule for an add-on Live TV does not show says nothing here.
+    function test_the_vpn_line_counts_a_rule_of_an_addon_shown() {
+        function addonRow(providerId, mode) {
+            return { id: "p1", scopeType: "provider", scopeKey: providerId, mode: mode,
+                     policyId: null, allowFallback: true, revision: 1 }
+        }
+        var cases = [
+            { name: "a rule for the add-on shown asks for the VPN", key: ids().localChannels, mode: "require_protected", vpn: true },
+            { name: "so does a rule to use it when it works", key: ids().localChannels, mode: "prefer_protected", vpn: true },
+            { name: "an add-on's rule of Off asks for nothing", key: ids().localChannels, mode: "off", vpn: false },
+            { name: "the rule of an add-on Live TV does not show does not count", key: ids().nightSports,
+              mode: "require_protected", vpn: false }
+        ]
+        for (var i = 0; i < cases.length; ++i) {
+            init()
+            apiClient.activeProfileId = "p-owner"
+            apiClient.liveEgressStatus = apiClient.sampleEgress({ ready: false, mode: "off",
+                assignments: [{ id: "s1", scopeType: "server_default", scopeKey: "server", mode: "off", policyId: null,
+                                allowFallback: true, revision: 1 },
+                              { id: "a1", scopeType: "profile", scopeKey: "p-owner", mode: "off", policyId: null,
+                                allowFallback: true, revision: 1 },
+                              addonRow(cases[i].key, cases[i].mode)] })
+            shown()
+            compare(store.vpnNeeded(), cases[i].vpn, cases[i].name)
+            compare(store.notice.kind, cases[i].vpn ? "vpn" : "", cases[i].name)
+        }
+
+        // The second add-on's rule counts once Live TV shows it too.
+        init()
+        apiClient.activeProfileId = "p-owner"
+        apiClient.liveEgressStatus = apiClient.sampleEgress({ ready: false, mode: "off",
+                                                              assignments: [addonRow(ids().nightSports, "require_protected")] })
+        open()
+        index(twoReady(), twoReadyCatalogs())
+        page(liveApiClient.samplePage("sports"))
+        compare(store.state, "shown")
+        compare(store.notice.kind, "vpn", "a rule for any add-on shown")
+
+        init()
+        apiClient.activeProfileId = "p-owner"
+        apiClient.liveEgressStatus = apiClient.sampleEgress({ ready: true, mode: "off",
+                                                              assignments: [addonRow(ids().localChannels, "require_protected")] })
         shown()
         compare(store.notice.kind, "", "a VPN that is ready needs no line")
     }
@@ -889,6 +985,62 @@ TestCase {
         compare(store.panel.button, "")
     }
 
+    // 11b
+    // An answer in Live's form that the app cannot read: the server was reached, so the panel
+    // says what was read and nothing is tried again by itself, though the failure is marked worth
+    // trying again. The person's own "Try again" asks once.
+    function test_an_unknown_answer_is_not_tried_by_itself() {
+        open()
+        var unknown = liveApiClient.unknownTo(503)
+        verify(liveApiClient.failLatest("providers", unknown))
+        pass()
+        compare(store.state, "unreachable")
+        compare(store.failure.code, "LIVE_CLIENT_UNKNOWN_ANSWER")
+        compare(store.panel.text, "The server answered in a way Elixir doesn't understand.")
+        compare(store.panel.line, "")
+        compare(store.panel.button, "Try again")
+        verify(!store.autoRetry, "never by itself after an answer Elixir could not read")
+        verify(!timer("liveFirstRetry").running)
+        var before = sentCount()
+        clock += 130000
+        store.active = false
+        store.active = true
+        wait(0)
+        compare(sentCount(), before, "nothing is asked in the two minutes, nor on coming back")
+        compare(store.state, "unreachable")
+        verify(store.refresh(), "Try again")
+        compare(kinds().slice(before), ["providers", "catalogs"], "one read")
+        verify(liveApiClient.failLatest("providers", liveApiClient.unknownTo(503)))
+        pass()
+        compare(store.state, "unreachable")
+        verify(!timer("liveFirstRetry").running, "the person's try is not followed by tries of its own")
+        compare(sentCount(), before + 2)
+        verify(store.refresh())
+        index()
+        page(liveApiClient.samplePage("sports"))
+        compare(store.state, "shown")
+    }
+
+    // 11c
+    // A refusal not in Live's form (a proxy's page) may mean the server was not reached: it is
+    // tried again by itself as before.
+    function test_a_proxy_page_is_still_tried_by_itself() {
+        open()
+        verify(liveApiClient.failLatest("providers", liveApiClient.refusedWithStatus(502)))
+        pass()
+        compare(store.state, "unreachable")
+        compare(store.panel.text, "Could not reach Live TV.")
+        compare(store.panel.line, "Elixir keeps trying by itself.")
+        verify(store.autoRetry)
+        var retry = timer("liveFirstRetry")
+        verify(retry.running)
+        compare(retry.interval, 15000)
+        clock += 15000
+        var at = sentCount()
+        retry.triggered()
+        compare(kinds().slice(at), ["providers", "catalogs"], "tried again by itself")
+    }
+
     // 11a
     function test_first_read_page_one_account_or_gone_list() {
         open()
@@ -987,6 +1139,172 @@ TestCase {
         index()
         page(liveApiClient.samplePage("sports"))
         compare(store.notice.kind, "", "a read that works takes it away")
+    }
+
+    // A list that could not be read at all shows its panel alone: "This list may be out of date."
+    // speaks only of cards on the page. Its "Try again" failing again, in a code the client does
+    // not know and in one it knows, leaves the panel with no notice over it.
+    function listFailsTwice(error) {
+        shown()
+        verify(store.chooseList("news"))
+        verify(liveApiClient.failLatest("page", error))
+        pass()
+        compare(store.state, "shown")
+        compare(store.count, 0)
+        compare(store.panel.text, "Couldn't read this list.")
+        compare(store.panel.action, "retry")
+        compare(store.notice.kind, "", "the first failure: the panel alone")
+        verify(store.refresh(), "the panel's Try again reads again")
+        index()
+        compare(mustAsk("page").catalogId, "news", "the list chosen is read again")
+        verify(liveApiClient.failLatest("page", error))
+        pass()
+        verify(!store.reading)
+        compare(store.count, 0)
+        compare(store.panel.text, "Couldn't read this list.")
+        compare(store.notice.kind, "", "the second failure: still the panel alone")
+    }
+    function test_a_list_failing_twice_in_an_unknown_code_shows_its_panel_alone() {
+        listFailsTwice(liveApiClient.unknownTo(500))
+        compare(store.listFailure.code, "LIVE_CLIENT_UNKNOWN_ANSWER")
+    }
+    function test_a_list_failing_twice_in_a_known_code_shows_its_panel_alone() {
+        listFailsTwice(liveApiClient.unavailable())
+        compare(store.listFailure.code, "LIVE_PROVIDER_UNAVAILABLE")
+        // The five-minute read failing past fifteen minutes says nothing over the panel either.
+        clock += 16 * 60000
+        timer("liveClock").triggered()
+        liveApiClient.failLatest("providers", liveApiClient.unavailable())
+        pass()
+        compare(store.notice.kind, "", "the clock: still the panel alone")
+        // A read that works brings the cards back, with no notice.
+        timer("liveClock").triggered()
+        index()
+        page(liveApiClient.samplePage("news"))
+        verify(store.count > 0)
+        compare(store.notice.kind, "")
+        compare(store.panel.text, "")
+    }
+    // An older copy of the list shown, then another list that could not be read: the older
+    // copy's line goes with its cards.
+    function test_an_older_copy_line_goes_with_its_cards() {
+        open()
+        index()
+        var older = liveApiClient.samplePage("sports")
+        older.stale = true
+        page(older)
+        compare(store.notice.kind, "stale")
+        verify(store.chooseList("news"))
+        verify(liveApiClient.failLatest("page", liveApiClient.unavailable()))
+        pass()
+        compare(store.count, 0)
+        compare(store.panel.text, "Couldn't read this list.")
+        compare(store.notice.kind, "", "no cards: no older copy to speak of")
+    }
+    // A list that failed twice, then another list chosen that reads well: its fresh cards carry
+    // no line from the list before.
+    function test_a_list_read_well_after_another_failed_has_no_notice_data() {
+        return [
+            { tag: "another list", list: "movies" },
+            { tag: "the first list again", list: "sports" }
+        ]
+    }
+    function test_a_list_read_well_after_another_failed_has_no_notice(data) {
+        listFailsTwice(liveApiClient.unknownTo(500))
+        verify(store.chooseList(data.list))
+        page(liveApiClient.samplePage(data.list))
+        verify(store.count > 0)
+        compare(store.panel.text, "")
+        compare(store.notice.kind, "", "a list read well: nothing left over")
+    }
+    // The person's own Refresh failing over cards: the line shows over them, in any failure. A
+    // choice of another list that reads well then takes it away, and so does one that fails.
+    function test_a_failed_refresh_over_cards_shows_the_line_until_another_list_data() {
+        return [
+            { tag: "unknown code", error: "unknown", role: "page" },
+            { tag: "known code", error: "unavailable", role: "providers" },
+            { tag: "no answer", error: "none", role: "catalogs" }
+        ]
+    }
+    function test_a_failed_refresh_over_cards_shows_the_line_until_another_list(data) {
+        var error = data.error === "unknown" ? liveApiClient.unknownTo(500)
+                  : data.error === "unavailable" ? liveApiClient.unavailable() : liveApiClient.noAnswer()
+        shown()
+        var count = store.count
+        verify(store.refresh())
+        if (data.role === "page") {
+            index()
+        }
+        verify(liveApiClient.failLatest(data.role, error))
+        pass()
+        verify(!store.reading)
+        compare(store.count, count, "the cards stay")
+        compare(store.notice.kind, "stale", "over the cards")
+        compare(store.notice.text, "This list may be out of date.")
+        compare(store.panel.text, "")
+        verify(store.chooseList("news"))
+        verify(liveApiClient.failLatest("page", error))
+        pass()
+        compare(store.count, 0)
+        compare(store.notice.kind, "", "a list that could not be read: its panel alone")
+        verify(store.chooseList("movies"))
+        page(liveApiClient.samplePage("movies"))
+        verify(store.count > 0)
+        compare(store.notice.kind, "", "a list read well since")
+    }
+    // "Show more" failing says so on its own row, never in the line.
+    function test_show_more_failing_leaves_no_line() {
+        open()
+        index()
+        page(liveApiClient.sampleLongPage("sports", 0, 40, "c1"))
+        verify(store.showMore())
+        liveApiClient.failLatest("page", liveApiClient.unknownTo(500))
+        pass()
+        verify(store.moreFailure.words !== undefined)
+        compare(store.count, 40)
+        compare(store.notice.kind, "")
+    }
+    // Two add-ons: a list of one failing twice, then the other add-on chosen and read well.
+    function test_another_addon_read_well_after_a_list_failed_has_no_notice() {
+        open()
+        index(twoReady(), twoReadyCatalogs())
+        page(liveApiClient.samplePage("sports"))
+        verify(store.chooseList("news"))
+        verify(liveApiClient.failLatest("page", liveApiClient.unavailable()))
+        pass()
+        verify(store.refresh())
+        index(twoReady(), twoReadyCatalogs())
+        verify(liveApiClient.failLatest("page", liveApiClient.unavailable()))
+        pass()
+        compare(store.count, 0)
+        compare(store.notice.kind, "")
+        verify(store.chooseAddon(ids().nightSports))
+        page(nightPage("games"))
+        compare(store.count, 1)
+        compare(store.notice.kind, "", "the other add-on's list was read well")
+    }
+    // Live TV's own first read failing: its panel, never the line.
+    function test_a_failed_first_read_shows_no_line_data() {
+        return [
+            { tag: "unknown code", error: "unknown" },
+            { tag: "known code", error: "unavailable" },
+            { tag: "no answer", error: "none" }
+        ]
+    }
+    function test_a_failed_first_read_shows_no_line(data) {
+        open()
+        var error = data.error === "unknown" ? liveApiClient.unknownTo(500)
+                  : data.error === "unavailable" ? liveApiClient.unavailable() : liveApiClient.noAnswer()
+        liveApiClient.failLatest("providers", error)
+        pass()
+        compare(store.state, "unreachable")
+        compare(store.notice.kind, "")
+        verify(store.panel.text !== "")
+        verify(store.refresh())
+        liveApiClient.failLatest("providers", error)
+        pass()
+        compare(store.state, "unreachable")
+        compare(store.notice.kind, "", "a Try again failing too")
     }
 
     // 15
@@ -1816,5 +2134,115 @@ TestCase {
                 extensionId: ids().localChannelsExtension, instanceId: ids().localChannelsInstance, accountState: "not_required" })
         compare(store.providerOf("nothing"), null)
         compare(store.addonOf(ids().localChannels).instanceId, ids().localChannelsInstance)
+    }
+
+    // The Live client can refuse a request inside the call that sends it, before the call returns
+    // its number. Each read and the play button end exactly as when the refusal comes later.
+    function test_a_refusal_inside_the_call_ends_as_one_told_later() {
+        // The first read's add-ons.
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        liveApiClient.refuseInsideKinds = ["providers"]
+        open()
+        pass()
+        compare(store.state, "unreachable", "the first read's add-ons")
+        compare(store.failure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        verify(!store.reading)
+        compare(liveApiClient.outIds().length, 0, "the rest of the read is let go")
+
+        // The first read's lists.
+        init()
+        liveApiClient.refuseInside = liveApiClient.baseUrlInvalid()
+        liveApiClient.refuseInsideKinds = ["catalogs"]
+        open()
+        pass()
+        compare(store.state, "unreachable", "the first read's lists")
+        compare(store.failure.code, "LIVE_CLIENT_BASE_URL_INVALID")
+        verify(!store.reading)
+        liveApiClient.refuseInside = null
+        verify(store.refresh(), "Try again reads again")
+        index()
+        page(liveApiClient.samplePage("sports"))
+        compare(store.state, "shown")
+
+        // The first read's page.
+        init()
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        liveApiClient.refuseInsideKinds = ["page"]
+        open()
+        index()
+        pass()
+        compare(store.state, "unreachable", "the first read's page")
+        verify(!store.reading)
+
+        // The person's own Refresh.
+        init()
+        shown()
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        liveApiClient.refuseInsideKinds = ["providers"]
+        verify(store.refresh())
+        pass()
+        verify(!store.reading, "a Refresh")
+        compare(store.state, "shown")
+        compare(store.notice.kind, "stale", "the Refresh is told it failed")
+        liveApiClient.refuseInside = null
+        verify(store.refresh(), "and can be pressed again")
+
+        // A choice of list.
+        init()
+        shown()
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        liveApiClient.refuseInsideKinds = ["page"]
+        verify(store.chooseList("news"))
+        pass()
+        verify(!store.reading, "a choice of list")
+        compare(store.listFailure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(store.panel.action !== undefined, true)
+        liveApiClient.refuseInside = null
+        verify(store.chooseList("movies"), "another choice is taken")
+
+        // "Show more".
+        init()
+        open()
+        index()
+        page(liveApiClient.sampleLongPage("sports", 0, 40, "c1"))
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        liveApiClient.refuseInsideKinds = ["page"]
+        verify(store.showMore())
+        pass()
+        verify(!store.moreBusy, "Show more")
+        compare(store.moreFailure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        verify(store.moreFailure.canRetry)
+        compare(store.count, 40)
+
+        // The play button.
+        init()
+        shown()
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        liveApiClient.refuseInsideKinds = ["item"]
+        var row = rowTitled("Harbor City FC vs Northgate United")
+        verify(store.play(row.key))
+        pass()
+        compare(store.playing, "", "the play button")
+        verify(!rowTitled("Harbor City FC vs Northgate United").playBusy)
+        compare(opens.length, 1)
+        compare(opens[0].kind, "programme")
+        compare(opens[0].what.given.error.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        liveApiClient.refuseInside = null
+        verify(store.play(rowTitled("Coast Road Rally, Stage 6").key), "pressed again")
+    }
+
+    // A cancellation told inside the call ends the read as one told later: nothing taken, and a
+    // first read is asked for again.
+    function test_a_cancellation_inside_the_call_ends_the_read() {
+        liveApiClient.refuseInside = "cancel"
+        liveApiClient.refuseInsideKinds = ["providers"]
+        open()
+        liveApiClient.refuseInside = null
+        pass()
+        verify(liveApiClient.sentOf("providers").length >= 2, "the first read is asked for again")
+        index()
+        page(liveApiClient.samplePage("sports"))
+        compare(store.state, "shown")
+        verify(!store.reading)
     }
 }

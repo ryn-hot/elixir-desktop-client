@@ -6,7 +6,9 @@ import Elixir 1.0
 // visual; nothing here draws.
 //
 // What it asks the Live client, and when. Every request is the store's own by the number the
-// call gave back, and by the store's generation, which starts at the client's
+// call gave back (a refusal or a cancellation the client tells inside the call, before that
+// number is known, is held and taken on the next turn, as one told later), and by the store's
+// generation, which starts at the client's
 // browseGenerationStart and goes up by one at each new choice, filter or sign-in: an answer to a
 // number the store did not send, or of another generation, is let go. One read at a time:
 //   - a read is the add-ons and their lists together, then the pages of the list shown, one
@@ -53,6 +55,8 @@ Item {
 
     // The words. The page hands in its own; a store on its own makes one.
     property LiveText text: LiveText {}
+    // Set-up's words, for the VPN rule in force, reckoned as the server reckons it.
+    readonly property LiveSetupText setupWords: LiveSetupText {}
 
     // In sight: the page is visible, the window is neither hidden nor minimised, and someone is
     // signed in. Set by the page.
@@ -180,6 +184,10 @@ Item {
     property var playAddon: null
     property bool egressAsked: false
     property var egress: ({})
+    // A call to the client is under way, and what it told inside the call before its number came
+    // back: [{ kind: "failed" | "cancelled", requestId, generation, error }].
+    property bool calling: false
+    property var toldInside: []
 
     signal opened(string kind, var what)
 
@@ -360,8 +368,8 @@ Item {
         marks = ({})
         chain = { kind: kind, withIndex: true, providers: null, catalogs: null, addons: [], lists: [],
                   providerId: "", catalogId: "", filters: ({}), want: 1, pages: [], dropped: false, noKeep: false }
-        send(liveApiClient.browseProviders(generation), "providers")
-        send(liveApiClient.browseCatalogs(generation), "catalogs")
+        send(ask(function() { return liveApiClient.browseProviders(root.generation) }), "providers")
+        send(ask(function() { return liveApiClient.browseCatalogs(root.generation) }), "catalogs")
         return true
     }
     function send(requestId, role) {
@@ -369,10 +377,39 @@ Item {
             out[String(Number(requestId))] = role
         }
     }
+    // One call to the client. The client may refuse or cancel the request inside the call,
+    // before its number is handed back and kept: what it tells meanwhile is held, and taken on
+    // the next turn, once the number is kept, exactly as when it is told later.
+    function ask(call) {
+        calling = true
+        var requestId = 0
+        try {
+            requestId = call()
+        } finally {
+            calling = false
+        }
+        if (toldInside.length > 0) {
+            Qt.callLater(root.takeToldInside)
+        }
+        return requestId
+    }
+    function takeToldInside() {
+        var due = toldInside
+        toldInside = []
+        for (var i = 0; i < due.length; ++i) {
+            if (due[i].kind === "failed") {
+                failed(due[i].requestId, due[i].generation, due[i].error)
+            } else {
+                cancelled(due[i].requestId, due[i].generation)
+            }
+        }
+    }
     // One page of the list the read has settled on.
     function askPage(after) {
         var c = chain
-        send(liveApiClient.browseCatalogItems(c.providerId, c.catalogId, c.filters, after, pageLimit, generation), "page")
+        send(ask(function() {
+            return liveApiClient.browseCatalogItems(c.providerId, c.catalogId, c.filters, after, root.pageLimit, root.generation)
+        }), "page")
     }
     // A choice or a filter: the first page of the list shown, alone.
     function pageRead(kind) {
@@ -987,6 +1024,8 @@ Item {
         cursor = page.cursor
         headCount = rows.length
         listStale = (index.stale === true) || page.stale
+        // These cards were just read: a whole read that failed before speaks of none of them.
+        staleSaid = false
         setRows(rows)
         listFailure = ({})
         endRead()
@@ -1150,7 +1189,8 @@ Item {
         if (firstFailedAt === 0) {
             firstFailedAt = now()
         }
-        autoRetry = failure.canRetry && now() - firstFailedAt < retryFor
+        // Never by itself after an answer Elixir could not read: the server was reached.
+        autoRetry = text.triesByItself(error, "browse", "index") && now() - firstFailedAt < retryFor
         if (autoRetry) {
             var wait = retryInterval
             if (typeof error.retryAfterSeconds === "number") {
@@ -1222,7 +1262,10 @@ Item {
         readKind = "more"
         lastAskedAt = now()
         moreFailure = ({})
-        send(liveApiClient.browseCatalogItems(addonId, listId, copied(filters, {}), cursor, pageLimit, generation), "more")
+        var asked = copied(filters, {})
+        send(ask(function() {
+            return liveApiClient.browseCatalogItems(root.addonId, root.listId, asked, root.cursor, root.pageLimit, root.generation)
+        }), "more")
     }
     function moreAnswered(page) {
         if (page.providerId !== addonId || page.catalogId !== listId) {
@@ -1394,7 +1437,7 @@ Item {
         playProvider = providerOf(row.providerId)
         playAddon = addonOf(row.providerId)
         playGeneration = generation
-        playRequest = Number(liveApiClient.browseItem(row.providerId, row.itemKey, generation))
+        playRequest = Number(ask(function() { return liveApiClient.browseItem(row.providerId, row.itemKey, root.generation) }))
         return true
     }
     function heldRow(key) {
@@ -1518,7 +1561,13 @@ Item {
         if (!isOwner || !egressAsked || !hasEgressRights() || egress === null || Object.keys(egress).length === 0) {
             return false
         }
-        return ruleMode() === "require_protected" && egress.ready === false
+        return demandsVpn(ruleMode()) && egress.ready === false
+    }
+    // Whether Live TV cannot play a programme from the internet while the server says its VPN is
+    // not ready: the server then refuses it under every rule but "Off", whether or not "play
+    // without it" is switched on.
+    function demandsVpn(mode) {
+        return mode !== "off"
     }
     function modeStrength(mode) {
         if (mode === "require_protected") {
@@ -1529,35 +1578,18 @@ Item {
         }
         return 0
     }
-    // The rule that stands for this person, as the classic VPN button reckons it: the strictest
-    // of the server's built-in default, the row saved as "Server default" and this person's own
-    // row. A weaker row never loosens a stricter one; between equals, the narrower row stands.
+    // The rule that stands for this person on any add-on Live TV shows, as the server reckons
+    // it for a start: the strictest of the server's built-in default, the row saved for everyone,
+    // a row for the add-on and this person's own row (set-up's ruleInForceOf). With no add-on
+    // shown, the first, second and last of these. The strictest over the add-ons is given, since
+    // the line speaks for this person watching any of them.
     function ruleMode() {
-        var policy = egress.defaultPolicy
-        var mode = words(policy !== null && typeof policy === "object" ? policy.mode : "") || "off"
-        var rank = 0
-        var assignments = plainList(egress.assignments)
         var profile = apiClient ? words(apiClient.activeProfileId) : ""
-        for (var i = 0; i < assignments.length; ++i) {
-            var row = assignments[i]
-            if (row === null || typeof row !== "object") {
-                continue
-            }
-            var rowRank = -1
-            if (words(row.scopeType) === "server_default") {
-                rowRank = 1
-            } else if (words(row.scopeType) === "profile" && words(row.scopeKey) === profile && profile !== "") {
-                rowRank = 2
-            }
-            if (rowRank < 0) {
-                continue
-            }
-            var rowMode = words(row.mode) || "off"
-            var strength = modeStrength(rowMode)
-            var held = modeStrength(mode)
-            if (strength > held || (strength === held && rowRank >= rank)) {
-                mode = rowMode
-                rank = rowRank
+        var mode = words(setupWords.ruleInForceOf(egress, "", profile).mode) || "off"
+        for (var i = 0; i < addons.length; ++i) {
+            var one = words(setupWords.ruleInForceOf(egress, addons[i].providerId, profile).mode) || "off"
+            if (modeStrength(one) > modeStrength(mode)) {
+                mode = one
             }
         }
         return mode
@@ -1603,7 +1635,10 @@ Item {
         if (names.length > 0) {
             return text.notice("unreached", { names: names, addonId: first })
         }
-        if ((state === "shown" && listStale) || staleSaid) {
+        // The older copy's line speaks of the cards on the page: a list with none (one that could
+        // not be read, or an empty one) shows its panel alone. Nothing ready keeps the line after
+        // the person's own Refresh failed.
+        if ((state === "shown" && count > 0 && (listStale || staleSaid)) || (state === "nothingReady" && staleSaid)) {
             return text.notice("stale", {})
         }
         return text.notice("", {})
@@ -1737,9 +1772,19 @@ Item {
             root.answered(Number(requestId), Number(answerGeneration), String(kind), data)
         }
         function onRequestFailed(requestId, answerGeneration, endpoint, error) {
+            if (root.calling) {
+                // Told inside the call, before its number is kept: copied now, taken next turn.
+                root.toldInside.push({ kind: "failed", requestId: Number(requestId), generation: Number(answerGeneration),
+                                       error: root.errorCopy(error) })
+                return
+            }
             root.failed(Number(requestId), Number(answerGeneration), error)
         }
         function onRequestCancelled(requestId, answerGeneration) {
+            if (root.calling) {
+                root.toldInside.push({ kind: "cancelled", requestId: Number(requestId), generation: Number(answerGeneration) })
+                return
+            }
             root.cancelled(Number(requestId), Number(answerGeneration))
         }
         function onAuthContextInvalidated() {

@@ -237,6 +237,13 @@ struct ErrorEnvelope {
   QList<ApiError> errors;
 };
 
+// A refusal in Live's own form that parseError could not take: the server's own code and words,
+// kept for the details a person can open when fixing problems.
+struct UnreadRefusal {
+  QString code;
+  QString message;
+};
+
 template <typename T> struct ParseResult {
   std::optional<T> value;
   QString error;
@@ -260,6 +267,13 @@ parseSessionCreated(const QJsonDocument &document);
 parseSessionDetail(const QJsonDocument &document);
 [[nodiscard]] ParseResult<ErrorEnvelope>
 parseError(const QJsonDocument &document);
+// A value exactly when the document has the shape of Live's own refusal (an object; data present
+// and null; meta an object; errors a non-empty array whose first element is an object with a
+// code that is a non-empty string). It never judges the code itself: it is asked only after
+// parseError failed. The code is trimmed and cut to 128 characters, the message (when a string)
+// trimmed and cut to 512.
+[[nodiscard]] std::optional<UnreadRefusal>
+unreadRefusal(const QJsonDocument &document);
 
 [[nodiscard]] QVariantList
 providersToVariants(const QList<Provider> &providers);

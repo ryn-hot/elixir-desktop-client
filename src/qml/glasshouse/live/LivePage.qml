@@ -23,7 +23,7 @@ import ".."
 //   a card's play button, once the programme   the player, with exactly its names; or the
 //   has been read                              programme's page when it cannot play
 // and, through the frame: an add-on's page ("Connect <name>…"), the add-on store ("Open the add-on
-// store"), Settings at the VPN's row ("Set it up").
+// store"), Live TV set-up at its VPN rule ("Set it up").
 //
 // The keyboard. Tab reaches the top row, the notice's button, each card and its play button,
 // "Show more" and the panel's button; the arrows move between cards; Return or Space opens a card,
@@ -167,8 +167,8 @@ FocusScope {
         if (action === "refresh") {
             store.refresh()
         } else if (action === "setUp") {
-            if (frame !== null && typeof frame.openSettingsAt === "function") {
-                frame.openSettingsAt("server.live-protect")
+            if (frame !== null && typeof frame.openLiveSetup === "function") {
+                frame.openLiveSetup("protect")
             }
         } else if (action === "connect") {
             openAddonOf(store.addonOf(addonId))

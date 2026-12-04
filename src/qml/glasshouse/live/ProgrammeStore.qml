@@ -6,7 +6,8 @@ import QtQuick
 //
 // What it asks the server, and when. One read of the programme at a time, under its own request
 // number and this store's generation (an answer or a failure of another number or generation is
-// not this read's):
+// not this read's; a refusal or a cancellation the client tells inside the call, before that
+// number is known, is held and taken on the next turn, as one told later):
 //   - when the page opens, unless Live TV's play button already read it and handed the answer
 //     or the failure over;
 //   - "Check again" and "Try again" (read("check")), and readAgain() when the player hands the
@@ -113,6 +114,10 @@ Item {
     property double readRequest: 0         // the read out; 0 when none
     property string readKind: ""           // first | check | account | watch | fresher
     readonly property bool reading: readRequest !== 0
+    // A call to the client is under way, and what it told inside the call before its number came
+    // back: [{ kind: "failed" | "cancelled", requestId, generation, endpoint, error }].
+    property bool calling: false
+    property var toldInside: []
     // The picture being started ("" when none): a read before it is out.
     property string watchBusy: ""
     // {} or the last failure's words ({ words, canRetry, needsAccount, tone }) with its code,
@@ -217,6 +222,13 @@ Item {
         if (words(given.providerId) !== "") {
             out.providerId = words(given.providerId)
         }
+        // An answer Elixir could not read keeps the server's own code and words for the fold.
+        if (typeof given.serverCode === "string") {
+            out.serverCode = given.serverCode
+        }
+        if (typeof given.serverMessage === "string") {
+            out.serverMessage = given.serverMessage
+        }
         return out
     }
 
@@ -258,13 +270,53 @@ Item {
         if (pageGone || readRequest !== 0 || state === "" || state === "movedOn" || state === "signedOut" || !signedIn()) {
             return false
         }
-        var id = liveApiClient.browseItem(providerId, itemKey, generation)
+        calling = true
+        var id = 0
+        try {
+            id = liveApiClient.browseItem(providerId, itemKey, generation)
+        } finally {
+            calling = false
+        }
         if (!(id > 0)) {
+            toldInside = []
             return false
         }
         readRequest = id
         readKind = words(kind)
+        // What the client told inside the call is taken on the next turn, as when told later.
+        if (toldInside.length > 0) {
+            Qt.callLater(root.takeToldInside)
+        }
         return true
+    }
+    function takeToldInside() {
+        var due = toldInside
+        toldInside = []
+        for (var i = 0; i < due.length; ++i) {
+            if (due[i].kind === "failed") {
+                heardFailed(due[i].requestId, due[i].generation, due[i].endpoint, due[i].error)
+            } else {
+                heardCancelled(due[i].requestId, due[i].generation)
+            }
+        }
+    }
+    function heardFailed(requestId, failureGeneration, endpoint, error) {
+        if (requestId !== readRequest || failureGeneration !== generation) {
+            return
+        }
+        readRequest = 0
+        readKind = ""
+        failed(copyError(error, endpoint))
+        readQueued()
+    }
+    function heardCancelled(requestId, cancelGeneration) {
+        if (requestId !== readRequest) {
+            return
+        }
+        // Nothing is said: the client let it go for a reason of its own, told next.
+        readRequest = 0
+        readKind = ""
+        dropWatch()
     }
     function readAgain() {
         return read("check")
@@ -430,6 +482,10 @@ Item {
         out.code = error.code
         out.message = error.message
         out.endpoint = error.endpoint
+        if (error.serverCode !== undefined) {
+            out.serverCode = error.serverCode
+            out.serverMessage = error.serverMessage
+        }
         return out
     }
     // Live TV's list may hold the same programme under a fresher key: read once with it. Only
@@ -479,22 +535,20 @@ Item {
             root.readQueued()
         }
         function onRequestFailed(requestId, failureGeneration, endpoint, error) {
-            if (requestId !== root.readRequest || failureGeneration !== root.generation) {
+            if (root.calling) {
+                // Told inside the call, before its number is kept: copied now, taken next turn.
+                root.toldInside.push({ kind: "failed", requestId: requestId, generation: failureGeneration,
+                                       endpoint: String(endpoint), error: root.copyError(error, endpoint) })
                 return
             }
-            root.readRequest = 0
-            root.readKind = ""
-            root.failed(root.copyError(error, endpoint))
-            root.readQueued()
+            root.heardFailed(requestId, failureGeneration, endpoint, error)
         }
         function onRequestCancelled(requestId, cancelGeneration) {
-            if (requestId !== root.readRequest) {
+            if (root.calling) {
+                root.toldInside.push({ kind: "cancelled", requestId: requestId, generation: cancelGeneration })
                 return
             }
-            // Nothing is said: the client let it go for a reason of its own, told next.
-            root.readRequest = 0
-            root.readKind = ""
-            root.dropWatch()
+            root.heardCancelled(requestId, cancelGeneration)
         }
         // Every key the page holds was bound to the sign-in, the profile and the rights before.
         function onAuthContextInvalidated() {
@@ -618,7 +672,8 @@ Item {
         var timed = status === "scheduled" && startsAt >= 0 || status === "ended" && endsAt >= 0
         stateLine = slot === "watch" && timed && whenLine !== "" ? whenLine : text.headerTime(status, startsAt, endsAt, nowMs)
         var rows = text.foldRows({ name: addon && addon.name, itemKey: itemKey, pictures: pictures,
-                                   failure: failure.code ? { code: failure.code, message: failure.message } : null })
+                                   failure: failure.code ? { code: failure.code, message: failure.message,
+                                                             serverCode: failure.serverCode, serverMessage: failure.serverMessage } : null })
         if (!same(rows, foldRows)) {
             foldRows = rows
         }

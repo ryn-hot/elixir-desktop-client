@@ -7,5 +7,5 @@ SettingsPane {
     groupId: "server"
     ServerConnectionPart {}         // the address, how to reach it, and other servers
     ServerAbilitiesPart {}          // the graphics card and the server's own anime matching
-    ServerLivePart {}               // Live TV: its set-up page and its protection, both kept as they are
+    ServerLivePart {}               // Live TV: its set-up page and the word of its protection
 }

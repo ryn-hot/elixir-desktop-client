@@ -9,6 +9,7 @@ import "../player" as Player
 //   reasonOf(error, doing, where)  a failure, as the client hands it, into a sentence, whether
 //                                  trying again can help, whether an add-on's account is wanted,
 //                                  and the tone
+//   triesByItself(error, doing, where)  whether a page may try a read again by itself
 //   stateWord, cardTime, progress, headerTime, whenWords, aboutWhen  the state and the times
 //   instant(map, which)            a programme's start or end as milliseconds, -1 when not there
 //   likenessOf(item)               what stays the same for one programme from read to read
@@ -61,6 +62,9 @@ QtObject {
     readonly property string aboutWords: "About this"
     readonly property string whenLabelWords: "When"
     readonly property string foldWords: "Details for fixing problems"
+    // The title of the fold under a note left after a change, apart from the other folds so that
+    // a row or a group never carries two folds of the same name.
+    readonly property string noteFoldWords: "What the server answered"
     readonly property string movedOnWords: "This has moved on."
     readonly property string backToLiveWords: "Back to Live TV"
     readonly property string cannotPlayWords: "This can't play right now"
@@ -77,7 +81,11 @@ QtObject {
     // The no-answer row of reasonOf: a panel leaves it out of its second line, since its first
     // line already says the server could not be reached.
     readonly property string noAnswerWords: "Elixir didn't get an answer from the server."
+    // An answer in Live's own form that Elixir could not read: the server was reached.
+    readonly property string unknownAnswerWords: "The server answered in a way Elixir doesn't understand."
     readonly property string unknownWords: "Live TV didn't work this time."
+    // An add-on this person is not let see, while browsing and in set-up alike.
+    readonly property string notSharedWords: "This add-on isn't shared with you."
 
     // ---- an add-on's name ----
 
@@ -169,7 +177,9 @@ QtObject {
         "LIVE_CLIENT_RECOVERY_FAILED": ["Playing stopped and couldn't be picked up again.", true, false],
         "LIVE_CLIENT_FAILED": ["Playing stopped and couldn't be picked up again.", true, false],
         "LIVE_CLIENT_UNAVAILABLE": ["Couldn't read this list.", true, false],
-        "LIVE_CLIENT_CONTEXT_MISMATCH": ["Couldn't read this list.", true, false]
+        "LIVE_CLIENT_CONTEXT_MISMATCH": ["Couldn't read this list.", true, false],
+        // The person's own "Try again" can help; nothing tries it again by itself (triesByItself).
+        "LIVE_CLIENT_UNKNOWN_ANSWER": [unknownAnswerWords, true, false]
     })
 
     function reasonAnswer(sentence, canRetry, needsAccount) {
@@ -178,13 +188,17 @@ QtObject {
     }
 
     // `error` is the failure as the client hands it ({ code, message, retryable, … }), or null
-    // or {} when nothing answered at all. `doing` is "browse" (the default) or "play": three codes
-    // read differently while watching, and three cannot be tried again while watching. `where` is
-    // "index" (the default), "list" or "programme": a missing add-on reads differently for a list's
-    // page and for a programme, and a request the server no longer takes for a list's page.
+    // or {} when nothing answered at all. `doing` is "browse" (the default), "play" or "setup":
+    // three codes read differently while watching, and three cannot be tried again while watching;
+    // Live TV set-up has words of its own (setupReasonOf). `where` is "index" (the default), "list"
+    // or "programme": a missing add-on reads differently for a list's page and for a programme,
+    // and a request the server no longer takes for a list's page.
     // Gives { words, canRetry, needsAccount, tone }, tone "orange" only when an account is wanted.
     function reasonOf(error, doing, where) {
         var given = error !== null && error !== undefined && typeof error === "object" ? error : null
+        if (doing === "setup") {
+            return setupReasonOf(given, where)
+        }
         var code = given ? words(given.code) : ""
         var retryable = given ? given.retryable === true : false
         var playing = doing === "play"
@@ -194,14 +208,14 @@ QtObject {
         if (code === "LIVE_CLIENT_NETWORK") {
             // The client's own words tell an answer it could not use from no answer at all.
             return /failed with HTTP/i.test(words(given.message))
-                ? reasonAnswer("The server answered in a way Elixir doesn't understand.", retryable, false)
+                ? reasonAnswer(unknownAnswerWords, retryable, false)
                 : reasonAnswer(noAnswerWords, true, false)
         }
         if (code === "LIVE_CAPABILITY_REQUIRED") {
             return reasonAnswer(playing ? "You can't watch Live TV on this server." : "You can't see Live TV on this server.", false, false)
         }
         if (code === "LIVE_PROVIDER_FORBIDDEN") {
-            return reasonAnswer(playing ? "You can't watch this add-on's programmes." : "This add-on isn't shared with you.", false, false)
+            return reasonAnswer(playing ? "You can't watch this add-on's programmes." : notSharedWords, false, false)
         }
         if (code === "LIVE_PROVIDER_NOT_FOUND") {
             // The server answers this to every read while Live TV is switched off; on a list's page
@@ -227,6 +241,134 @@ QtObject {
         }
         // A code the app does not know: said plainly, and tried again only when the failure says so.
         return reasonAnswer(unknownWords, retryable, false)
+    }
+
+    // Whether a page may send the same read again by itself after this failure. Never after an
+    // answer Elixir could not read: only the person's own "Try again" sends it again. Otherwise
+    // when trying again can help.
+    function triesByItself(error, doing, where) {
+        var given = error !== null && error !== undefined && typeof error === "object" ? error : null
+        if (given !== null && words(given.code) === "LIVE_CLIENT_UNKNOWN_ANSWER") {
+            return false
+        }
+        return reasonOf(error, doing, where).canRetry
+    }
+
+    // ---- reasonOf for Live TV set-up ----
+
+    // The codes set-up meets on every road, whatever it was doing: [words, trying again can help].
+    // The flag only agrees with the rest of reasonOf: set-up never tries anything again by itself.
+    readonly property var setupAnyTable: ({
+        "timed_out": [noAnswerWords, true],
+        "LIVE_CLIENT_UNKNOWN_ANSWER": [unknownAnswerWords, true],
+        // Also passed by set-up for the client's own refusals of an answer's shape, which carry
+        // no code.
+        "LIVE_CLIENT_CONTRACT_INVALID": [unknownAnswerWords, false],
+        "LIVE_CLIENT_RESPONSE_TOO_LARGE": ["The server sent more than Elixir can take.", false],
+        "LIVE_CLIENT_INVALID_REQUEST": ["Elixir couldn't send this change.", false],
+        "LIVE_AUTH_REQUIRED": [reasonTable["LIVE_AUTH_REQUIRED"][0], false],
+        "LIVE_CLIENT_AUTH_QUEUE_FULL": [reasonTable["LIVE_CLIENT_AUTH_QUEUE_FULL"][0], reasonTable["LIVE_CLIENT_AUTH_QUEUE_FULL"][1]],
+        "LIVE_CLIENT_AUTH_UNAVAILABLE": [reasonTable["LIVE_CLIENT_AUTH_UNAVAILABLE"][0], reasonTable["LIVE_CLIENT_AUTH_UNAVAILABLE"][1]],
+        "LIVE_CLIENT_BASE_URL_INVALID": [reasonTable["LIVE_CLIENT_BASE_URL_INVALID"][0], reasonTable["LIVE_CLIENT_BASE_URL_INVALID"][1]],
+        "LIVE_CLIENT_ENDPOINT_INVALID": [reasonTable["LIVE_CLIENT_ENDPOINT_INVALID"][0], reasonTable["LIVE_CLIENT_ENDPOINT_INVALID"][1]],
+        "LIVE_RATE_LIMITED": [reasonTable["LIVE_RATE_LIMITED"][0], true],
+        "LIVE_PROVIDER_UNAVAILABLE": ["Live TV set-up isn't working on the server right now.", true],
+        "LIVE_CSRF_REQUIRED": [reasonTable["LIVE_CSRF_REQUIRED"][0], false]
+    })
+
+    // Set-up's own sentences that more than one road says.
+    readonly property string setupChangedWords: "This changed meanwhile. Look and try once more."
+    readonly property string setupAddonGoneWords: "This add-on isn't there any more."
+    readonly property string setupNotThisChangeWords: "You can't make this change on this server."
+    readonly property string setupCouldNotWords: "The server couldn't do this right now."
+
+    // `where` is the place set-up asked from: "read" (a group's read), "rulesRead" (an add-on's
+    // allowed addresses), "turnOff", "turnOn", "who", "stop", "address", "addressHome" (an address
+    // on the home network, of any kind: the server checks that before the kind), "addressStream"
+    // (an address of the kind RTMP or SRT on the internet), "key", "protect" or "profiles". Turning an add-on on and
+    // the list of profiles go through the app's other connection, whose codes are its own; every
+    // other place is one of Live's own roads, where a code the app does not know is an answer it
+    // could not read, and a code set-up does not name but the app knows reads as reasonTable says.
+    // A code that this table gives for other places reads as the nearest of them.
+    function setupReasonOf(given, where) {
+        var code = given ? words(given.code) : ""
+        var w = words(where)
+        var isRead = w === "read" || w === "rulesRead" || w === "profiles"
+        if (code === "") {
+            return reasonAnswer(noAnswerWords, true, false)
+        }
+        if (code === "LIVE_CLIENT_NETWORK") {
+            // The client's own words tell an answer it could not use from no answer at all.
+            return reasonAnswer(/failed with HTTP/i.test(words(given.message)) ? unknownAnswerWords : noAnswerWords, true, false)
+        }
+        if (Object.prototype.hasOwnProperty.call(setupAnyTable, code)) {
+            return reasonAnswer(setupAnyTable[code][0], setupAnyTable[code][1], false)
+        }
+        if (code === "LIVE_INVALID_REQUEST") {
+            return reasonAnswer(isRead ? "The server turned the request down." : "The server didn't take this change.", false, false)
+        }
+        if (w === "turnOn" || w === "profiles") {
+            if (w === "turnOn" && code === "bad_request") {
+                // A missing account or key, and an add-on that no longer reads right, alike. The
+                // row then offers "Open add-on".
+                return reasonAnswer("This add-on can't be turned on yet. Open it to see why.", false, true)
+            }
+            if (w === "turnOn" && code === "owner_only") {
+                return reasonAnswer("Only the owner of the server can turn it on.", false, false)
+            }
+            if (w === "turnOn" && code === "not_found") {
+                return reasonAnswer(setupAddonGoneWords, false, false)
+            }
+            if (code === "forbidden" || code === "unauthorized") {
+                return reasonAnswer(w === "profiles" ? "Elixir couldn't read the profiles." : setupNotThisChangeWords, false, false)
+            }
+            return reasonAnswer(setupCouldNotWords, true, false)
+        }
+        if (code === "LIVE_PROVIDER_NOT_FOUND") {
+            // The server answers this to every read while Live TV is switched off.
+            return reasonAnswer(w === "rulesRead" || w === "turnOff" ? setupAddonGoneWords
+                                : w === "who" ? "This profile or add-on isn't there any more."
+                                : w === "address" || w === "addressHome" || w === "addressStream" ? "This address or its add-on isn't there any more."
+                                : "Live TV is switched off on this server.", false, false)
+        }
+        if (code === "LIVE_CAPABILITY_REQUIRED") {
+            return reasonAnswer(w === "read" || w === "rulesRead" ? "You can't change this part on this server."
+                                : w === "addressHome" ? "This server isn't set up to take addresses on your home network."
+                                : w === "addressStream" ? "This server isn't set up to take RTMP or SRT addresses."
+                                : setupNotThisChangeWords, false, false)
+        }
+        if (code === "LIVE_PROVIDER_FORBIDDEN") {
+            // As Live TV's own pages say it.
+            return reasonAnswer(notSharedWords, false, false)
+        }
+        if (code === "LIVE_REVISION_CONFLICT") {
+            // A stop is sent once more by itself first: this is the second refusal.
+            return reasonAnswer(w === "stop" ? "It changed on the server each time Elixir tried to stop it, so it wasn't stopped. This is how it is now."
+                                             : setupChangedWords, false, false)
+        }
+        if (code === "LIVE_SESSION_CONFLICT") {
+            return reasonAnswer(setupChangedWords, false, false)
+        }
+        if (code === "LIVE_SESSION_NOT_FOUND") {
+            return reasonAnswer("This playback has already ended.", false, false)
+        }
+        if (code === "LIVE_DESTINATION_RULE_CONFLICT") {
+            return reasonAnswer("There's already an address like this, or the server can't take any more.", false, false)
+        }
+        if (code === "LIVE_KEY_NOT_CONFIGURED") {
+            return reasonAnswer("The server has no key by that name.", false, false)
+        }
+        if (code === "LIVE_KEY_ROTATION_INCOMPLETE") {
+            return reasonAnswer("The change of key didn't finish on the server. Try again.", true, false)
+        }
+        // A code the app knows from browsing and watching reads that table's sentence, with its
+        // marks for trying again and for needing the add-on's account.
+        if (Object.prototype.hasOwnProperty.call(reasonTable, code)) {
+            var known = reasonTable[code]
+            return reasonAnswer(known[0], known[1], known[2])
+        }
+        // A code the app does not know, on Live's own roads: an answer set-up cannot use.
+        return reasonAnswer(unknownAnswerWords, true, false)
     }
 
     // ---- an add-on that cannot be chosen, in words (never a code) ----
@@ -611,8 +753,9 @@ QtObject {
         return out
     }
     // The rows of "Details for fixing problems". `about` is { name, itemKey, pictures: [{ key,
-    // label, protocolHint }], failure: { code, message } or none }. The values are shown as
-    // sent: only here may the server's own words and codes stand.
+    // label, protocolHint }], failure: { code, message, and serverCode and serverMessage after an
+    // answer Elixir could not read } or none }. The values are shown as sent: only here may the
+    // server's own words and codes stand.
     function foldRows(about) {
         var a = about || {}
         var rows = [{ label: addonWords, value: addonName(a.name) },
@@ -624,7 +767,11 @@ QtObject {
                         value: words(pictures[i].key) + (hint !== "" ? " · " + hint : "") })
         }
         var failure = a.failure
-        if (failure && words(failure.code) !== "") {
+        if (failure && typeof failure.serverCode === "string" && failure.serverCode !== "") {
+            // An answer Elixir could not read: the server's own code and words, not the app's.
+            rows.push({ label: "Code", value: failure.serverCode })
+            rows.push({ label: "The server said", value: words(failure.serverMessage) })
+        } else if (failure && words(failure.code) !== "") {
             rows.push({ label: "Code", value: words(failure.code) })
             rows.push({ label: "The server said", value: words(failure.message) })
         }
@@ -660,6 +807,11 @@ QtObject {
         }
         if (state === "unreachable") {
             var said = failure ? words(failure.words) : ""
+            if (said === unknownAnswerWords) {
+                // The server was reached: the panel says what was read, not that it could not reach it.
+                return out(unknownAnswerWords, c.retrying === true ? "Elixir keeps trying by itself." : "",
+                           canRetry ? tryAgainWords : "", "retry")
+            }
             var line = c.retrying === true ? "Elixir keeps trying by itself." : said !== noAnswerWords ? said : ""
             return out("Could not reach Live TV.", line, canRetry ? tryAgainWords : "", "retry")
         }

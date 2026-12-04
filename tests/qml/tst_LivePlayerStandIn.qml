@@ -168,7 +168,7 @@ TestCase {
         playing()
         var id = sb.sessionId
         var from = record.length
-        verify(sb.failHeartbeat("LIVE_PROVIDER_FAILED", "The add-on failed.", true))
+        verify(sb.failHeartbeat("LIVE_PROVIDER_UNAVAILABLE", "The add-on failed.", true))
         compare(names(from), ["errorChanged", "recoveryChanged", "playbackCleared", "egressChanged", "sessionChanged",
                               "liveWindowChanged", "observationChanged", "stateChanged", "stateChanged"])
         var seen = record.slice(from)
@@ -184,7 +184,7 @@ TestCase {
         }
         compare(seen[7].state, "idle")
         compare(seen[8].state, "failed")
-        compare(sb.errorCode, "LIVE_PROVIDER_FAILED")
+        compare(sb.errorCode, "LIVE_PROVIDER_UNAVAILABLE")
         compare(sb.failureMessage, "The add-on failed.")
         compare(sb.failureRetryable, true)
         compare(sb.closedReason, "")
@@ -257,7 +257,7 @@ TestCase {
         // After a failure the code changes and the failure's message stays.
         sb.routeExited()
         begin()
-        verify(sb.failCreate("LIVE_PROVIDER_FAILED", "The add-on failed.", false))
+        verify(sb.failCreate("LIVE_PROVIDER_UNAVAILABLE", "The add-on failed.", false))
         sb.selectTrack("audio", "1")
         compare(sb.errorCode, "LIVE_CLIENT_INVALID_REQUEST")
         compare(sb.failureMessage, "The add-on failed.")
@@ -489,7 +489,7 @@ TestCase {
             playing()
             verify(sb.runOutOfReconnects())
             if (roads[r] === "session") {
-                verify(sb.failRecovery("LIVE_SOURCE_UNAVAILABLE", "", false))
+                verify(sb.failRecovery("LIVE_STREAM_UNAVAILABLE", "", false))
                 compare(sb.requestsOf("session", "out").length, 1, "the playback is read again")
             }
             var sessionsBefore = sb.requestsOf("session").length
@@ -519,13 +519,13 @@ TestCase {
     function test_a_sign_in_ending_with_nothing_held_changes_nothing() {
         make()
         begin()
-        verify(sb.failCreate("LIVE_PROVIDER_FAILED", "The add-on failed.", false))
+        verify(sb.failCreate("LIVE_PROVIDER_UNAVAILABLE", "The add-on failed.", false))
         compare(sb.state, "failed")
         var from = record.length
         sb.contextChanged({ road: "signOutAsked" })
         compare(names(from), [], "nothing is told while nothing is held")
         compare(sb.state, "failed")
-        compare(sb.errorCode, "LIVE_PROVIDER_FAILED")
+        compare(sb.errorCode, "LIVE_PROVIDER_UNAVAILABLE")
         compare(sb.closedReason, "")
         // An end the server told stays an end, with its reason.
         begin()
@@ -556,7 +556,7 @@ TestCase {
         // A failure on show at a full change: the change of context still closes to "idle"
         // (authContextInvalidated closes whatever it finds), with no reason of its own.
         begin()
-        verify(sb.failCreate("LIVE_PROVIDER_FAILED", "The add-on failed.", false))
+        verify(sb.failCreate("LIVE_PROVIDER_UNAVAILABLE", "The add-on failed.", false))
         from = record.length
         sb.contextChanged({ road: "authContextInvalidated" })
         verify(names(from).indexOf("closedReasonChanged") < 0)
@@ -575,8 +575,8 @@ TestCase {
             atTelling.push({ face: sb.errorCode + "|" + sb.failureMessage, seen: watcher.pairSeen.pair })
         })
         playing()
-        verify(sb.failHeartbeat("LIVE_PROVIDER_FAILED", "The add-on failed.", true))
-        compare(watcher.pairs[watcher.pairs.length - 1], "LIVE_PROVIDER_FAILED|The add-on failed.")
+        verify(sb.failHeartbeat("LIVE_PROVIDER_UNAVAILABLE", "The add-on failed.", true))
+        compare(watcher.pairs[watcher.pairs.length - 1], "LIVE_PROVIDER_UNAVAILABLE|The add-on failed.")
         var before = watcher.messageEvaluations
         sb.refuseTrack()
         compare(sb.errorCode, "LIVE_CLIENT_INVALID_REQUEST")
@@ -627,6 +627,45 @@ TestCase {
         compare(sb.state, "failed")
         compare(sb.errorCode, "LIVE_CLEANUP_INCOMPLETE")
         compare(sb.requestsOf("create", "out").length, 0)
+    }
+
+    // The controller only ever hears a code of the client's closed list or one of the client's
+    // own: a code the server sends that the client does not know reaches it as the client's
+    // answer it does not understand. A made-up code is refused, so that no test proves a road
+    // the app never takes.
+    function test_a_code_the_client_never_hands_is_refused() {
+        make()
+        begin()
+        var from = record.length
+        verify(!sb.failCreate("LIVE_SOMETHING_NEW", "x", false))
+        compare(names(from), [], "nothing is told")
+        compare(sb.state, "creating_session")
+        compare(sb.requestsOf("create", "out").length, 1, "the start is still out")
+    }
+
+    // An answer the client does not understand takes the roads of a network fault: a heartbeat
+    // refused so reconnects, as the real controller does.
+    function test_an_unknown_answer_at_a_heartbeat_reconnects() {
+        make()
+        playing()
+        verify(sb.failHeartbeat("LIVE_CLIENT_UNKNOWN_ANSWER", "The server answered in a way Elixir doesn't understand.", true))
+        compare(sb.state, "reconnecting")
+        compare(sb.errorCode, "")
+    }
+
+    // ...and a renewal refused so replays the start with the same key.
+    function test_an_unknown_answer_at_a_renewal_replays_the_start() {
+        make()
+        playing()
+        verify(sb.runOutOfReconnects())
+        compare(sb.state, "refreshing")
+        var before = sb.requestsOf("create").length
+        verify(sb.failRecovery("LIVE_CLIENT_UNKNOWN_ANSWER", "The server answered in a way Elixir doesn't understand.", true))
+        compare(sb.state, "refreshing")
+        var replays = sb.requestsOf("create", "out")
+        compare(replays.length, 1)
+        compare(replays[0].replay, true)
+        compare(sb.requestsOf("create").length, before + 1)
     }
 
     function test_surface_gets_loadfile_and_stop() {
@@ -766,7 +805,7 @@ TestCase {
         // A change of picture the person asked for, refused: the create is replayed.
         sb.switchSource(sb.availableSources[0].sourceKey)
         compare(sb.state, "switching_source")
-        verify(sb.failRecovery("LIVE_SOURCE_UNAVAILABLE", "", false))
+        verify(sb.failRecovery("LIVE_STREAM_UNAVAILABLE", "", false))
         compare(sb.state, "refreshing")
         verify(sb.answerCreate({}))
         compare(sb.state, "loading")
@@ -795,5 +834,45 @@ TestCase {
         verify(sb.keptEnds().length >= 1)
         while (sb.answerEnd()) {}
         compare(sb.keptEnds().length, 0)
+    }
+
+    // The Live client can refuse the create inside the call that sends it (a line of requests
+    // waiting for a renewed sign-in that is full), before the call returns its number. The
+    // controller keeps the number only after the call, so it does not hear the refusal: it stays
+    // "creating_session" with nothing out. Off unless a test sets it.
+    function test_a_create_refused_inside_the_call_is_not_heard_by_the_controller() {
+        make()
+        compare(sb.refuseCreateInside, null, "off by default")
+        var told = []
+        var starting = false
+        sb.liveClient.requestFailed.connect(function(id, generation, endpoint, error) {
+            told.push({ id: id, endpoint: endpoint, code: error.code, inside: starting })
+        })
+        sb.refuseCreateInside = { code: "LIVE_CLIENT_AUTH_QUEUE_FULL",
+                                  message: "Too many Live requests are waiting for authentication.", retryable: true }
+        starting = true
+        begin()
+        starting = false
+        compare(told.length, 1)
+        compare(told[0].inside, true, "told inside the start")
+        compare(told[0].endpoint, "/api/v1/live/sessions")
+        compare(told[0].code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(told[0].id, sb.requestsOf("create")[0].id)
+        compare(sb.state, "creating_session", "the controller did not hear it")
+        compare(sb.errorCode, "")
+        compare(sb.failureMessage, "")
+        compare(sb.requestsOf("create", "out").length, 0, "nothing is out")
+        verify(!sb.answerCreate({}), "no answer ever comes")
+        verify(!sb.failCreate("LIVE_PROVIDER_UNAVAILABLE", "Down.", true), "nor a later failure")
+        compare(sb.state, "creating_session")
+        sb.routeExited()
+        compare(sb.state, "idle")
+        compare(sb.requestsOf("end").length, 0, "nothing was held, so no end")
+
+        sb.refuseCreateInside = null
+        begin()
+        compare(told.length, 1, "off again")
+        compare(sb.requestsOf("create", "out").length, 1)
+        verify(sb.answerCreate({}))
     }
 }

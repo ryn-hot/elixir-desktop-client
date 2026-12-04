@@ -69,6 +69,9 @@ TestCase {
               words: "The server answered in a way Elixir doesn't understand.", canRetry: true },
             { tag: "network, an answer it could not use, not retryable as sent", code: "LIVE_CLIENT_NETWORK", message: "The Live request failed with HTTP 418.", retryable: false,
               words: "The server answered in a way Elixir doesn't understand.", canRetry: false },
+            // An answer in Live's own form whose code the app does not know: the server was reached.
+            { tag: "an answer Elixir doesn't understand", code: "LIVE_CLIENT_UNKNOWN_ANSWER", retryable: true,
+              words: "The server answered in a way Elixir doesn't understand.", canRetry: true },
             { tag: "sign-in", code: "LIVE_AUTH_REQUIRED", words: "Your sign-in has run out. Sign out and sign in again.", canRetry: false },
             { tag: "sign-in queue full", code: "LIVE_CLIENT_AUTH_QUEUE_FULL", retryable: true,
               words: "Elixir is busy renewing your sign-in. Try again in a moment.", canRetry: true },
@@ -283,9 +286,10 @@ TestCase {
             "LIVE_CLIENT_RESPONSE_TOO_LARGE", "LIVE_CLIENT_CONTRACT_INVALID",
             "LIVE_CLIENT_CANCELLED", "LIVE_CLIENT_FAILED", "LIVE_CLIENT_PLAYER_UNAVAILABLE",
             "LIVE_CLIENT_PLAYBACK_URL_REJECTED", "LIVE_CLIENT_RECOVERY_FAILED", "LIVE_CLIENT_RECOVERY_INVALID",
-            "LIVE_CLIENT_REVISION_REGRESSION", "LIVE_CLIENT_UNAVAILABLE", "LIVE_CLIENT_CONTEXT_MISMATCH"
+            "LIVE_CLIENT_REVISION_REGRESSION", "LIVE_CLIENT_UNAVAILABLE", "LIVE_CLIENT_CONTEXT_MISMATCH",
+            "LIVE_CLIENT_UNKNOWN_ANSWER"
         ]
-        compare(codes.length, 52)
+        compare(codes.length, 53)
         for (var i = 0; i < codes.length; ++i) {
             var said = text.reasonOf(failure(codes[i], { retryable: true }))
             verify(said.words !== "Live TV didn't work this time.", codes[i] + " reads as unknown")
@@ -300,6 +304,280 @@ TestCase {
         text.reasonOf(failure("LIVE_PROVIDER_NOT_FOUND"), "play", "programme")
         compare(JSON.stringify(text.reasonOf(given)), one)
         compare(given.code, "LIVE_ACCOUNT_REQUIRED")
+    }
+
+    // ---- the folds' titles ----
+
+    // The fold under a note left after a change is titled apart from the other folds, so a row
+    // never carries two folds of the same name.
+    function test_fold_titles() {
+        compare(text.foldWords, "Details for fixing problems")
+        compare(text.noteFoldWords, "What the server answered")
+    }
+
+    // ---- an answer Elixir cannot read, and what is tried again by itself ----
+
+    function test_unknown_answer_words() {
+        compare(text.unknownAnswerWords, "The server answered in a way Elixir doesn't understand.")
+        // The 1xx/3xx road of the network failure says the same words.
+        compare(text.reasonOf(failure("LIVE_CLIENT_NETWORK", { message: "The Live request failed with HTTP 302.", retryable: true })).words,
+                text.unknownAnswerWords)
+    }
+
+    // A page sends the same read again by itself only when trying again can help, and never after
+    // an answer Elixir could not read, whatever the failure's own mark says.
+    function test_tries_by_itself_data() {
+        return [
+            { tag: "an answer Elixir doesn't understand, marked worth trying", error: failure("LIVE_CLIENT_UNKNOWN_ANSWER",
+                  { message: "The server answered in a way Elixir doesn't understand.", retryable: true, status: 503,
+                    serverCode: "LIVE_NOT_YET_KNOWN", serverMessage: "A Live answer this app does not know." }), tries: false },
+            { tag: "an answer Elixir doesn't understand, not marked", error: failure("LIVE_CLIENT_UNKNOWN_ANSWER",
+                  { message: "The server answered in a way Elixir doesn't understand.", retryable: false }), tries: false },
+            { tag: "an answer Elixir doesn't understand, while watching", error: failure("LIVE_CLIENT_UNKNOWN_ANSWER", { retryable: true }),
+              doing: "play", tries: false },
+            { tag: "no answer", error: failure("LIVE_CLIENT_NETWORK", { retryable: true }), tries: true },
+            { tag: "an answer it could not use", error: failure("LIVE_CLIENT_NETWORK",
+                  { message: "The Live request failed with HTTP 502.", retryable: true }), tries: true },
+            { tag: "sign-in run out", error: failure("LIVE_AUTH_REQUIRED", { retryable: false }), tries: false },
+            { tag: "add-on not working", error: failure("LIVE_PROVIDER_UNAVAILABLE", { retryable: true }), tries: true },
+            { tag: "nothing answered at all", error: null, tries: true },
+            { tag: "an empty map", error: {}, tries: true }
+        ]
+    }
+    function test_tries_by_itself(data) {
+        var doing = data.doing === undefined ? "browse" : data.doing
+        compare(text.triesByItself(data.error, doing, "index"), data.tries)
+    }
+
+    // ---- reasonOf for Live TV set-up ----
+
+    // Every road set-up meets: the server's codes, the client's own, and the codes the app's other
+    // connection sends for turning an add-on on and for the list of profiles.
+    function test_reason_of_setup_every_code_and_road_data() {
+        var unknown = "The server answered in a way Elixir doesn't understand."
+        var noAnswer = "Elixir didn't get an answer from the server."
+        var meanwhile = "This changed meanwhile. Look and try once more."
+        var all = ["read", "rulesRead", "turnOff", "turnOn", "who", "stop", "address", "addressHome", "addressStream", "key", "protect", "profiles"]
+        var live = ["read", "rulesRead", "turnOff", "who", "stop", "address", "addressHome", "addressStream", "key", "protect"]
+        var changes = ["turnOff", "who", "stop", "address", "key", "protect"]
+        var rows = []
+        function add(tag, code, wheres, words, canRetry, extra) {
+            for (var i = 0; i < wheres.length; ++i) {
+                var row = { tag: tag + ", " + wheres[i], code: code, where: wheres[i], words: words, canRetry: canRetry }
+                for (var key in extra) {
+                    row[key] = extra[key]
+                }
+                rows.push(row)
+            }
+        }
+        add("no answer", null, all, noAnswer, true)
+        add("network, no answer", "LIVE_CLIENT_NETWORK", all, noAnswer, true, { message: "The Live request could not be completed." })
+        add("network, an answer it could not use", "LIVE_CLIENT_NETWORK", all, unknown, true,
+            { message: "The Live request failed with HTTP 302.", retryable: false })
+        add("timed out", "timed_out", all, noAnswer, true)
+        add("an answer Elixir doesn't understand", "LIVE_CLIENT_UNKNOWN_ANSWER", all, unknown, true,
+            { message: unknown, retryable: true, serverCode: "LIVE_NOT_YET_KNOWN", serverMessage: "A Live answer this app does not know." })
+        add("a code of its own on Live's roads", "LIVE_NOT_YET_KNOWN", live, unknown, true,
+            { message: "A Live answer this app does not know.", retryable: false })
+        add("a code of its own elsewhere", "something_new", ["turnOn", "profiles"], "The server couldn't do this right now.", true)
+        add("an answer of the wrong shape", "LIVE_CLIENT_CONTRACT_INVALID", all, unknown, false,
+            { message: "Live egress status response was invalid.", retryable: true })
+        add("too large", "LIVE_CLIENT_RESPONSE_TOO_LARGE", all, "The server sent more than Elixir can take.", false)
+        add("the client's bad request", "LIVE_CLIENT_INVALID_REQUEST", all, "Elixir couldn't send this change.", false)
+        add("sign-in", "LIVE_AUTH_REQUIRED", all, "Your sign-in has run out. Sign out and sign in again.", false)
+        add("sign-in queue full", "LIVE_CLIENT_AUTH_QUEUE_FULL", all, "Elixir is busy renewing your sign-in. Try again in a moment.", true)
+        add("sign-in unavailable", "LIVE_CLIENT_AUTH_UNAVAILABLE", all, "Elixir can't reach your sign-in right now.", false)
+        add("base address", "LIVE_CLIENT_BASE_URL_INVALID", all, "The server's address isn't one Elixir can use.", false)
+        add("address of the request", "LIVE_CLIENT_ENDPOINT_INVALID", all, "The server's address isn't one Elixir can use.", false)
+        add("switched off", "LIVE_PROVIDER_NOT_FOUND", ["read", "protect"], "Live TV is switched off on this server.", false)
+        add("add-on gone", "LIVE_PROVIDER_NOT_FOUND", ["rulesRead", "turnOff"], "This add-on isn't there any more.", false)
+        add("profile or add-on gone", "LIVE_PROVIDER_NOT_FOUND", ["who"], "This profile or add-on isn't there any more.", false)
+        add("address or add-on gone", "LIVE_PROVIDER_NOT_FOUND", ["address", "addressHome", "addressStream"], "This address or its add-on isn't there any more.", false)
+        add("not allowed, a read", "LIVE_CAPABILITY_REQUIRED", ["read", "rulesRead"], "You can't change this part on this server.", false)
+        add("not allowed, a stream address", "LIVE_CAPABILITY_REQUIRED", ["addressStream"], "This server isn't set up to take RTMP or SRT addresses.", false)
+        // The server checks the home network before RTMP and SRT: an RTMP or SRT address on the
+        // home network is passed as this place too.
+        add("not allowed, an address on the home network", "LIVE_CAPABILITY_REQUIRED", ["addressHome"],
+            "This server isn't set up to take addresses on your home network.", false)
+        add("not shared, on Live's roads", "LIVE_PROVIDER_FORBIDDEN", live, "This add-on isn't shared with you.", false)
+        add("not allowed, a change", "LIVE_CAPABILITY_REQUIRED", ["turnOff", "who", "stop", "address", "key", "protect"],
+            "You can't make this change on this server.", false)
+        add("moved on", "LIVE_REVISION_CONFLICT", ["turnOff", "who", "address", "addressHome", "addressStream", "key"], meanwhile, false)
+        add("moved on twice, a stop", "LIVE_REVISION_CONFLICT", ["stop"],
+            "It changed on the server each time Elixir tried to stop it, so it wasn't stopped. This is how it is now.", false)
+        add("the rule moved on", "LIVE_SESSION_CONFLICT", ["protect"], meanwhile, false)
+        add("playback already ended", "LIVE_SESSION_NOT_FOUND", ["stop"], "This playback has already ended.", false)
+        add("address taken", "LIVE_DESTINATION_RULE_CONFLICT", ["address", "addressHome", "addressStream"],
+            "There's already an address like this, or the server can't take any more.", false)
+        add("no such key", "LIVE_KEY_NOT_CONFIGURED", ["key"], "The server has no key by that name.", false)
+        add("key change unfinished", "LIVE_KEY_ROTATION_INCOMPLETE", ["key"], "The change of key didn't finish on the server. Try again.", true)
+        add("turned down, a read", "LIVE_INVALID_REQUEST", ["read", "rulesRead", "profiles"], "The server turned the request down.", false)
+        add("turned down, a change", "LIVE_INVALID_REQUEST", ["turnOff", "who", "stop", "address", "addressHome", "addressStream", "key", "protect", "turnOn"],
+            "The server didn't take this change.", false)
+        add("too many requests", "LIVE_RATE_LIMITED", all, "Too many requests at once. Try again in a moment.", true, { retryAfterSeconds: 5 })
+        add("set-up not working", "LIVE_PROVIDER_UNAVAILABLE", all, "Live TV set-up isn't working on the server right now.", true)
+        add("forgery guard", "LIVE_CSRF_REQUIRED", all, "The server turned the request down.", false)
+        // Every refusal of a bad request: a missing account or key, and an add-on that no longer
+        // reads right. The row offers "Open add-on".
+        add("can't be turned on yet", "bad_request", ["turnOn"], "This add-on can't be turned on yet. Open it to see why.", false, { needsAccount: true })
+        add("owner only", "owner_only", ["turnOn"], "Only the owner of the server can turn it on.", false)
+        add("add-on gone, turning on", "not_found", ["turnOn"], "This add-on isn't there any more.", false)
+        add("refused, turning on", "forbidden", ["turnOn"], "You can't make this change on this server.", false)
+        add("signed out, turning on", "unauthorized", ["turnOn"], "You can't make this change on this server.", false)
+        add("refused, profiles", "forbidden", ["profiles"], "Elixir couldn't read the profiles.", false)
+        add("signed out, profiles", "unauthorized", ["profiles"], "Elixir couldn't read the profiles.", false)
+        add("another code, profiles", "bad_request", ["profiles"], "The server couldn't do this right now.", true)
+        add("another code, turning on", "conflict", ["turnOn"], "The server couldn't do this right now.", true)
+        // A code the table names for other places reads the nearest row where it is not named.
+        add("switched off, elsewhere", "LIVE_PROVIDER_NOT_FOUND", ["stop", "key"], "Live TV is switched off on this server.", false)
+        add("moved on, elsewhere", "LIVE_REVISION_CONFLICT", ["read", "protect"], meanwhile, false)
+        add("the rule moved on, elsewhere", "LIVE_SESSION_CONFLICT", ["who", "stop"], meanwhile, false)
+        add("playback ended, elsewhere", "LIVE_SESSION_NOT_FOUND", ["read"], "This playback has already ended.", false)
+        add("address taken, elsewhere", "LIVE_DESTINATION_RULE_CONFLICT", ["rulesRead"],
+            "There's already an address like this, or the server can't take any more.", false)
+        add("no such key, elsewhere", "LIVE_KEY_NOT_CONFIGURED", ["read"], "The server has no key by that name.", false)
+        add("key change unfinished, elsewhere", "LIVE_KEY_ROTATION_INCOMPLETE", ["read"], "The change of key didn't finish on the server. Try again.", true)
+        // A code the app knows from browsing and watching, and set-up's table does not name, reads
+        // that table's sentence with its marks (every such code: test_reason_of_setup_known_codes).
+        add("an add-on's account, on Live's roads", "LIVE_ACCOUNT_REQUIRED", live, "This add-on needs its account.", false,
+            { needsAccount: true })
+        add("a server fault, on Live's roads", "LIVE_INTERNAL_ERROR", live, "Something went wrong on the server.", true)
+        add("an add-on too slow, on Live's roads", "LIVE_PROVIDER_TIMEOUT", live, "The add-on didn't answer in time.", true)
+        return rows
+    }
+    function test_reason_of_setup_every_code_and_road(data) {
+        var error = null
+        if (data.code !== null) {
+            var fields = { retryable: data.retryable === undefined ? false : data.retryable,
+                           message: data.message === undefined ? "Something the server said." : data.message }
+            if (data.serverCode !== undefined) {
+                fields.serverCode = data.serverCode
+                fields.serverMessage = data.serverMessage
+            }
+            if (data.retryAfterSeconds !== undefined) {
+                fields.retryAfterSeconds = data.retryAfterSeconds
+            }
+            error = failure(data.code, fields)
+        }
+        var said = text.reasonOf(error, "setup", data.where)
+        compare(said.words, data.words)
+        compare(said.canRetry, data.canRetry)
+        compare(said.needsAccount, data.needsAccount === true)
+        compare(said.tone, data.needsAccount === true ? "orange" : "calm")
+        compare(Object.keys(said).sort().join(","), "canRetry,needsAccount,tone,words")
+        // The answer is the table's, whatever the failure's own mark says.
+        if (error !== null) {
+            var flipped = {}
+            for (var key in error) {
+                flipped[key] = error[key]
+            }
+            flipped.retryable = !(error.retryable === true)
+            compare(text.reasonOf(Object.freeze(flipped), "setup", data.where).canRetry, data.canRetry)
+        }
+        // Set-up never tries anything again by itself after an answer it could not read.
+        if (data.code === "LIVE_CLIENT_UNKNOWN_ANSWER") {
+            compare(text.triesByItself(error, "setup", data.where), false)
+        }
+    }
+
+    // The codes of the app's table of reasons that set-up's own table does not name: on every one of
+    // Live's own roads each reads the sentence that table gives it, with its marks for trying again
+    // and for needing the add-on's account; never the sentence for an answer the app does not
+    // understand, which is for a code it does not know.
+    function setupNamedCodes() {
+        return ["LIVE_CLIENT_NETWORK", "timed_out", "LIVE_CLIENT_UNKNOWN_ANSWER", "LIVE_CLIENT_CONTRACT_INVALID",
+                "LIVE_CLIENT_RESPONSE_TOO_LARGE", "LIVE_CLIENT_INVALID_REQUEST", "LIVE_AUTH_REQUIRED", "LIVE_CLIENT_AUTH_QUEUE_FULL",
+                "LIVE_CLIENT_AUTH_UNAVAILABLE", "LIVE_CLIENT_BASE_URL_INVALID", "LIVE_CLIENT_ENDPOINT_INVALID", "LIVE_RATE_LIMITED",
+                "LIVE_PROVIDER_UNAVAILABLE", "LIVE_CSRF_REQUIRED", "LIVE_INVALID_REQUEST", "LIVE_PROVIDER_NOT_FOUND",
+                "LIVE_CAPABILITY_REQUIRED", "LIVE_REVISION_CONFLICT", "LIVE_SESSION_CONFLICT", "LIVE_SESSION_NOT_FOUND",
+                "LIVE_DESTINATION_RULE_CONFLICT", "LIVE_KEY_NOT_CONFIGURED", "LIVE_KEY_ROTATION_INCOMPLETE"]
+    }
+    function test_reason_of_setup_known_codes_data() {
+        // Asked before init() makes the words, so it makes its own.
+        var table = createTemporaryObject(textComponent, host).reasonTable
+        var named = setupNamedCodes()
+        var rows = []
+        for (var code in table) {
+            if (named.indexOf(code) < 0) {
+                var row = table[code]
+                rows.push({ tag: code, code: code, words: row[0], canRetry: row[1], needsAccount: row[2] })
+            }
+        }
+        return rows
+    }
+    function test_reason_of_setup_known_codes(data) {
+        var unknown = "The server answered in a way Elixir doesn't understand."
+        var live = ["read", "rulesRead", "turnOff", "who", "stop", "address", "addressHome", "addressStream", "key", "protect"]
+        for (var i = 0; i < live.length; ++i) {
+            var marks = [true, false]
+            for (var r = 0; r < marks.length; ++r) {
+                var said = text.reasonOf(failure(data.code, { retryable: marks[r], message: "Something the server said." }), "setup", live[i])
+                compare(said.words, data.words, data.code + " at " + live[i])
+                verify(said.words !== unknown, data.code + " at " + live[i])
+                compare(said.canRetry, data.canRetry, data.code + " at " + live[i])
+                compare(said.needsAccount, data.needsAccount, data.code + " at " + live[i])
+                compare(said.tone, data.needsAccount ? "orange" : "calm")
+                verify(!/provider|catalog|egress|session|lease|relay|remux|failover|manifest|upstream|endpoint|token|payload|capabilit|grant|revision/i
+                       .test(said.words), said.words)
+            }
+        }
+    }
+    // Every code of the table is either named by set-up or read as the table reads it: the list
+    // above is not shorter than the table, and the two sentences that read for such codes are pinned.
+    function test_reason_of_setup_known_codes_cover_the_table() {
+        var rows = test_reason_of_setup_known_codes_data()
+        verify(rows.length >= 25, "only " + rows.length + " codes")
+        var named = setupNamedCodes()
+        var all = 0
+        for (var code in text.reasonTable) {
+            ++all
+        }
+        var namedInTable = named.filter(function(one) { return Object.prototype.hasOwnProperty.call(text.reasonTable, one) }).length
+        compare(rows.length + namedInTable, all)
+        compare(text.reasonOf(failure("LIVE_INTERNAL_ERROR"), "setup", "who").words, "Something went wrong on the server.")
+        compare(text.reasonOf(failure("LIVE_PROVIDER_TIMEOUT"), "setup", "read").words, "The add-on didn't answer in time.")
+        // A code the app does not know still reads as an answer set-up cannot use.
+        compare(text.reasonOf(failure("LIVE_NOT_YET_KNOWN", { retryable: false }), "setup", "stop").words,
+                "The server answered in a way Elixir doesn't understand.")
+    }
+
+    // The branch of set-up is its own: browsing and watching read every code as before.
+    function test_reason_of_setup_never_changes_browse_or_play() {
+        var codes = test_reason_of_every_known_code_data()
+        var doings = [undefined, "browse", "play"]
+        var wheres = [undefined, "index", "list", "programme", "read", "turnOff", "who", "stop", "protect", "turnOn", "profiles"]
+        var checked = 0
+        for (var c = 0; c < codes.length; ++c) {
+            var fields = { retryable: codes[c].retryable === true }
+            if (codes[c].message !== undefined) {
+                fields.message = codes[c].message
+            }
+            var given = failure(codes[c].code, fields)
+            for (var d = 0; d < doings.length; ++d) {
+                // The set-up's own places are no list and no programme: they read as the index.
+                var said = text.reasonOf(given, doings[d], "index")
+                for (var w = 0; w < wheres.length; ++w) {
+                    if (wheres[w] === "list" || wheres[w] === "programme") {
+                        continue
+                    }
+                    compare(JSON.stringify(text.reasonOf(given, doings[d], wheres[w])), JSON.stringify(said),
+                            codes[c].tag + " " + doings[d] + " " + wheres[w])
+                    ++checked
+                }
+            }
+        }
+        verify(checked > 1000)
+        // A code the app does not know still follows its own mark outside set-up, and reads as an
+        // answer set-up cannot use inside it.
+        compare(text.reasonOf(failure("LIVE_SOMETHING_NEW", { retryable: true }), "browse", "read").words, "Live TV didn't work this time.")
+        compare(text.reasonOf(failure("LIVE_SOMETHING_NEW", { retryable: false }), "play").canRetry, false)
+        compare(text.reasonOf(failure("LIVE_SOMETHING_NEW", { retryable: false }), "setup", "read").words,
+                "The server answered in a way Elixir doesn't understand.")
+        // No word of browsing or watching reaches set-up for the codes they share.
+        compare(text.reasonOf(failure("LIVE_CAPABILITY_REQUIRED"), "setup", "read").words, "You can't change this part on this server.")
+        compare(text.reasonOf(failure("LIVE_INVALID_REQUEST"), "setup", "read").words, "The server turned the request down.")
+        compare(text.reasonOf(failure("LIVE_PROVIDER_UNAVAILABLE", { retryable: true }), "setup", "read").words,
+                "Live TV set-up isn't working on the server right now.")
     }
 
     // ---- the state words ----
@@ -685,6 +963,11 @@ TestCase {
             { tag: "unreachable, trying cannot help", state: "unreachable", ctx: { retrying: false, failure: fixed },
               p: ["Could not reach Live TV.", "Your sign-in has run out. Sign out and sign in again.", "", ""] },
             { tag: "unreachable, nothing known", state: "unreachable", ctx: {}, p: ["Could not reach Live TV.", "", "Try again", "retry"] },
+            // The server was reached: the panel says what was read, never that it could not reach it.
+            { tag: "unreachable, an answer Elixir doesn't understand", state: "unreachable",
+              ctx: { retrying: false, failure: { words: "The server answered in a way Elixir doesn't understand.", canRetry: true,
+                                                 needsAccount: false, tone: "calm" } },
+              p: ["The server answered in a way Elixir doesn't understand.", "", "Try again", "retry"] },
             { tag: "nothing ready, one, owner", state: "nothingReady", ctx: { isOwner: true, addons: one },
               p: ["Live TV can't be shown right now.", "Local Channels: Needs its account connected.", "Connect Local Channels…", "connect"] },
             { tag: "nothing ready, one again, owner", state: "nothingReady", ctx: { isOwner: true, addons: oneAgain },
@@ -851,6 +1134,32 @@ TestCase {
                                  "Code=LIVE_PROVIDER_TIMEOUT", "The server said=The Live provider did not respond in time."].join("|"))
         compare(text.foldRows({ name: "", itemKey: "k", pictures: [] }).length, 2)
         compare(text.foldRows({ name: "", itemKey: "k", pictures: [] })[0].value, "This add-on")
+    }
+
+    // After an answer Elixir could not read, the fold shows the server's own code and words, not
+    // the app's; every other failure shows its code and words as before.
+    function test_fold_rows_show_the_servers_own_code() {
+        function flat(rows) {
+            var out = []
+            for (var i = 0; i < rows.length; ++i) {
+                out.push(rows[i].label + "=" + rows[i].value)
+            }
+            return out.join("|")
+        }
+        var unread = text.foldRows({ name: "Local Channels", itemKey: "k", pictures: [],
+                                     failure: Object.freeze({ code: "LIVE_CLIENT_UNKNOWN_ANSWER",
+                                                              message: "The server answered in a way Elixir doesn't understand.",
+                                                              serverCode: "LIVE_NOT_YET_KNOWN",
+                                                              serverMessage: "A Live answer this app does not know." }) })
+        compare(flat(unread), "Add-on=Local Channels|Programme key=k|Code=LIVE_NOT_YET_KNOWN|The server said=A Live answer this app does not know.")
+        // The server sent no words: the row is still there, empty.
+        var bare = text.foldRows({ name: "Local Channels", itemKey: "k", pictures: [],
+                                   failure: { code: "LIVE_CLIENT_UNKNOWN_ANSWER", message: "x", serverCode: "LIVE_NOT_YET_KNOWN", serverMessage: "" } })
+        compare(flat(bare), "Add-on=Local Channels|Programme key=k|Code=LIVE_NOT_YET_KNOWN|The server said=")
+        // An empty server code keeps today's rows.
+        var empty = text.foldRows({ name: "Local Channels", itemKey: "k", pictures: [],
+                                    failure: { code: "LIVE_CLIENT_NETWORK", message: "The Live request could not be completed.", serverCode: "" } })
+        compare(flat(empty), "Add-on=Local Channels|Programme key=k|Code=LIVE_CLIENT_NETWORK|The server said=The Live request could not be completed.")
     }
 
     // ---- never on screen ----

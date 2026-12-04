@@ -7,6 +7,44 @@
 #include <cstring>
 #include <utility>
 
+QNetworkReply::NetworkError scriptedErrorForHttpStatus(int status) {
+    // Qt's own table, proven against real Qt by the foundation tests.
+    switch (status) {
+    case 400:
+    case 418:
+        return QNetworkReply::ProtocolInvalidOperationError;
+    case 401:
+        return QNetworkReply::AuthenticationRequiredError;
+    case 403:
+        return QNetworkReply::ContentAccessDenied;
+    case 404:
+        return QNetworkReply::ContentNotFoundError;
+    case 405:
+        return QNetworkReply::ContentOperationNotPermittedError;
+    case 407:
+        return QNetworkReply::ProxyAuthenticationRequiredError;
+    case 409:
+        return QNetworkReply::ContentConflictError;
+    case 410:
+        return QNetworkReply::ContentGoneError;
+    case 500:
+        return QNetworkReply::InternalServerError;
+    case 501:
+        return QNetworkReply::OperationNotImplementedError;
+    case 503:
+        return QNetworkReply::ServiceUnavailableError;
+    default:
+        break;
+    }
+    if (status >= 400 && status < 500) {
+        return QNetworkReply::UnknownContentError;
+    }
+    if (status >= 500 && status < 600) {
+        return QNetworkReply::UnknownServerError;
+    }
+    return QNetworkReply::NoError;
+}
+
 ScriptedNetworkReply::ScriptedNetworkReply(
     const QNetworkRequest &request,
     QNetworkAccessManager::Operation operation,
@@ -61,6 +99,10 @@ void ScriptedNetworkReply::complete() {
     if (m_terminal) {
         return;
     }
+    if (m_response.statusCode >= 400 && m_response.statusCode < 600) {
+        finishRefused();
+        return;
+    }
     if (m_response.networkError != QNetworkReply::NoError) {
         finishWithError(
             m_response.networkError,
@@ -74,6 +116,32 @@ void ScriptedNetworkReply::complete() {
     if (!m_response.body.isEmpty()) {
         emit readyRead();
     }
+    emit finished();
+}
+
+// An answer the server refused: as real Qt, the error of its status is set and the body can still
+// be read (both proven against real Qt). The message is this script's own and is not proven to
+// be Qt's (Qt is thought to put the status's reason phrase where this puts its number); nothing in
+// the client reads it.
+void ScriptedNetworkReply::finishRefused() {
+    m_terminal = true;
+    const QNetworkReply::NetworkError code =
+        m_response.networkError != QNetworkReply::NoError
+            ? m_response.networkError
+            : scriptedErrorForHttpStatus(m_response.statusCode);
+    const QString message =
+        !m_response.errorString.isEmpty()
+            ? m_response.errorString
+            : QStringLiteral("Error transferring %1 - server replied: %2")
+                  .arg(url().toString())
+                  .arg(m_response.statusCode);
+    setError(code, message);
+    setFinished(true);
+    emit metaDataChanged();
+    if (!m_response.body.isEmpty()) {
+        emit readyRead();
+    }
+    emit errorOccurred(code);
     emit finished();
 }
 

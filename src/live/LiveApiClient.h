@@ -142,6 +142,10 @@ signals:
                     const QString &sessionId);
   void adminResponseReceived(quint64 requestId, quint64 generation,
                              const QString &operation, const QVariant &data);
+  // error is { code, message, retryable } and, when the server sent them, retryAfterSeconds and
+  // providerId. An answer in Live's own form that the client could not read comes as
+  // LIVE_CLIENT_UNKNOWN_ANSWER, marked as worth trying again as a network fault is, with status,
+  // serverCode and serverMessage as well.
   void requestFailed(quint64 requestId, quint64 generation,
                      const QString &endpoint, const QVariantMap &error);
   void requestCancelled(quint64 requestId, quint64 generation);

@@ -10,7 +10,9 @@ import QtQuick.Controls
 // from the button's left edge, growing to the right, where the button stands at the left of a
 // page; `keyboardBack` gives the button the keyboard whenever its menu closes, also after the
 // pointer. Left as they are, the menu opens from the button's right edge and only someone
-// working from the keyboard is put back on the button.
+// working from the keyboard is put back on the button. A menu opened and closed with the pointer
+// alone leaves the button holding the keyboard the way a click does, with no ring drawn; a key
+// used on the button or in its menu draws the ring again.
 Item {
     id: root
     property var options: []
@@ -56,13 +58,21 @@ Item {
         return out
     }
     property bool hadKeyboard: false      // the button had the keyboard when its menu opened
+    // True from a menu opened with the pointer until a key is used on the button or in the menu,
+    // or the keyboard leaves the button: while it is true the ring is not drawn.
+    property bool pointerOnly: false
+    property bool openingByPointer: false
+    readonly property bool ringShown: activeFocus && !open && !pointerOnly
     function openMenu() {
+        var byPointer = openingByPointer
+        openingByPointer = false
         if (live && options.length > 0) {
             hadKeyboard = activeFocus
             panel.hoveredIndex = current
             var window = root.Window.window
             menu.fitsBelow = !window || root.mapToItem(null, 0, 0).y + menu.below + panel.implicitHeight <= window.height - 8
             menu.open()
+            pointerOnly = byPointer
         }
     }
     function closeMenu() { menu.close() }
@@ -78,10 +88,13 @@ Item {
     Keys.onReturnPressed: openMenu()
     Keys.onEnterPressed: openMenu()
     Keys.onDownPressed: openMenu()
+    Keys.onPressed: function(event) { root.pointerOnly = false; event.accepted = false }
+    onActiveFocusChanged: if (!activeFocus && !menu.visible) pointerOnly = false
 
     FontMetrics { id: shownMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fsControl; font.weight: Font.Medium }
     Rectangle {
-        visible: root.activeFocus && !root.open
+        objectName: "selectRing"
+        visible: root.ringShown
         anchors.fill: parent; anchors.margins: -3; radius: Tokens.rControl + 3
         color: "transparent"; border.width: 3; border.color: Qt.rgba(0.04, 0.52, 1.0, 0.6)
     }
@@ -131,7 +144,14 @@ Item {
         // press) it would let that same press through to whatever was under the pointer.
         closePolicy: Popup.CloseOnEscape
         // Someone working from the keyboard is put back on the button, not left nowhere.
-        onClosed: if (root.hadKeyboard || root.keyboardBack) root.forceActiveFocus()
+        // Left without the keyboard, the button draws its ring when the keyboard reaches it later.
+        onClosed: {
+            if (root.hadKeyboard || root.keyboardBack) {
+                root.forceActiveFocus()
+            } else {
+                root.pointerOnly = false
+            }
+        }
         Overlay.modal: PressShield {}
         // A release that ends a press on a greyed option chose nothing, and leaves the menu open.
         Overlay.onReleased: if (!panel.greyedHeld) menu.close()
@@ -146,6 +166,14 @@ Item {
             notes: root.notes
             disabledRows: root.disabledRows
             index: root.current
+            // a key used in the menu draws the ring when the menu closes; the menu's own handling
+            // of each key is unchanged
+            Keys.onUpPressed: root.pointerOnly = false
+            Keys.onDownPressed: root.pointerOnly = false
+            Keys.onReturnPressed: root.pointerOnly = false
+            Keys.onEnterPressed: root.pointerOnly = false
+            Keys.onSpacePressed: root.pointerOnly = false
+            Keys.onPressed: function(event) { root.pointerOnly = false; event.accepted = false }
             onPicked: function(i) {
                 var wanted = root.optionValue(root.options[i])
                 menu.close()
@@ -156,5 +184,5 @@ Item {
         }
     }
     HoverHandler { id: hover; enabled: root.enabled; cursorShape: root.live ? Qt.PointingHandCursor : Qt.ArrowCursor }
-    TapHandler { id: tap; enabled: root.live; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.open ? root.closeMenu() : root.openMenu() }
+    TapHandler { id: tap; enabled: root.live; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { if (root.open) { root.closeMenu() } else { root.openingByPointer = true; root.openMenu() } } }
 }

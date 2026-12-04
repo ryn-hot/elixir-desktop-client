@@ -279,19 +279,39 @@ TestCase {
         compare(Object.keys(failure.error).sort().join(","), "code,message,retryable")
         compare(failure.error.retryable, true)
         verify(!Array.isArray(failure.error) && failure.error.code === failure.error.code)
-        // The server's own words come with its notes; a code the client does not know comes as
-        // the client's own network failure, with the answer's status.
+        // The server's own words come with its notes; a code the client does not know, in Live's
+        // own form, comes as the client's answer it does not understand: six keys, marked worth
+        // trying again whatever the server said, with the status and the server's own code and
+        // words kept beside them.
         var limited = live.browseCatalogs(start)
         live.fail(limited, live.rateLimited(30))
         var unknown = live.browseCatalogs(start)
         live.fail(unknown, live.serverError("LIVE_SOMETHING_NEW", "Something new.", false, { status: 418 }))
         var needs = live.browseCatalogItems(live.ids.nightSports, "late", ({}), "", 40, start)
         live.fail(needs, live.accountRequired(live.ids.nightSports))
+        // A refusal not in Live's form: Qt reports an error for every status of 400 and over, so
+        // the client says it could not complete the request; only below 400 does it name the
+        // status.
+        var proxied = live.browseCatalogs(start)
+        live.fail(proxied, live.refusedWithStatus(502))
+        var redirected = live.browseCatalogs(start)
+        live.fail(redirected, live.refusedWithStatus(302))
         live.turn()
         compare(failureOf(limited).error.retryAfterSeconds, 30)
-        compare(failureOf(unknown).error.code, "LIVE_CLIENT_NETWORK")
-        compare(failureOf(unknown).error.message, "The Live request failed with HTTP 418.")
+        compare(Object.keys(failureOf(unknown).error).sort().join(","),
+                "code,message,retryable,serverCode,serverMessage,status")
+        compare(failureOf(unknown).error.code, "LIVE_CLIENT_UNKNOWN_ANSWER")
+        compare(failureOf(unknown).error.message, "The server answered in a way Elixir doesn't understand.")
         compare(failureOf(unknown).error.retryable, true)
+        compare(failureOf(unknown).error.status, 418)
+        compare(failureOf(unknown).error.serverCode, "LIVE_SOMETHING_NEW")
+        compare(failureOf(unknown).error.serverMessage, "Something new.")
+        compare(failureOf(proxied).error.code, "LIVE_CLIENT_NETWORK")
+        compare(failureOf(proxied).error.message, "The Live request could not be completed.")
+        compare(failureOf(proxied).error.retryable, true)
+        compare(failureOf(redirected).error.code, "LIVE_CLIENT_NETWORK")
+        compare(failureOf(redirected).error.message, "The Live request failed with HTTP 302.")
+        compare(failureOf(redirected).error.retryable, true)
         compare(failureOf(needs).error.providerId, live.ids.nightSports)
         compare(failureOf(needs).endpoint.indexOf("/api/v1/live/catalogs/" + live.ids.nightSports + "/late/items"), 0)
         // A failure given and then cancelled before its turn is a cancellation, never a failure.
@@ -409,6 +429,109 @@ TestCase {
         compare(live.outIds().length, 0)
     }
 
+    // The real client can refuse a request inside the very call that sends it, before the call
+    // returns its number: a line of requests waiting for a renewed sign-in that is full, a server
+    // address it cannot use, a sign-in it cannot renew. A renewal that fails at once can also
+    // cancel everything inside the call. The switch is off unless a test sets it.
+    function test_a_refusal_inside_the_call_only_when_switched_on() {
+        make()
+        compare(live.refuseInside, null, "off by default")
+        var plain = live.browseProviders(start)
+        compare(log.length, 0, "nothing is told inside the call by default")
+        verify(live.isOut(plain))
+
+        live.refuseInside = live.authQueueFull()
+        log = []
+        var seenInside = []
+        var inCall = true
+        live.requestFailed.connect(function(id, generation, endpoint, error) {
+            if (inCall) {
+                seenInside.push(id)
+            }
+        })
+        inCall = true
+        var refused = live.browseCatalogs(start + 1)
+        inCall = false
+        compare(seenInside, [refused], "told inside the call, under the number the call then returns")
+        compare(log.join("|"), "failed " + refused + " LIVE_CLIENT_AUTH_QUEUE_FULL")
+        var told = failureOf(refused)
+        compare(told.generation, start + 1)
+        compare(told.endpoint, "/api/v1/live/catalogs")
+        compare(told.error.message, "Too many Live requests are waiting for authentication.")
+        compare(told.error.retryable, true)
+        verify(!live.isOut(refused))
+        compare(live.lastSent("catalogs").wire, false, "nothing reached the server")
+        compare(live.lastSent("catalogs").inside, true)
+        verify(!live.answer(refused, live.sampleCatalogs()), "never an answer after it")
+        verify(!live.fail(refused, live.noAnswer()))
+        live.turn()
+        compare(only("failed " + refused).length, 1, "told once")
+
+        // Only the kinds named, when some are.
+        live.refuseInside = live.baseUrlInvalid()
+        live.refuseInsideKinds = ["item"]
+        log = []
+        var page = live.browseCatalogItems(live.ids.localChannels, "sports", ({}), "", 40, start)
+        compare(log.length, 0, "a page is sent as usual")
+        verify(live.isOut(page))
+        var item = live.browseItem(live.ids.localChannels, "standin-item-0000000001", start)
+        compare(log.join("|"), "failed " + item + " LIVE_CLIENT_BASE_URL_INVALID")
+        compare(failureOf(item).error.message, "The server URL is invalid.")
+        compare(failureOf(item).error.retryable, false)
+
+        // Bad input still fails a turn later, as the C++ (nothing is sent for it).
+        log = []
+        live.refuseInsideKinds = []
+        var bad = live.browseItem("not-a-uuid", "standin-item-0000000001", start)
+        compare(log.length, 0)
+        live.turn()
+        compare(failureOf(bad).error.code, "LIVE_CLIENT_INVALID_REQUEST")
+
+        // A cancellation inside the call: told once, with its generation; nothing after it.
+        live.refuseInside = "cancel"
+        log = []
+        var cut = live.browseProviders(start + 2)
+        compare(log.join("|"), "cancelled " + cut + " " + (start + 2))
+        verify(!live.isOut(cut))
+        verify(!live.answer(cut, live.sampleProviders()))
+        live.turn()
+        compare(log.length, 1)
+
+        live.refuseInside = null
+        log = []
+        var again = live.browseProviders(start)
+        compare(log.length, 0, "off again")
+        verify(live.isOut(again))
+    }
+
+    // The client's map for a refusal it cannot take as Live's own: a blank code, or any code with
+    // a status below 400, is the client's network failure, as LiveApiClient's complete() and
+    // unreadRefusal() decide.
+    function test_the_failure_map_is_the_clients_for_a_blank_code_and_a_status_below_400() {
+        make()
+        var blank = live.browseCatalogs(start)
+        live.fail(blank, live.serverError("", "Nothing.", false, { status: 503 }))
+        var spaces = live.browseCatalogs(start)
+        live.fail(spaces, live.serverError("   ", "Nothing.", false))
+        var blankLow = live.browseCatalogs(start)
+        live.fail(blankLow, live.serverError("", "Nothing.", false, { status: 302 }))
+        var unknownLow = live.browseCatalogs(start)
+        live.fail(unknownLow, live.serverError("LIVE_SOMETHING_NEW", "Something new.", false, { status: 302 }))
+        var unknownHigh = live.browseCatalogs(start)
+        live.fail(unknownHigh, live.unknownTo(409))
+        live.turn()
+        var network = { code: "LIVE_CLIENT_NETWORK", message: "The Live request could not be completed.", retryable: true }
+        compare(JSON.stringify(failureOf(blank).error), JSON.stringify(network), "a blank code")
+        compare(JSON.stringify(failureOf(spaces).error), JSON.stringify(network), "a code of spaces, no status given")
+        compare(JSON.stringify(failureOf(blankLow).error),
+                JSON.stringify({ code: "LIVE_CLIENT_NETWORK", message: "The Live request failed with HTTP 302.", retryable: true }))
+        compare(JSON.stringify(failureOf(unknownLow).error),
+                JSON.stringify({ code: "LIVE_CLIENT_NETWORK", message: "The Live request failed with HTTP 302.", retryable: true }),
+                "a code it does not know below 400 is not read as Live's own")
+        compare(failureOf(unknownHigh).error.code, "LIVE_CLIENT_UNKNOWN_ANSWER", "as before from 400 up")
+        compare(failureOf(unknownHigh).error.status, 409)
+    }
+
     function test_context_change_cancels_everything_then_tells() {
         make()
         var a = live.browseProviders(start)
@@ -465,6 +588,17 @@ TestCase {
         var c = live.browseProviders(start)
         live.turn()
         compare(failureOf(c).error.code, "LIVE_AUTH_REQUIRED")
+    }
+
+    // The C++ cancels everything when the account tells that its sign-in ran out, whatever else
+    // that signal comes with.
+    function test_a_sign_in_that_ran_out_cancels_everything() {
+        make("follow")
+        var a = live.browseProviders(start)
+        var b = live.browseCatalogs(start)
+        account.authExpired("Session expired. Please sign in again.")
+        compare(only("cancelled ").length, 2, log.join("|"))
+        verify(!live.isOut(a) && !live.isOut(b))
     }
 
     function test_the_account_drives_the_client() {

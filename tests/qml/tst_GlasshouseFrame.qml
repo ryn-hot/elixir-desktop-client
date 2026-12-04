@@ -218,6 +218,36 @@ TestCase {
                                                   shown: stackView ? stackView.visible : false }])
                 return testCase.rowAnswer
             }
+            // The keeper of Live TV set-up's notes the page owns and hands to set-up.
+            readonly property QtObject liveSetupKeeper: QtObject { objectName: "liveSetupKeeperStandIn" }
+            // The times the page came into sight: a page that comes into sight reads.
+            property int shownTimes: 0
+            onVisibleChanged: if (visible) shownTimes += 1
+        }
+    }
+    // Live TV set-up, by its name and by what the frame hands it and asks of it.
+    Component {
+        id: liveSetupStandIn
+        Page {
+            id: setup
+            objectName: "liveSetupPage"
+            property string group: ""
+            property var keeper: null
+            // The groups asked for, and for each whether the page was in sight at that moment.
+            property var shown: []
+            property var inSightAtShow: []
+            function inSight() {
+                for (var item = setup; item !== null; item = item.parent) {
+                    if (!item.visible) {
+                        return false
+                    }
+                }
+                return setup.Window.window !== null
+            }
+            function showGroup(g) {
+                shown = shown.concat([g])
+                inSightAtShow = inSightAtShow.concat([inSight()])
+            }
         }
     }
     // What the stand-in Settings page answers when a row is asked for: false, as the real page
@@ -348,7 +378,8 @@ TestCase {
     readonly property var standIns: ({
         "connect": connectPage, "setup": setupPage, "library": libraryPage, "live": livePage,
         "find_media": findPage, "acquisition": downloadsPage, "extensions": addonsPage,
-        "settings": settingsPage, "player": playerPage, "addon": controlPage, "store": storePage
+        "settings": settingsPage, "player": playerPage, "addon": controlPage, "store": storePage,
+        "liveSetup": liveSetupStandIn
     })
 
     Component {
@@ -5413,5 +5444,297 @@ TestCase {
         frame.open("home")
         compare(frame.current, "home")
         tryCompare(testWindow, "activeFocusItem", probe)
+    }
+
+    // ---- Live TV set-up, over Settings ----
+
+    // A place's stack seen from outside: the object names of its pages, bottom to top.
+    function placePages(frame, id) {
+        var stack = frame.stacks[id]
+        var names = []
+        for (var i = 0; stack && i < stack.depth; ++i) {
+            var page = stack.get(i, StackView.DontLoad)
+            names.push(page ? String(page.objectName) : "")
+        }
+        return names.join(",")
+    }
+
+    // Asked for from another place: the Settings place opens with its first page and set-up over
+    // it, in one step, the Settings page never in sight on the way (it reads when it comes into
+    // sight); set-up is shown at the group asked, in sight. Back leads to Settings, then to where
+    // the person was. Then the same with Settings already made and a page left over it.
+    function test_live_setup_opens_over_settings_from_elsewhere_and_never_shows_the_settings_page_read() {
+        var frame = withRebuiltSettings()
+        var home = frame.topItem
+        verify(frame.openLiveSetup("who"))
+        compare(frame.current, "settings")
+        compare(placePages(frame, "settings"), "destinationBase,settingsPage,liveSetupPage")
+        var stack = frame.navigationStack
+        var settings = stack.get(1, StackView.DontLoad)
+        var page = frame.topItem
+        compare(page.objectName, "liveSetupPage")
+        verify(page.stackView === stack, "set-up was not handed its own stack")
+        compare(page.group, "who")
+        compare(JSON.stringify(page.shown), JSON.stringify(["who"]))
+        compare(JSON.stringify(page.inSightAtShow), JSON.stringify([true]))
+        compare(settings.shownTimes, 0, "the Settings page came into sight on the way")
+        settle(frame)
+        compare(settings.shownTimes, 0, "the Settings page came into sight")
+        verify(!settings.visible)
+        compare(frame.lit, "settings")
+
+        var back = child(frame, "glasshouseBack")
+        mouseClick(back)
+        settle(frame)
+        compare(frame.topName, "settingsPage")
+        verify(frame.topItem === settings, "the Settings page was built again")
+        mouseClick(back)
+        tryCompare(frame, "current", "home")
+        settle(frame)
+        verify(frame.topItem === home)
+
+        // Settings made, a page left over it, the person elsewhere.
+        frame.open("settings")
+        settle(frame)
+        stack = frame.navigationStack
+        settings = frame.topItem
+        stack.push(countedDeepPage, { stackView: stack })
+        settle(frame)
+        var deep = frame.topItem
+        frame.open("home")
+        settle(frame)
+        deep.shownTimes = 0
+        var before = settings.shownTimes
+        verify(frame.openLiveSetup("keys"))
+        compare(frame.current, "settings")
+        compare(placePages(frame, "settings"), "destinationBase,settingsPage,liveSetupPage")
+        verify(stack.get(1, StackView.DontLoad) === settings, "the Settings page was built again")
+        compare(JSON.stringify(frame.topItem.shown), JSON.stringify(["keys"]))
+        compare(JSON.stringify(frame.topItem.inSightAtShow), JSON.stringify([true]))
+        settle(frame)
+        compare(deep.shownTimes, 0, "the page over Settings came into sight on the way")
+        compare(settings.shownTimes, before, "the Settings page came into sight on the way")
+    }
+
+    // Settings in sight at its first page: set-up slides in over it, shown at its group at once,
+    // and takes the keyboard at once, so no key reaches the Settings page under it while it slides.
+    function test_live_setup_in_settings_slides_over_its_first_page() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = withRebuiltSettings()
+        frame.open("settings")
+        settle(frame)
+        var stack = frame.navigationStack
+        var settings = frame.topItem
+        var probe = probeIn(settings)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+
+        verify(frame.openLiveSetup("protect"))
+        verify(stack.busy, "set-up was put on without its slide")
+        var page = frame.topItem
+        compare(page.objectName, "liveSetupPage")
+        compare(JSON.stringify(page.shown), JSON.stringify(["protect"]))
+        compare(JSON.stringify(page.inSightAtShow), JSON.stringify([true]))
+        compare(testWindow.activeFocusItem, page, "the keyboard stayed under the page sliding in")
+        settle(frame)
+        compare(stack.depth, 3)
+        verify(stack.get(1, StackView.DontLoad) === settings)
+        verify(page.stackView === stack)
+        wait(50)
+        compare(testWindow.activeFocusItem, page)
+    }
+
+    // Set-up already over Settings: shown as it was left, at the group asked, from Settings and
+    // from elsewhere alike; never built again.
+    function test_live_setup_already_open_is_shown_at_the_group_asked() {
+        var frame = withRebuiltSettings()
+        verify(frame.openLiveSetup("sources"))
+        settle(frame)
+        var stack = frame.navigationStack
+        var page = frame.topItem
+        page.note = "scrolled to the third group"
+
+        verify(frame.openLiveSetup("watching"))
+        verify(frame.topItem === page, "set-up was built again")
+        compare(stack.depth, 3)
+        compare(JSON.stringify(page.shown), JSON.stringify(["sources", "watching"]))
+
+        frame.open("home")
+        settle(frame)
+        verify(frame.openLiveSetup("addresses"))
+        compare(frame.current, "settings")
+        verify(frame.topItem === page, "set-up was built again")
+        compare(page.note, "scrolled to the third group")
+        compare(stack.depth, 3)
+        compare(JSON.stringify(page.shown), JSON.stringify(["sources", "watching", "addresses"]))
+        compare(JSON.stringify(page.inSightAtShow), JSON.stringify([true, true, true]))
+        compare(page.group, "sources", "what the page was made with is not changed")
+    }
+
+    // Settings in sight with another page over it: that page is swapped for set-up in one step,
+    // over the same Settings page; Back leads to that page.
+    function test_live_setup_replaces_a_page_over_settings() {
+        var frame = withRebuiltSettings()
+        frame.open("settings")
+        settle(frame)
+        var stack = frame.navigationStack
+        var settings = frame.topItem
+        stack.push(advancedPage, { stackView: stack })
+        settle(frame)
+        compare(stack.depth, 3)
+
+        verify(frame.openLiveSetup("who"))
+        verify(!stack.busy, "the swap was not in one step")
+        compare(placePages(frame, "settings"), "destinationBase,settingsPage,liveSetupPage")
+        verify(stack.get(1, StackView.DontLoad) === settings, "the Settings page was built again")
+        var page = frame.topItem
+        verify(page.stackView === stack)
+        compare(JSON.stringify(page.shown), JSON.stringify(["who"]))
+        mouseClick(child(frame, "glasshouseBack"))
+        settle(frame)
+        verify(frame.topItem === settings)
+    }
+
+    // Signed out, set-up asked for does what the Settings entry does: the sign-in page, and false.
+    // Signed out inside Settings with a kept sign-in still asked for, the person stays where they
+    // are and nothing is put over Settings.
+    function test_live_setup_asked_for_while_signed_out_shows_the_sign_in_page() {
+        var frame = frameOnHome()
+        frame.open("settings")
+        settle(frame)
+        var settings = frame.topItem
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = true
+        verify(!frame.openLiveSetup("protect"))
+        wait(50)
+        verify(frame.topItem === settings)
+        compare(placePages(frame, "settings").indexOf("liveSetupPage"), -1)
+        apiClient.authToken = "token-again"
+        settle(frame)
+
+        frame.open("home")
+        settle(frame)
+        apiClient.authToken = ""
+        apiClient.hasRefreshToken = false
+        verify(!frame.openLiveSetup("protect"))
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.current, "home")
+        compare(Object.keys(frame.stacks).length, 1)
+    }
+
+    // After the road the keyboard is on set-up, a moment later as well; Back leads to the
+    // Settings page, and a second Back to where the person was.
+    function test_live_setup_takes_the_keyboard_and_back_leads_to_settings() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = withRebuiltSettings()
+        var home = frame.topItem
+        home.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", home)
+        verify(frame.openLiveSetup("protect"))
+        var page = frame.topItem
+        compare(testWindow.activeFocusItem, page)
+        settle(frame)
+        wait(50)
+        compare(testWindow.activeFocusItem, page, "the frame moved the keyboard off set-up")
+
+        var back = child(frame, "glasshouseBack")
+        mouseClick(back)
+        settle(frame)
+        compare(frame.topName, "settingsPage")
+        compare(frame.navigationStack.depth, 2)
+        mouseClick(back)
+        tryCompare(frame, "current", "home")
+        settle(frame)
+        verify(frame.topItem === home)
+    }
+
+    // The road changes the place: the keyboard is taken out of the place left at once, and set-up
+    // holds it; back in the place left, its control has it again, the way it had it; and in
+    // Settings again, set-up has it.
+    function test_live_setup_from_another_place_leaves_no_keyboard_there() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        var frame = withRebuiltSettings()
+        var home = frame.navigationStack
+        var probe = probeIn(frame.topItem)
+        probe.forceActiveFocus()
+        tryCompare(testWindow, "activeFocusItem", probe)
+
+        verify(frame.openLiveSetup("who"))
+        var page = frame.topItem
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard stayed in the place left")
+        verify(keyboardOnlyInSight(frame), "a place out of sight holds the keyboard")
+        compare(testWindow.activeFocusItem, page)
+        verify(home.keyboardTakenFrom === probe, "the frame did not remember the control it took the keyboard from")
+        settle(frame)
+        wait(50)
+        verify(!within(testWindow.activeFocusItem, home), "the keyboard went back into the place left")
+        compare(testWindow.activeFocusItem, page, "the frame's later calls moved the keyboard off set-up")
+
+        mouseClick(child(frame, "navigation_home"))
+        settle(frame)
+        tryCompare(testWindow, "activeFocusItem", probe)
+        mouseClick(child(frame, "navigation_settings"))
+        settle(frame)
+        compare(frame.topItem, page)
+        tryCompare(testWindow, "activeFocusItem", page)
+    }
+
+    // Set-up is handed the keeper the Settings page owns, on every road: from elsewhere, over the
+    // Settings page in sight, and in place of a page over it. A Settings page with no keeper
+    // hands none.
+    function test_live_setup_hands_the_page_the_settings_keeper() {
+        failOnWarning(/./)
+        var frame = withRebuiltSettings()
+        verify(frame.openLiveSetup(""))
+        settle(frame)
+        var stack = frame.navigationStack
+        var settings = stack.get(1, StackView.DontLoad)
+        var keeper = settings.liveSetupKeeper
+        verify(keeper !== null && keeper !== undefined)
+        verify(frame.topItem.keeper === keeper, "from elsewhere")
+        verify(frame.settingsKeeper(stack) === keeper)
+
+        mouseClick(child(frame, "glasshouseBack"))
+        settle(frame)
+        verify(frame.openLiveSetup("who"))
+        settle(frame)
+        verify(frame.topItem.keeper === keeper, "over the Settings page in sight")
+
+        mouseClick(child(frame, "glasshouseBack"))
+        settle(frame)
+        stack.push(advancedPage, { stackView: stack })
+        settle(frame)
+        verify(frame.openLiveSetup("who"))
+        settle(frame)
+        verify(frame.topItem.keeper === keeper, "in place of a page over Settings")
+
+        var plain = frameOnHome()
+        verify(plain.openLiveSetup("who"))
+        settle(plain)
+        compare(plain.topItem.objectName, "liveSetupPage")
+        verify(plain.topItem.keeper === null, "a keeper from a Settings page that has none")
+    }
+
+    // A group set-up does not have opens it at its top; each of the six is handed as it is.
+    function test_an_unknown_group_opens_the_top() {
+        var frame = withRebuiltSettings()
+        verify(frame.openLiveSetup("nonsense"))
+        settle(frame)
+        var page = frame.topItem
+        compare(page.group, "")
+        verify(frame.openLiveSetup())
+        verify(frame.openLiveSetup(null))
+        verify(frame.openLiveSetup("Protect"))
+        verify(frame.openLiveSetup(7))
+        var groups = ["sources", "who", "watching", "protect", "addresses", "keys", ""]
+        for (var i = 0; i < groups.length; ++i) {
+            verify(frame.openLiveSetup(groups[i]))
+        }
+        verify(frame.topItem === page)
+        compare(JSON.stringify(page.shown),
+                JSON.stringify(["", "", "", "", ""].concat(groups)))
     }
 }

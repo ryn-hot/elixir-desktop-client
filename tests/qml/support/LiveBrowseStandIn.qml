@@ -9,9 +9,19 @@ import QtQuick
 //   - every call returns a new request number at once, never 0, and answers NOTHING until the
 //     test says so (enqueue). An answer comes only on browseAnswered, with its own number and
 //     generation; never on the four older answer signals, which this stand-in does not have.
-//   - a failure never comes inside the call that makes it: the C++ posts it (or the reply
-//     finishes later). Here a failure the test gives comes one turn later (turn(), wait(0),
-//     tryVerify). A number gets an answer or a failure or a cancellation, never two of them.
+//   - a failure the test gives comes one turn later (turn(), wait(0), tryVerify): the C++ posts
+//     most of its own (or the reply finishes later). A number gets an answer or a failure or a
+//     cancellation, never two of them.
+//   - but the C++ can also refuse a request INSIDE the call that sends it, before the call
+//     returns its number: a line of requests waiting for a renewed sign-in that is full
+//     (queueForAuthRefresh: LIVE_CLIENT_AUTH_QUEUE_FULL), a sign-in it cannot renew
+//     (LIVE_AUTH_REQUIRED "The Live session cannot be refreshed."), a server address it cannot use
+//     (dispatch: LIVE_CLIENT_BASE_URL_INVALID, LIVE_CLIENT_ENDPOINT_INVALID); and a renewal that
+//     fails at once can cancel everything inside the call. Off by default: with refuseInside set
+//     to an error map (authQueueFull(), cannotRenew(), baseUrlInvalid(), endpointInvalid()) every
+//     call that would go on the wire is refused inside itself with that map; with "cancel" it is
+//     cancelled inside itself. refuseInsideKinds, when not empty, names the only kinds refused so.
+//     Such a call is noted with wire false and inside true. Bad input still fails a turn later.
 //   - bad input (a provider id that is not a UUID, a list or filter id the client refuses, more
 //     than 12 filters, a filter value that is not a string, a bool or a list of strings, a value
 //     over 512 characters, a list over 200 values, a place for "more" over 2048 characters, a
@@ -36,10 +46,19 @@ import QtQuick
 //     request asked for between the two is cancelled by the second. Nothing when nobody is
 //     signed in.
 //   - a refusal in Live's own form with a code the client knows comes with the server's map
-//     (code, message, retryable, and retryAfterSeconds and providerId only when sent); a code it
-//     does not know comes as its own LIVE_CLIENT_NETWORK "The Live request failed with HTTP <n>.",
-//     retryable (complete). An answer the client cannot read is refused whole, with
-//     LIVE_CLIENT_CONTRACT_INVALID and the JSON path as its message (the parsers of LiveTypes).
+//     (code, message, retryable, and retryAfterSeconds and providerId only when sent). One in
+//     Live's own form with a code it does not know and a status of 400 or more comes as an
+//     answer it does not understand,
+//     exactly six keys: LIVE_CLIENT_UNKNOWN_ANSWER, "The server answered in a way Elixir doesn't
+//     understand.", retryable true whatever the server said, the status (500 when the test gives
+//     none), and the server's own code (trimmed, at most 128 characters) and words (trimmed, at
+//     most 512) for the details only (complete). A blank code, or a code it does not know with a
+//     status below 400, is no refusal in Live's form to the client. A refusal NOT in Live's form
+//     (a proxy's page, an empty 502) is the client's LIVE_CLIENT_NETWORK "The Live request could not be completed.",
+//     retryable: Qt reports an error for every status of 400 and over, so "The Live request
+//     failed with HTTP <n>." is reached only by a status below 400 (refusedWithStatus). An answer
+//     the client cannot read is refused whole, with LIVE_CLIENT_CONTRACT_INVALID and the JSON
+//     path as its message (the parsers of LiveTypes).
 //   - the server seals a programme's key, its pictures' ids and its pictures' keys anew at
 //     every answer, so nothing it sends stays the same from read to read. With freshKeys (on by
 //     default) every answer here is handed out with new keys and ids; seal(item) does the same
@@ -71,8 +90,8 @@ import QtQuick
 //                                 cursor !== "". Times may be given as Dates or milliseconds.
 //     fail(id, error)             requestFailed(id, generation, endpoint, error) one turn later;
 //                                 error { code, message, retryable, retryAfterSeconds?,
-//                                 providerId?, status? }: `status` only decides the words of a
-//                                 code the client does not know, and is not handed out.
+//                                 providerId?, status? }: `status` is handed out only with a
+//                                 code the client does not know (see above).
 //     answerLatest(kind, data) / failLatest(kind, error)   the newest request of a kind still out
 //     finishAborted(id)           an aborted reply finishes (with abortsFinishLater)
 //     turn()                      lets the waiting failures come now; returns how many came
@@ -83,11 +102,13 @@ import QtQuick
 // The failures the server sends, as error maps for fail(): serverError(code, message,
 // retryable, extra), switchedOff(), notAllowed(), unavailable(), timedOut(providerId),
 // accountRequired(providerId), runOut(), itemGone(providerId), rateLimited(seconds),
-// unknownTo(status); and the client's own: noAnswer(), refusedWithStatus(status).
+// unknownTo(status); and the client's own: noAnswer(), refusedWithStatus(status), and for
+// refuseInside authQueueFull(), cannotRenew(), baseUrlInvalid(), endpointInvalid().
 //
 // With `account` set to an account client (LiveAccountClient), the client follows it as the real
 // one follows apiClient: signedIn reads its sign-in; its signInEnding is told again here; its
-// sign-in becoming empty cancels everything; a change of its server, session, profile or rights
+// sign-in becoming empty, and its authExpired, cancel everything; a change of its server, session,
+// profile or rights
 // number (baseUrlChanged, sessionStateChanged) is a change of context. So a sign-out of the
 // account comes here in the same order as dropSignIn(): the account empties its sign-in, then its
 // session.
@@ -105,7 +126,8 @@ import QtQuick
 //   - The real client's request numbers are one counter for every Live request of the app (the
 //     classic model's and the player's too); here only these calls count.
 //   - There is no network and no time limit: the tests give every failure. A sign-in near its
-//     end (a request held while it is renewed) and a 401 retried after a renewal are not played.
+//     end (a request held while it is renewed) and a 401 retried after a renewal are not played;
+//     only their refusal inside the call is (refuseInside).
 //   - The order of listeners: the real client's own handlers of apiClient's signals were
 //     connected when the app started, before any page; here they are connected when `account`
 //     is set. With `account`, a change of the session's keys told in several signals is a
@@ -129,6 +151,9 @@ QtObject {
     property var account: null
     property bool freshKeys: true
     property bool abortsFinishLater: false
+    // null (off), an error map, or "cancel": see the head.
+    property var refuseInside: null
+    property var refuseInsideKinds: []
     property double now: Date.now()
     property var testCase: null
     property var failWith: null
@@ -219,21 +244,39 @@ QtObject {
         nextId += 1
         var id = nextId
         var refusedFor = inputError !== ""
-        var wire = !refusedFor && signedInNow()
+        var inside = !refusedFor && signedInNow() && refusesInside(kind)
+        var wire = !refusedFor && !inside && signedInNow()
         var failureEndpoint = refusedFor ? (kind === "item" ? "/api/v1/live/items" : "/api/v1/live/catalogs") : endpoint
         var request = { id: id, generation: generation, kind: kind, endpoint: failureEndpoint, wire: wire, state: "out" }
         requests[id] = request
-        var note = { id: id, generation: generation, kind: kind, endpoint: refusedFor ? "" : endpoint, wire: wire }
+        var note = { id: id, generation: generation, kind: kind, endpoint: refusedFor ? "" : endpoint, wire: wire,
+                     inside: inside }
         for (var name in extra) {
             note[name] = extra[name]
         }
         sent = sent.concat([note])
-        if (refusedFor) {
+        if (inside) {
+            // Told before the number is handed back, as the C++'s fail() inside enqueue/dispatch.
+            finish(request)
+            if (refuseInside === "cancel") {
+                requestCancelled(id, generation)
+            } else {
+                requestFailed(id, generation, failureEndpoint, foreign(failureMap(refuseInside)))
+            }
+        } else if (refusedFor) {
             later(id, { code: "LIVE_CLIENT_INVALID_REQUEST", message: inputError, retryable: false })
         } else if (!wire) {
             later(id, { code: "LIVE_AUTH_REQUIRED", message: "Sign in to browse Live content.", retryable: false })
         }
         return id
+    }
+
+    function refusesInside(kind) {
+        if (refuseInside === null || refuseInside === undefined) {
+            return false
+        }
+        var kinds = refuseInsideKinds
+        return kinds === null || kinds === undefined || kinds.length === 0 || kinds.indexOf(kind) >= 0
     }
 
     // endpointForCatalogPage, check by check, in its order.
@@ -416,15 +459,33 @@ QtObject {
     function finish(request) {
         request.state = "done"
     }
-    // The failure map as the client gives it: the server's own for a code it knows, else its
-    // own network failure with the answer's status. The client's own codes pass as given.
+    // The failure map as the client gives it (complete(), unreadRefusal()): the server's own for
+    // a code it knows, whatever the status; the client's own codes pass as given. For a code it
+    // does not know, in Live's own form: from a status of 400 up (500 when the test gives none),
+    // its answer it does not understand with the status and the server's own code and words kept
+    // beside it, marked worth trying again as the client marks it. A blank code (or one of
+    // spaces) is no code to the client, and a status below 400 is never read for one: both are
+    // its network failure, "could not be completed" from 400 up (Qt reports an error there) and
+    // "failed with HTTP <n>." below. A refusal that breaks another bound of the client's parse (a
+    // message over 256 characters, more than 50 errors) is not played: a test that needs it gives
+    // the map itself.
     function failureMap(error) {
         var given = (error !== null && typeof error === "object") ? error : ({})
         var code = text(given.code)
         var known = code.indexOf("LIVE_CLIENT_") === 0 || knownCodes.indexOf(code) >= 0
+        var status = typeof given.status === "number" ? Math.trunc(given.status) : 500
+        if (!known && (code.trim() === "" || status < 400)) {
+            return status < 400 ? refusedWithStatus(status) : noAnswer()
+        }
         if (!known) {
-            var status = typeof given.status === "number" ? given.status : 500
-            return { code: "LIVE_CLIENT_NETWORK", message: "The Live request failed with HTTP " + status + ".", retryable: true }
+            return {
+                code: "LIVE_CLIENT_UNKNOWN_ANSWER",
+                message: "The server answered in a way Elixir doesn't understand.",
+                retryable: true,
+                status: status,
+                serverCode: code.trim().slice(0, 128),
+                serverMessage: typeof given.message === "string" ? given.message.trim().slice(0, 512) : ""
+            }
         }
         var map = { code: code, message: text(given.message), retryable: given.retryable === true }
         if (typeof given.retryAfterSeconds === "number") {
@@ -461,6 +522,9 @@ QtObject {
         if (followed !== null) {
             followed.signInEnding.disconnect(root.relayEnding)
             followed.authTokenChanged.disconnect(root.tokenChanged)
+            if (followed.authExpired !== undefined) {
+                followed.authExpired.disconnect(root.cancelAll)
+            }
             followed.sessionStateChanged.disconnect(root.contextMaybeChanged)
             followed.baseUrlChanged.disconnect(root.contextMaybeChanged)
         }
@@ -471,6 +535,10 @@ QtObject {
         contextKey = keyOf(followed)
         followed.signInEnding.connect(root.relayEnding)
         followed.authTokenChanged.connect(root.tokenChanged)
+        // A sign-in that ran out cancels everything, as the C++ connects authExpired.
+        if (followed.authExpired !== undefined) {
+            followed.authExpired.connect(root.cancelAll)
+        }
         followed.sessionStateChanged.connect(root.contextMaybeChanged)
         followed.baseUrlChanged.connect(root.contextMaybeChanged)
     }
@@ -825,11 +893,23 @@ QtObject {
     }
     // An answer of the server in a code the client does not know.
     function unknownTo(status) { return serverError("LIVE_SOMETHING_NEW", "Something new.", false, { status: status === undefined ? 500 : status }) }
-    // The client's own: nothing answered in time, or a refusal not in Live's form.
+    // The client's own: nothing answered in time, or a refusal not in Live's form. Qt reports an
+    // error for every status of 400 and over, so only a status below 400 is named in the words.
     function noAnswer() { return { code: "LIVE_CLIENT_NETWORK", message: "The Live request could not be completed.", retryable: true } }
     function refusedWithStatus(status) {
+        if (typeof status === "number" && status >= 400) {
+            return noAnswer()
+        }
         return { code: "LIVE_CLIENT_NETWORK", message: "The Live request failed with HTTP " + status + ".", retryable: true }
     }
+    // The client's own refusals told inside the call (for refuseInside).
+    function authQueueFull() {
+        return { code: "LIVE_CLIENT_AUTH_QUEUE_FULL", message: "Too many Live requests are waiting for authentication.",
+                 retryable: true }
+    }
+    function cannotRenew() { return { code: "LIVE_AUTH_REQUIRED", message: "The Live session cannot be refreshed.", retryable: false } }
+    function baseUrlInvalid() { return { code: "LIVE_CLIENT_BASE_URL_INVALID", message: "The server URL is invalid.", retryable: false } }
+    function endpointInvalid() { return { code: "LIVE_CLIENT_ENDPOINT_INVALID", message: "The Live endpoint is invalid.", retryable: false } }
 
     // ---- the samples: the sample server's Live world, as plain data ----
     function at(seconds) { return now + seconds * 1000 }

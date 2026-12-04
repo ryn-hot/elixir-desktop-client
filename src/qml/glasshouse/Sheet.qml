@@ -28,8 +28,9 @@ Popup {
     property alias footer: foot.data
     property alias summary: still.data
     readonly property real innerWidth: width - 48
-    // How tall the content and the summary together may get before the content scrolls.
-    readonly property real room: parent ? Math.max(160, parent.height - 220) : 400
+    // How tall the content and the summary together may get before the content scrolls. A head
+    // grown for a long subtitle takes its growth from this room.
+    readonly property real room: parent ? Math.max(160, parent.height - 220 - head.grown) : 400
 
     // Where the keyboard was when this opened: it goes back there when this closes, so that
     // someone working from the keyboard is not left nowhere.
@@ -96,17 +97,23 @@ Popup {
         Accessible.name: root.title
         Item {
             id: head
-            width: parent.width; height: root.subtitle !== "" ? 78 : 60
+            // A subtitle of one line gives a head of 78; one that wraps (a long name in it) adds
+            // what its lines after the first take.
+            readonly property real grown: root.subtitle !== "" && subtitleText.lineCount > 1
+                                          ? Math.ceil(subtitleText.implicitHeight - subtitleText.implicitHeight / subtitleText.lineCount) : 0
+            width: parent.width; height: root.subtitle !== "" ? 78 + grown : 60
             Txt {
                 objectName: "sheetTitle"
                 x: 24; y: 20; width: parent.width - 24 - 52
                 text: root.title; font.pixelSize: Tokens.fsTitle3; font.weight: Font.Bold
             }
             Txt {
+                id: subtitleText
                 objectName: "sheetSubtitle"
                 visible: root.subtitle !== ""
                 x: 24; y: 46; width: parent.width - 48
                 text: root.subtitle; font.pixelSize: Tokens.fsControl; color: Tokens.text2
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere; elide: Text.ElideNone
             }
             IconBtn {
                 objectName: "sheetClose"

@@ -81,10 +81,23 @@ import QtQuick
 //     playback again and fails over; a network fault of a refresh replays the create; a refused
 //     manual change of picture replays the create ("refreshing") and the old picture comes back;
 //     LIVE_ACCOUNT_REQUIRED, LIVE_FAILOVER_EXHAUSTED, LIVE_SESSION_EXPIRED and
-//     LIVE_SESSION_NOT_FOUND end it. LIVE_CLEANUP_INCOMPLETE ("still clearing up") takes the
-//     roads of LIVE_CLIENT_NETWORK at all three places; only its code and words are its own.
+//     LIVE_SESSION_NOT_FOUND end it. LIVE_CLEANUP_INCOMPLETE ("still clearing up") and
+//     LIVE_CLIENT_UNKNOWN_ANSWER (an answer the client does not understand) take the roads of
+//     LIVE_CLIENT_NETWORK at all three places; only their codes and words are their own.
+//   - The codes it hears: only those of the client's closed list (LiveTypes) and the client's
+//     own LIVE_CLIENT_ codes. A code the server sends that the client does not know reaches the
+//     controller as LIVE_CLIENT_UNKNOWN_ANSWER, marked worth trying again; give that. A failure
+//     given with any other code is refused: its helper returns false and nothing is told.
 //   - Ends: every end is sent at once and kept until its own answer (at most eight kept); a
 //     second end is never dropped while a first is out; the kept ends go at the next start.
+//   - A create refused inside the call that sends it (refuseCreateInside, off by default): the
+//     Live client can refuse a request before the call returns its number (a line of requests
+//     waiting for a renewed sign-in that is full). start() keeps the create's number only after
+//     the call, so the controller does not hear such a refusal: it stays "creating_session" with
+//     nothing out, no code and no message, and no answer or later failure ever comes for that
+//     number. The refusal is told, inside start(), on liveClient.requestFailed with the create's
+//     number, generation and the endpoint "/api/v1/live/sessions", as the app's Live client tells
+//     it to everyone who listens.
 // What it does NOT imitate:
 //   - The server: every answer is the test's. A request is noted in `requests` ({ id, kind,
 //     generation, status, ... }); kinds "create", "heartbeat", "refresh", "failover", "session",
@@ -121,6 +134,12 @@ QtObject {
     property double nowMs: -1                    // the clock, when set
     property string serverBaseUrl: "https://server.example"
     property var reconnectDelaysMs: [1000, 2000, 4000, 8000, 15000]
+    // null (off), or the error map a create is refused with inside the call that sends it.
+    property var refuseCreateInside: null
+    // The Live client's one signal the refusal above is told on.
+    readonly property QtObject liveClient: QtObject {
+        signal requestFailed(double requestId, double generation, string endpoint, var error)
+    }
 
     // ---- the C++ face, read-only ----
     readonly property string state: d.state
@@ -247,9 +266,20 @@ QtObject {
         }
         retryPendingEnd()
         setState("creating_session")
-        d.m.createRequest = send("create", { providerId: d.m.providerId, itemKey: d.m.itemKey,
-                                             streamOptionKey: d.m.streamOptionKey, idempotencyKey: d.m.idempotencyKey,
-                                             replay: false })
+        var created = send("create", { providerId: d.m.providerId, itemKey: d.m.itemKey,
+                                       streamOptionKey: d.m.streamOptionKey, idempotencyKey: d.m.idempotencyKey,
+                                       replay: false })
+        if (refuseCreateInside !== null && refuseCreateInside !== undefined) {
+            // Refused inside the call, before its number is kept: the controller's handler finds
+            // no create of its own (createRequest is 0 here) and lets it go.
+            var refusal = copy(refuseCreateInside)
+            requests = requests.map(function(request) {
+                return request.id === created ? Object.assign({}, request, { status: "failed", inside: true }) : request
+            })
+            liveClient.requestFailed(created, d.m.generation, "/api/v1/live/sessions", refusal)
+            handleFailure(created, d.m.generation, refusal)
+        }
+        d.m.createRequest = created
     }
 
     function stop() {
@@ -433,7 +463,7 @@ QtObject {
             id = d.m.reconcileRequest
             kind = "replay"
         }
-        if (id === 0) {
+        if (id === 0 || refusedInside(id)) {
             return false
         }
         var request = settle(id, "answered")
@@ -445,7 +475,19 @@ QtObject {
         if (id === 0 && d.m.reconcileAction === "replayCreate") {
             id = d.m.reconcileRequest
         }
+        if (refusedInside(id)) {
+            return false
+        }
         return failRequest(id, code, message, retryable)
+    }
+    // A number refused inside its call: nothing more ever comes for it.
+    function refusedInside(id) {
+        for (var i = 0; i < requests.length; ++i) {
+            if (requests[i].id === id) {
+                return requests[i].inside === true
+            }
+        }
+        return false
     }
     // The heartbeat timer fires (sendHeartbeatNow's own rules decide whether one goes).
     function heartbeatFires() {
@@ -623,7 +665,7 @@ QtObject {
     }
     // From "refreshing": the refresh refused, the playback read again, a failover asked for.
     function toAnotherPicture() {
-        return failRecovery("LIVE_SOURCE_UNAVAILABLE", "", false) && answerSessionRead({}) && d.state === "switching_source"
+        return failRecovery("LIVE_STREAM_UNAVAILABLE", "", false) && answerSessionRead({}) && d.state === "switching_source"
     }
 
     // ---- what a test reads ----
@@ -1061,8 +1103,10 @@ QtObject {
         var code = text(e.code).slice(0, 128)
         var message = text(e.message).slice(0, 512)
         var retryable = toBool(e.retryable)
-        // "Still clearing up" takes the roads of a network fault; only its code and words differ.
+        // "Still clearing up" and an answer the client does not understand take the roads of a
+        // network fault; only their codes and words differ.
         var networkLike = code === "LIVE_CLIENT_NETWORK" || code === "LIVE_CLEANUP_INCOMPLETE"
+                          || code === "LIVE_CLIENT_UNKNOWN_ANSWER"
         if (d.m.endRequests[requestId] !== undefined) {
             var ended = d.m.endRequests[requestId]
             delete d.m.endRequests[requestId]
@@ -1401,8 +1445,27 @@ QtObject {
         }
         return false
     }
+    // The server's codes the client knows (the closed list of LiveTypes' parseErrors). Any
+    // other code from the server reaches the controller as LIVE_CLIENT_UNKNOWN_ANSWER.
+    readonly property var clientCodes: [
+        "LIVE_INVALID_REQUEST", "LIVE_CONTRACT_INVALID", "LIVE_AUTH_REQUIRED", "LIVE_CSRF_REQUIRED",
+        "LIVE_CAPABILITY_REQUIRED", "LIVE_PROVIDER_FORBIDDEN", "LIVE_PROVIDER_NOT_FOUND", "LIVE_ACCOUNT_REQUIRED",
+        "LIVE_PROVIDER_UNAVAILABLE", "LIVE_PROVIDER_TIMEOUT", "LIVE_ITEM_NOT_FOUND", "LIVE_STREAM_UNAVAILABLE",
+        "LIVE_STREAM_EXPIRED", "LIVE_PROTOCOL_UNSUPPORTED", "LIVE_EGRESS_REQUIRED", "LIVE_EGRESS_UNAVAILABLE",
+        "LIVE_RELAY_CAPACITY", "LIVE_REMUX_CAPACITY", "LIVE_RATE_LIMITED", "LIVE_SESSION_NOT_FOUND",
+        "LIVE_SESSION_EXPIRED", "LIVE_SESSION_FORBIDDEN", "LIVE_SESSION_CONFLICT", "LIVE_REVISION_CONFLICT",
+        "LIVE_DESTINATION_RULE_CONFLICT", "LIVE_IDEMPOTENCY_CONFLICT", "LIVE_UPSTREAM_REJECTED",
+        "LIVE_UPSTREAM_AUTH_FAILED", "LIVE_UPSTREAM_STALLED", "LIVE_FAILOVER_EXHAUSTED",
+        "LIVE_CONTROL_LEASE_UNAVAILABLE", "LIVE_INTERNAL_ERROR",
+        "LIVE_CLEANUP_INCOMPLETE", "LIVE_KEY_NOT_CONFIGURED", "LIVE_KEY_ROTATION_INCOMPLETE"
+    ]
+    function codeTheClientHands(code) {
+        var given = text(code)
+        return given.indexOf("LIVE_CLIENT_") === 0 || clientCodes.indexOf(given) >= 0
+    }
     function failRequest(id, code, message, retryable) {
         if (!id) return false
+        if (!codeTheClientHands(code)) return false
         var request = settle(id, "failed")
         if (!request) return false
         handleFailure(id, request.generation, { code: text(code), message: text(message), retryable: retryable === true })

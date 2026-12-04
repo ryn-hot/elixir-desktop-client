@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import ".."
 import "../addons"
+import "../live"
 
 // The Settings screen of the Glasshouse look: a short list of groups on the left, and the one
 // that is open on the right.
@@ -60,6 +61,9 @@ Item {
         "owner": signedIn && isOwner,
         "live": signedIn && has("live_manage"),
         "live-owner": signedIn && isOwner && has("live_manage") && has("settings_manage"),
+        // Live TV set-up has a part for whoever may manage Live TV, and one (its security keys)
+        // for whoever may manage the server's secrets.
+        "live-setup": signedIn && (has("live_manage") || has("secrets_manage")),
         "scan": signedIn && has("library_scan")
     })
     function can(who) { return allowed[who] === true }
@@ -119,6 +123,57 @@ Item {
     }
     onShowingChanged: askFacts()
     onAllowedChanged: askFacts()
+
+    // ---- Live TV set-up ----
+    // What the Settings place keeps of Live TV set-up while it lives: the word of the row "Protect
+    // Live TV", whether Live TV was found switched off, and the notes of who can watch. The set-up
+    // page is handed it.
+    readonly property alias liveSetupKeeper: liveSetupKeeper
+    LiveSetupKeeper { id: liveSetupKeeper }
+    // The set-up page's file; a test hands a stand-in.
+    property var liveSetupSource: Qt.resolvedUrl("../live/LiveSetupPage.qml")
+    // Opens Live TV set-up over this page, at one of its groups ("" for the top). The frame has
+    // the one road to it, which also brings the Settings place into sight; without a frame the
+    // page is pushed here, the same way.
+    function openLiveSetup(group) {
+        var wanted = String(group || "")
+        if (frame !== null && typeof frame.openLiveSetup === "function") {
+            return frame.openLiveSetup(wanted)
+        }
+        if (stackView === null || stackView === undefined) {
+            return false
+        }
+        var made = stackView.push(liveSetupSource, { stackView: stackView, group: wanted, keeper: liveSetupKeeper })
+        if (made && typeof made.showGroup === "function") {
+            made.showGroup(wanted)
+        }
+        return true
+    }
+    // Back from a page that was over this one: the keyboard comes to the page itself, with no
+    // control ringed, but only when nobody holds it. Whatever else has it keeps it.
+    property bool covered: false
+    StackView.onDeactivated: covered = true
+    StackView.onActivated: if (covered) Qt.callLater(root.takeKeyboardBack)
+    function takeKeyboardBack() {
+        covered = false
+        if (root.StackView.view !== null && root.StackView.status !== StackView.Active) {
+            return                              // covered again before this turn came
+        }
+        var window = root.Window.window
+        if (!window || !window.visible) {
+            return
+        }
+        for (var at = root; at !== null && at !== undefined; at = at.parent) {
+            if (!at.visible) {
+                return                          // out of sight
+            }
+        }
+        var holder = window.activeFocusItem
+        if (holder === null || holder === window.contentItem || holder === root.frame
+                || (root.stackView !== null && holder === root.stackView)) {
+            root.forceActiveFocus()
+        }
+    }
 
     // ---- the groups ----
     property var groupSources: ({

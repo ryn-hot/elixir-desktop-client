@@ -418,6 +418,12 @@ private slots:
   void cleanupIncompleteOnARefreshTakesTheSameRoadAsBefore();
   void cleanupIncompleteOnAStartSaysTheServersWords();
   void cleanupIncompleteOnAnEndKeepsTheEnd();
+  void anUnknownAnswerToAStartFailsAsANetworkFaultDoes();
+  void anUnknownAnswerToAHeartbeatTakesTheNetworkRoad();
+  void anUnknownAnswerToARenewalReplaysTheStartAsBefore();
+  void anUnknownAnswerToAMoveToAnotherPictureReplaysTheStart();
+  void anUnknownAnswerToAReplayedStartEndsTheRecoveryAsBefore();
+  void anUnknownAnswerToAnEndKeepsTheEnd();
   void closedReasonIsEmptyUntilTheAppClosesAPlayback();
   void aChangeOfSignInClosesWithItsReason();
   void theSignInChangeIsToldBeforeAnyCancellation_data();
@@ -1604,6 +1610,329 @@ void LivePlayerTests::cleanupIncompleteOnAnEndKeepsTheEnd() {
   QCOMPARE(
       QSettings().value(QStringLiteral("live/pendingEndSessionId")).toString(),
       kSessionId);
+}
+
+namespace {
+
+const QString kUnknownAnswer =
+    QStringLiteral("The server answered in a way Elixir doesn't understand.");
+
+// A refusal in Live's own form with a code this app does not know.
+ScriptedHttpResponse unknownRefusal(int status) {
+  return jsonResponse(errorResponse(QStringLiteral("LIVE_SOMETHING_NEW"), false,
+                                    QStringLiteral("Something new.")),
+                      status);
+}
+
+// Today's network failure: the server could not be reached at all.
+ScriptedHttpResponse unreachable() {
+  ScriptedHttpResponse response;
+  response.statusCode = 0;
+  response.networkError = QNetworkReply::ConnectionRefusedError;
+  return response;
+}
+
+// Everything the player did on one road, but the code and the words of its failure.
+struct Road {
+  QStringList events;
+  QStringList requests;
+  QString state;
+  bool retryable{false};
+  int loads{0};
+  QString source;
+  QStringList kept;
+  QString errorCode;
+  QString message;
+};
+
+// Plays one road on the scripted network, refusing its step with `refusal`.
+Road travel(const QString &road, const ScriptedHttpResponse &refusal) {
+  QSettings().clear();
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  Road result;
+  QObject::connect(&controller, &LivePlayerController::stateChanged, &controller,
+                   [&controller, &result]() {
+                     result.events.append(
+                         QStringLiteral("state %1, attempt %2, counting %3")
+                             .arg(controller.state())
+                             .arg(controller.reconnectAttempt())
+                             .arg(controller.reconnectSecondsRemaining() > 0
+                                      ? QStringLiteral("yes")
+                                      : QStringLiteral("no")));
+                   });
+  QObject::connect(&controller, &LivePlayerController::errorChanged, &controller,
+                   [&controller, &result]() {
+                     result.events.append(
+                         QStringLiteral("failure, retryable %1")
+                             .arg(controller.failureRetryable()
+                                      ? QStringLiteral("yes")
+                                      : QStringLiteral("no")));
+                   });
+  const auto playOn = [&]() {
+    controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                     QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+    scheduler.runDue();
+    scheduler.runDue();
+    controller.observeMpv({{QStringLiteral("coreIdle"), false},
+                           {QStringLiteral("pausedForCache"), false},
+                           {QStringLiteral("paused"), false}});
+  };
+  const auto unauthorized = [&controller]() {
+    controller.observeMpv({{QStringLiteral("error"),
+                            QStringLiteral("HTTP error 401 Unauthorized")}});
+  };
+
+  if (road == QStringLiteral("start")) {
+    network.enqueue(refusal);
+    controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                     QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+    scheduler.runDue();
+    scheduler.advance(60'000);
+    QCoreApplication::processEvents();
+  } else if (road == QStringLiteral("heartbeat")) {
+    network.enqueue(jsonResponse(createdResponse()));
+    network.enqueue(jsonResponse(detailResponse(4)));
+    playOn();
+    // Refused, then refused once more after the first reconnect, then answered.
+    network.enqueue(refusal);
+    controller.sendHeartbeatNow();
+    scheduler.runDue();
+    result.events.append(QStringLiteral("-- after the refusal"));
+    network.enqueue(refusal);
+    controller.retryRecoveryNow();
+    scheduler.runDue();
+    network.enqueue(jsonResponse(detailResponse(5)));
+    controller.retryRecoveryNow();
+    scheduler.runDue();
+    controller.observeMpv({{QStringLiteral("coreIdle"), false},
+                           {QStringLiteral("pausedForCache"), false},
+                           {QStringLiteral("paused"), false}});
+    network.enqueue(emptyResponse());
+    controller.stop();
+    scheduler.runDue();
+  } else if (road == QStringLiteral("renewal") ||
+             road == QStringLiteral("replay")) {
+    network.enqueue(jsonResponse(createdResponse(true)));
+    network.enqueue(jsonResponse(detailResponse(4)));
+    controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                     QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+    scheduler.runDue();
+    scheduler.runDue();
+    network.enqueue(refusal);
+    if (road == QStringLiteral("renewal")) {
+      // The replayed start is answered and the playback goes on.
+      network.enqueue(jsonResponse(
+          recoveredResponse(5, kSourceKey, QStringLiteral("Primary"),
+                            QByteArrayLiteral("token-replayed-0001"))));
+      network.enqueue(jsonResponse(detailResponse(6)));
+    } else {
+      network.enqueue(refusal);
+      network.enqueue(emptyResponse());
+    }
+    unauthorized();
+    unauthorized();
+    scheduler.runDue();
+    scheduler.runDue();
+    scheduler.runDue();
+    if (road == QStringLiteral("renewal")) {
+      result.source = controller.selectedSourceKey();
+      network.enqueue(emptyResponse());
+      controller.stop();
+      scheduler.runDue();
+    }
+  } else if (road == QStringLiteral("person's move") ||
+             road == QStringLiteral("automatic move")) {
+    network.enqueue(jsonResponse(createdResponse(true)));
+    network.enqueue(jsonResponse(detailResponse(4)));
+    controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                     QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+    scheduler.runDue();
+    scheduler.runDue();
+    if (road == QStringLiteral("person's move")) {
+      network.enqueue(refusal);
+      network.enqueue(jsonResponse(
+          recoveredResponse(5, kSourceKey, QStringLiteral("Primary"),
+                            QByteArrayLiteral("token-replayed-0001"))));
+      network.enqueue(jsonResponse(detailResponse(6)));
+      controller.switchSource(kBackupSourceKey);
+    } else {
+      // A renewal that worked, then the picture refused again: the app moves by itself.
+      network.enqueue(jsonResponse(
+          recoveredResponse(6, kRotatedSourceKey, QStringLiteral("Primary"),
+                            QByteArrayLiteral("token-refresh-0001"))));
+      network.enqueue(jsonResponse(detailResponse(
+          7, QStringLiteral("playing"), kRotatedSourceKey,
+          QStringLiteral("Primary"))));
+      unauthorized();
+      unauthorized();
+      scheduler.runDue();
+      scheduler.runDue();
+      network.enqueue(refusal);
+      network.enqueue(jsonResponse(
+          recoveredResponse(8, kRotatedSourceKey, QStringLiteral("Primary"),
+                            QByteArrayLiteral("token-replayed-0001"))));
+      network.enqueue(jsonResponse(detailResponse(
+          9, QStringLiteral("playing"), kRotatedSourceKey,
+          QStringLiteral("Primary"))));
+      unauthorized();
+    }
+    scheduler.runDue();
+    scheduler.runDue();
+    scheduler.runDue();
+    result.source = controller.selectedSourceKey();
+    network.enqueue(emptyResponse());
+    controller.stop();
+    scheduler.runDue();
+  } else if (road == QStringLiteral("end")) {
+    network.enqueue(jsonResponse(createdResponse()));
+    network.enqueue(jsonResponse(detailResponse()));
+    controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                     QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+    scheduler.runDue();
+    scheduler.runDue();
+    network.enqueue(refusal);
+    controller.routeExited();
+    scheduler.runDue();
+  }
+
+  QByteArray firstKey;
+  for (const CapturedNetworkRequest &request : network.capturedRequests()) {
+    const QByteArray key = header(request, "Idempotency-Key");
+    if (firstKey.isEmpty() && !key.isEmpty()) {
+      firstKey = key;
+    }
+    result.requests.append(
+        QStringLiteral("%1 %2%3")
+            .arg(request.operation == QNetworkAccessManager::CustomOperation
+                     ? QStringLiteral("DELETE")
+                     : request.operation == QNetworkAccessManager::GetOperation
+                           ? QStringLiteral("GET")
+                           : QStringLiteral("POST"),
+                 request.url.path(),
+                 key.isEmpty() ? QString()
+                 : key == firstKey ? QStringLiteral(" with the first key")
+                                   : QStringLiteral(" with a new key")));
+  }
+  result.state = controller.state();
+  result.retryable = controller.failureRetryable();
+  result.loads = target.loadCount;
+  if (result.source.isEmpty()) {
+    result.source = controller.selectedSourceKey();
+  }
+  result.kept = keptEnds();
+  result.errorCode = controller.errorCode();
+  result.message = controller.failureMessage();
+  QSettings().clear();
+  return result;
+}
+
+// The unknown answer took exactly the road today's network failure takes.
+void compareWithTheNetworkRoad(const Road &unknown, const Road &network) {
+  QCOMPARE(unknown.requests, network.requests);
+  QCOMPARE(unknown.events, network.events);
+  QCOMPARE(unknown.state, network.state);
+  QCOMPARE(unknown.retryable, network.retryable);
+  QCOMPARE(unknown.loads, network.loads);
+  QCOMPARE(unknown.source, network.source);
+  QCOMPARE(unknown.kept, network.kept);
+}
+
+} // namespace
+
+void LivePlayerTests::anUnknownAnswerToAStartFailsAsANetworkFaultDoes() {
+  const Road unknown = travel(QStringLiteral("start"), unknownRefusal(503));
+  const Road network = travel(QStringLiteral("start"), unreachable());
+  QCOMPARE(unknown.state, QStringLiteral("failed"));
+  QCOMPARE(unknown.errorCode, QStringLiteral("LIVE_CLIENT_UNKNOWN_ANSWER"));
+  QCOMPARE(unknown.message, kUnknownAnswer);
+  QVERIFY(unknown.retryable);
+  // Nothing is sent again by itself.
+  QCOMPARE(unknown.requests,
+           QStringList{QStringLiteral("POST /api/v1/live/sessions with the first key")});
+  QCOMPARE(network.errorCode, QStringLiteral("LIVE_CLIENT_NETWORK"));
+  compareWithTheNetworkRoad(unknown, network);
+}
+
+void LivePlayerTests::anUnknownAnswerToAHeartbeatTakesTheNetworkRoad() {
+  const Road unknown = travel(QStringLiteral("heartbeat"), unknownRefusal(409));
+  const Road network = travel(QStringLiteral("heartbeat"), unreachable());
+  // The playback is not ended: it reconnects, as for a network fault.
+  const qsizetype after = unknown.events.indexOf(QStringLiteral("-- after the refusal"));
+  QVERIFY(after > 0);
+  QCOMPARE(unknown.events.at(after - 1),
+           QStringLiteral("state reconnecting, attempt 1, counting yes"));
+  QVERIFY(!unknown.events.contains(QStringLiteral("state failed, attempt 0, counting no")));
+  QVERIFY(!unknown.requests.mid(0, unknown.requests.size() - 1)
+               .join(QLatin1Char('\n'))
+               .contains(QStringLiteral("DELETE")));
+  QCOMPARE(unknown.loads, 3);
+  QVERIFY(unknown.kept.isEmpty());
+  compareWithTheNetworkRoad(unknown, network);
+}
+
+void LivePlayerTests::anUnknownAnswerToARenewalReplaysTheStartAsBefore() {
+  const Road unknown = travel(QStringLiteral("renewal"), unknownRefusal(503));
+  const Road network = travel(QStringLiteral("renewal"), unreachable());
+  QVERIFY(unknown.requests.size() >= 4);
+  QVERIFY(unknown.requests.at(2).endsWith(QStringLiteral("/refresh")));
+  QCOMPARE(unknown.requests.at(3),
+           QStringLiteral("POST /api/v1/live/sessions with the first key"));
+  QVERIFY(unknown.events.contains(QStringLiteral("state refreshing, attempt 0, counting no")));
+  // The replayed start was answered: the playback went on, with no failure shown.
+  QVERIFY(unknown.errorCode.isEmpty());
+  QCOMPARE(unknown.loads, 2);
+  compareWithTheNetworkRoad(unknown, network);
+}
+
+void LivePlayerTests::anUnknownAnswerToAMoveToAnotherPictureReplaysTheStart() {
+  for (const QString &road :
+       {QStringLiteral("person's move"), QStringLiteral("automatic move")}) {
+    const Road unknown = travel(road, unknownRefusal(409));
+    const Road network = travel(road, unreachable());
+    const qsizetype move = unknown.requests.indexOf(
+        QStringLiteral("POST /api/v1/live/sessions/") + kSessionId +
+        QStringLiteral("/failover"));
+    QVERIFY2(move > 0, qPrintable(road));
+    QCOMPARE(unknown.requests.value(move + 1),
+             QStringLiteral("POST /api/v1/live/sessions with the first key"));
+    // The replayed start brought the picture back: no failure shown.
+    QVERIFY2(unknown.errorCode.isEmpty(), qPrintable(road + unknown.errorCode));
+    QCOMPARE(unknown.source,
+             road == QStringLiteral("person's move") ? kSourceKey : kRotatedSourceKey);
+    compareWithTheNetworkRoad(unknown, network);
+  }
+}
+
+void LivePlayerTests::anUnknownAnswerToAReplayedStartEndsTheRecoveryAsBefore() {
+  const Road unknown = travel(QStringLiteral("replay"), unknownRefusal(503));
+  const Road network = travel(QStringLiteral("replay"), unreachable());
+  QCOMPARE(unknown.state, QStringLiteral("unavailable"));
+  QCOMPARE(unknown.errorCode, QStringLiteral("LIVE_CLIENT_UNKNOWN_ANSWER"));
+  QCOMPARE(unknown.message, kUnknownAnswer);
+  QVERIFY(unknown.retryable);
+  // One replay, not a second, then the end.
+  QCOMPARE(unknown.requests.count(
+               QStringLiteral("POST /api/v1/live/sessions with the first key")),
+           2);
+  QCOMPARE(unknown.requests.constLast(),
+           QStringLiteral("DELETE /api/v1/live/sessions/") + kSessionId);
+  compareWithTheNetworkRoad(unknown, network);
+}
+
+void LivePlayerTests::anUnknownAnswerToAnEndKeepsTheEnd() {
+  const Road unknown = travel(QStringLiteral("end"), unknownRefusal(409));
+  const Road network = travel(QStringLiteral("end"), unreachable());
+  QCOMPARE(unknown.requests.constLast(),
+           QStringLiteral("DELETE /api/v1/live/sessions/") + kSessionId);
+  QCOMPARE(unknown.kept, QStringList{kSessionId});
+  compareWithTheNetworkRoad(unknown, network);
 }
 
 void LivePlayerTests::closedReasonIsEmptyUntilTheAppClosesAPlayback() {

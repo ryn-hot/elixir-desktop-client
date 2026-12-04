@@ -15,6 +15,11 @@ import QtQuick
 // stacked puts a wide control (a list, a block) under the text; give it the width `innerWidth`.
 // A stacked row's own button ("Check again", "Look again") goes in `actions`, at the top right,
 // level with the title.
+//
+// A pressable row is one button that opens something: the whole row is pressed, by the pointer
+// and by Return, Enter or Space, and sends `activated()`. It holds no control; it shows `status`
+// (a status word in `statusTone`: good | attention | bad | quiet | busy) and a chevron where a
+// row's control would be.
 Item {
     id: root
     property string title: ""
@@ -29,6 +34,10 @@ Item {
     property bool last: false
     property bool stacked: false
     property bool shown: true              // false takes the row away; a section counts the rows that show
+    property bool pressable: false
+    property string status: ""
+    property string statusTone: "good"
+    signal activated()
     readonly property bool isSettingsRow: true
     visible: shown
     property bool flashing: false          // lit for a moment, when a search brought the person here
@@ -58,12 +67,44 @@ Item {
                                          ? Math.max(Math.ceil(roomMetrics.advanceWidth(savedWords)) + 30, note !== "" ? Math.ceil(roomMetrics.advanceWidth(note)) + 30 : 0) : 0
     implicitWidth: 720
     implicitHeight: stacked ? Math.max(words.implicitHeight, topRight.height - 4) + (slot.height > 0 ? slot.height + 12 : 0) + 32
-                            : Math.max(78, words.implicitHeight + 38, trailing.height + 28)
+                            : Math.max(78, words.implicitHeight + 38, trailing.height + 28, pressTrail.height + 28)
     height: implicitHeight
-    Accessible.role: Accessible.Grouping
+    // A pressable row is a Tab stop. Set here in order, not bound: a row that stops being
+    // pressable while it holds the keyboard gives it up FIRST, to the focus scope around it with
+    // no control ringed (what owns the scope decides who takes it next), and only then leaves the
+    // Tab order. Qt refuses to take the active focus item out of the Tab order, which would leave
+    // the keyboard on a row that draws no ring and does nothing. A row that is not pressable can
+    // still be given the keyboard by code, and lets every key through.
+    activeFocusOnTab: false
+    Component.onCompleted: activeFocusOnTab = pressable
+    onPressableChanged: {
+        if (!pressable && root.focus && root.activeFocus) {
+            root.focus = false
+        }
+        activeFocusOnTab = pressable
+    }
+    Accessible.role: pressable ? Accessible.Button : Accessible.Grouping
     Accessible.name: title
     // what went wrong is part of what the row says, for a screen reader too
-    Accessible.description: problem !== "" ? help + " " + problem : help
+    Accessible.description: pressable ? [help, status, problem].filter(function(one) { return one !== "" }).join(" ")
+                                      : problem !== "" ? help + " " + problem : help
+    Accessible.onPressAction: if (pressable) activated()
+    Keys.onReturnPressed: function(event) { keyPressed(event) }
+    Keys.onEnterPressed: function(event) { keyPressed(event) }
+    Keys.onSpacePressed: function(event) { keyPressed(event) }
+    // A pressable row is pressed once by Return, Enter or Space; a held key's repeats do nothing
+    // more. Any other row lets the key go on, as a row always has, so that a key its control
+    // does not take reaches what holds the row.
+    function keyPressed(event) {
+        if (!pressable) {
+            event.accepted = false
+            return
+        }
+        event.accepted = true
+        if (!event.isAutoRepeat) {
+            activated()
+        }
+    }
 
     FontMetrics { id: roomMetrics; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fsSmall }
     function flash() { flashing = true; flashOff.restart() }
@@ -76,12 +117,26 @@ Item {
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: 260; easing.type: Tokens.ease } }
     }
+    // A pressable row lights under the pointer and darkens while pressed, and is ringed while it
+    // has the keyboard.
+    Rectangle {
+        objectName: "rowPressFill"
+        visible: root.pressable
+        anchors.fill: parent; anchors.margins: 4; radius: Tokens.rControl
+        color: rowTap.pressed ? Qt.rgba(0, 0, 0, 0.22) : rowHover.hovered ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(1, 1, 1, 0.0)
+    }
+    Rectangle {
+        objectName: "rowRing"
+        visible: root.pressable && root.activeFocus
+        anchors.fill: parent; anchors.margins: 3; radius: Tokens.rGroup - 2
+        color: "transparent"; border.width: 3; border.color: Qt.rgba(0.04, 0.52, 1.0, 0.55)
+    }
 
     Column {
         id: words
         x: 18; y: root.stacked ? 16 : Math.round((parent.height - implicitHeight) / 2)
         width: root.stacked ? parent.width - 36 - (topRight.width > 0 ? topRight.width + 16 : 0)
-                            : parent.width - 36 - trailing.width - 24 - root.feedbackRoom
+                            : parent.width - 36 - trailing.width - 24 - root.feedbackRoom - (root.pressable ? pressTrail.width + 12 : 0)
         spacing: 3
         Txt { objectName: "rowTitle"; width: parent.width; text: root.title; font.pixelSize: Tokens.fsBody; font.weight: Font.Medium; wrapMode: Text.WordWrap; elide: Text.ElideNone }
         Txt {
@@ -171,6 +226,29 @@ Item {
         y: root.stacked ? words.y + Math.max(words.implicitHeight, topRight.height) + 12 : Math.round((parent.height - height) / 2)
         Row { id: slot; spacing: 10 }
     }
+    // A pressable row's status word and chevron, in place of a control.
+    Row {
+        id: pressTrail
+        visible: root.pressable
+        width: visible ? implicitWidth : 0
+        height: visible ? implicitHeight : 0
+        x: parent.width - width - 18
+        y: Math.round((parent.height - height) / 2)
+        spacing: 12
+        StatusWord {
+            objectName: "rowStatus"
+            visible: root.status !== ""
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.status; tone: root.statusTone
+        }
+        Item {
+            objectName: "rowChevron"
+            width: 32; height: 32
+            Icon { anchors.centerIn: parent; name: "chevron-right"; size: 13; strokeWidth: 2.4; color: Tokens.text3 }
+        }
+    }
+    HoverHandler { id: rowHover; enabled: root.pressable; cursorShape: Qt.PointingHandCursor }
+    TapHandler { id: rowTap; enabled: root.pressable; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.activated() }
     Rectangle {
         visible: !root.last
         x: 18; width: parent.width - 36; height: 1; anchors.bottom: parent.bottom; color: Tokens.hairline

@@ -12,6 +12,15 @@
 
 #include <deque>
 
+// The error real Qt reports for an answer of this HTTP status: one for every status of 400 and
+// over, none below. A scripted refusal carries it, as the real network does. Only this error code
+// and the kept body are proven against real Qt; the refusal's message (errorString) is the
+// script's own and is not claimed to be Qt's.
+[[nodiscard]] QNetworkReply::NetworkError scriptedErrorForHttpStatus(int status);
+
+// statusCode 400..599 is an HTTP refusal: the reply keeps its body and reports Qt's error for
+// that status (or networkError when the test names one). networkError with a status below 400
+// (0 by habit) is a failure with no answer: the body is dropped.
 struct ScriptedHttpResponse {
     int statusCode{200};
     QList<QPair<QByteArray, QByteArray>> headers;
@@ -50,6 +59,7 @@ protected:
 private:
     void complete();
     void finishWithError(QNetworkReply::NetworkError code, const QString &message);
+    void finishRefused();
 
     ScriptedHttpResponse m_response;
     qsizetype m_offset{0};

@@ -446,7 +446,7 @@ TestCase {
         verify(sb.answerCreate({}))
         verify(sb.fileLoaded())
         verify(sb.runOutOfReconnects())
-        verify(sb.failRecovery("LIVE_SOURCE_UNAVAILABLE", "", false))
+        verify(sb.failRecovery("LIVE_STREAM_UNAVAILABLE", "", false))
         verify(sb.failRecovery("LIVE_STREAM_UNAVAILABLE", "Gone.", false))
         compare(sb.state, "unavailable")
         compare(sb.errorCode, "LIVE_STREAM_UNAVAILABLE")
@@ -1458,7 +1458,7 @@ TestCase {
         var first = sb.availableSources[0].sourceKey
         store.choosePicture(1)
         compare(store.view, "changingPicture")
-        verify(sb.failRecovery("LIVE_SOURCE_UNAVAILABLE", "", false))
+        verify(sb.failRecovery("LIVE_STREAM_UNAVAILABLE", "", false))
         compare(sb.state, "refreshing")
         compare(store.pictureNote, "Couldn't change the picture.")
         verify(sb.answerCreate({}))
@@ -1472,7 +1472,7 @@ TestCase {
         compare(store.pictureNote, "")
         // Emptied also by a new start.
         store.choosePicture(1)
-        verify(sb.failRecovery("LIVE_SOURCE_UNAVAILABLE", "", false))
+        verify(sb.failRecovery("LIVE_STREAM_UNAVAILABLE", "", false))
         compare(store.pictureNote, "Couldn't change the picture.")
         store.startOwn()
         compare(store.pictureNote, "")
@@ -1637,5 +1637,52 @@ TestCase {
         trail = trailOn(store)
         sb.routeExited()
         compare(trail.seen, ["stopped"])
+    }
+
+    // The Live client can refuse the start inside the call that sends it, before the controller
+    // keeps its number, and the controller does not hear it. The store hears it on the Live
+    // client and ends as when the refusal comes later: the same panel, and "Try again" starts anew.
+    function test_a_start_refused_inside_the_call_ends_as_one_told_later() {
+        var queueFull = { code: "LIVE_CLIENT_AUTH_QUEUE_FULL",
+                          message: "Too many Live requests are waiting for authentication.", retryable: true }
+        make()
+        store.liveClient = sb.liveClient
+        store.begin()
+        verify(sb.failCreate(queueFull.code, queueFull.message, true))
+        compare(store.view, "failed")
+        var later = JSON.stringify(store.panel)
+
+        make()
+        store.liveClient = sb.liveClient
+        sb.refuseCreateInside = queueFull
+        store.begin()
+        compare(store.view, "failed", "not starting for ever")
+        compare(JSON.stringify(store.panel), later, "the same panel as a refusal told later")
+        compare(store.shownFailure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(sb.state, "idle", "the controller holds nothing")
+        compare(sb.requestsOf("end").length, 0)
+        sb.refuseCreateInside = null
+        store.tryAgain()
+        compare(sb.state, "creating_session")
+        compare(store.view, "starting")
+        verify(sb.answerCreate({}))
+        verify(sb.fileLoaded())
+        sampleMoving(1)
+        compare(store.view, "watching")
+
+        // The add-on's account, refused inside the call: its panel.
+        make()
+        store.liveClient = sb.liveClient
+        sb.refuseCreateInside = { code: "LIVE_ACCOUNT_REQUIRED", message: "Connect the account.", retryable: false }
+        store.begin()
+        compare(store.view, "account")
+        compare(store.panel.sentence, "Local Channels needs its account.")
+
+        // A refusal told later on the Live client is the controller's to hear, not the store's.
+        make()
+        store.liveClient = sb.liveClient
+        store.begin()
+        sb.liveClient.requestFailed(sb.requestsOf("create")[0].id, 1, "/api/v1/live/sessions", queueFull)
+        compare(store.view, "starting")
     }
 }

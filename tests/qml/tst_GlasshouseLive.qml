@@ -60,6 +60,7 @@ TestCase {
             function openAddon() { calls.push(["openAddon"].concat(Array.prototype.slice.call(arguments))); calls = calls }
             function openStore() { calls.push(["openStore", arguments.length]); calls = calls }
             function openSettingsAt(rowName) { calls.push(["openSettingsAt", rowName]); calls = calls }
+            function openLiveSetup(group) { calls.push(["openLiveSetup", group]); calls = calls }
         }
     }
     // The programme's page, with exactly its own seven names.
@@ -505,6 +506,24 @@ TestCase {
         verify(retry.busy, "busy while the try is out")
     }
 
+    // An answer Elixir could not read: the panel says so, never that the server was not reached,
+    // and only the person's "Try again" asks again.
+    function test_the_panel_of_an_answer_elixir_could_not_read() {
+        open()
+        verify(liveApiClient.failLatest("providers", liveApiClient.unknownTo(503)))
+        pass()
+        compare(page.store.state, "unreachable")
+        compare(child("livePanelText").text, "The server answered in a way Elixir doesn't understand.")
+        verify(!visibleNow(child("livePanelLine")), "no line: nothing is tried by itself")
+        var retry = child("livePanelButton")
+        compare(retry.text, "Try again")
+        verify(visibleNow(retry))
+        verify(page.refreshShown)
+        var asked = liveApiClient.sentOf("providers").length
+        mouseClick(retry)
+        compare(liveApiClient.sentOf("providers").length, asked + 1)
+    }
+
     function test_refresh_is_offered_with_its_label() {
         shown()
         compare(page.refreshLabel, "Refresh Live streams")
@@ -616,7 +635,7 @@ TestCase {
         compare(JSON.stringify(frame.calls), JSON.stringify([["openStore", 0]]), "the store, with no filter")
     }
 
-    function test_set_it_up_opens_settings() {
+    function test_set_it_up_opens_live_tv_set_up_at_its_vpn_rule() {
         open()
         verify(apiClient.egressAnswer(apiClient.sampleEgress({ enabled: true, ready: false, mode: "require_protected" })) !== undefined)
         index()
@@ -626,7 +645,7 @@ TestCase {
         compare(notice.tone, "orange")
         compare(child("liveNoticeButton", notice).text, "Set it up")
         mouseClick(child("liveNoticeButton", notice))
-        compare(JSON.stringify(frame.calls), JSON.stringify([["openSettingsAt", "server.live-protect"]]))
+        compare(JSON.stringify(frame.calls), JSON.stringify([["openLiveSetup", "protect"]]))
     }
 
     function test_each_notice_couldnt_reach_and_older_copy() {
@@ -661,6 +680,43 @@ TestCase {
         mouseClick(refresh)
         compare(liveApiClient.sentOf("providers").length, asked + 1)
         verify(refresh.busy)
+    }
+
+    // A list that could not be read, and its "Try again" failing again: the panel alone, with one
+    // button, and no line that the list may be out of date.
+    function listFailsTwiceOnThePage(error) {
+        shown()
+        verify(page.store.chooseList("news"))
+        verify(liveApiClient.failLatest("page", error))
+        pass()
+        compare(page.panelKind, "listFailed")
+        verify(!visibleNow(child("liveNotice")), "the first failure: no notice")
+        var retry = child("livePanelButton")
+        compare(retry.text, "Try again")
+        mouseClick(retry)
+        index()
+        verify(liveApiClient.failLatest("page", error))
+        pass()
+        compare(page.panelKind, "listFailed")
+        compare(child("livePanelText").text, "Couldn't read this list.")
+        verify(visibleNow(child("livePanelButton")))
+        verify(!visibleNow(child("liveNotice")), "the second failure: still no notice")
+    }
+    function test_a_list_failing_twice_in_an_unknown_code_shows_no_notice() {
+        listFailsTwiceOnThePage(liveApiClient.unknownTo(500))
+    }
+    function test_a_list_failing_twice_in_a_known_code_shows_no_notice() {
+        listFailsTwiceOnThePage(liveApiClient.unavailable())
+    }
+    // Then another list chosen that reads well: its cards, with no line left from before.
+    function test_a_list_read_well_after_another_failed_shows_no_notice() {
+        listFailsTwiceOnThePage(liveApiClient.unknownTo(500))
+        verify(page.store.chooseList("movies"))
+        answerPage(liveApiClient.samplePage("movies"))
+        waitForRendering(page)
+        verify(page.store.count > 0)
+        verify(!visibleNow(child("livePanelButton")), "no panel")
+        verify(!visibleNow(child("liveNotice")), "a list read well: no notice")
     }
 
     // ---- the Filter panel, the top row and "Show more" ----

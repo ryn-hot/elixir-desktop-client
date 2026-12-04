@@ -10,7 +10,8 @@ import "../../src/qml/glasshouse/live" as Live
 // greyed while another card plays, the tile when there is no picture, the add-on's badges as
 // sent), the notice line (calm, or orange when the person can act), the calm panel, the top row's
 // add-on choice (a greyed add-on says why and cannot be picked) and the Filter panel (every kind of
-// filter, the top row's search and on/off filter not repeated, the date as a field). The parts
+// filter, the top row's search and on/off filter not repeated, the date as a field), and the fold
+// "Details for fixing problems" under a name given to its toggle. The parts
 // read a store's few values; here a small stand-in store records what they ask of it.
 TestCase {
     id: testCase
@@ -34,6 +35,7 @@ TestCase {
     Component { id: panelMaker; Live.LivePanel { x: 20; y: 20 } }
     Component { id: topRowMaker; Live.LiveTopRow { x: 20; y: 20; width: 1144; words: liveWords } }
     Component { id: filterPanelMaker; Live.LiveFilterPanel { x: 600; y: 20; words: liveWords; maxHeight: 800 } }
+    Component { id: foldMaker; Live.LiveFold { x: 20; y: 20; width: 600; words: liveWords } }
 
     // What the top row and the Filter panel read of the store, and what they ask of it.
     Component {
@@ -841,5 +843,29 @@ TestCase {
                 "the menu's left edge is the choice's")
         select.closeMenu()
         tryVerify(function() { return !select.menuShowing })
+    }
+
+    // ---- the fold "Details for fixing problems" ----
+
+    // Its toggle can be given a name of its own, so that a page with many folds tells them apart;
+    // left alone it keeps the name it always had.
+    function test_a_fold_can_be_given_its_toggle_name() {
+        var rows = [{ label: "Code", value: "LIVE_SOMETHING_NEW" }]
+        var plain = createTemporaryObject(foldMaker, host, { rows: rows })
+        waitForRendering(plain)
+        compare(plain.toggleName, "programmeFold")
+        compare(findChild(plain, "programmeFold"), plain.toggleItem)
+
+        var named = createTemporaryObject(foldMaker, host, { rows: rows, toggleName: "liveSetupGroupFold", y: 80 })
+        waitForRendering(named)
+        compare(findChild(named, "liveSetupGroupFold"), named.toggleItem)
+        compare(findChild(named, "programmeFold"), null)
+        // It works as before under its new name.
+        mouseClick(named.toggleItem)
+        compare(named.open, true)
+        compare(named.count, 1)
+        compare(findChild(named, "programmeFoldValue").text, "LIVE_SOMETHING_NEW")
+        named.toggleName = "liveSetupRowNoteFold"
+        compare(named.toggleItem.objectName, "liveSetupRowNoteFold")
     }
 }

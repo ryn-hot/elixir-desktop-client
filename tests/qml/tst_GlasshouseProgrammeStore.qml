@@ -730,6 +730,32 @@ TestCase {
         compare(store.badges, ["HD", "Replay"])
     }
 
+    // An answer Elixir could not read: the line says what was read, with "Try again"; the fold
+    // under it shows the server's own code and words; nothing is read again by itself.
+    function test_an_unknown_answer_shows_the_servers_code_and_is_not_read_again() {
+        open()
+        failWith(liveApiClient.unknownTo(503))
+        compare(store.state, "failed")
+        compare(store.lineKind, "failed")
+        compare(store.line.text, "Couldn't read this programme.")
+        compare(store.line.note, "The server answered in a way Elixir doesn't understand.")
+        compare(store.line.button, "Try again")
+        var code = store.foldRows.filter(function(row) { return row.label === "Code" })
+        compare(code.length, 1)
+        compare(code[0].value, "LIVE_SOMETHING_NEW", "the server's own code, not the app's")
+        var said = store.foldRows.filter(function(row) { return row.label === "The server said" })
+        compare(said.length, 1)
+        compare(said[0].value, "Something new.")
+        var minute = findChild(store, "programmeMinute")
+        clock += 130000
+        if (minute !== null && minute.running) {
+            minute.triggered()
+        }
+        compare(itemsSent(), 1, "nothing is read again by itself")
+        verify(store.readAgain(), "the person's own Try again")
+        compare(itemsSent(), 2)
+    }
+
     // ---- leaving, and the sign-in changing ----
 
     function test_read_again_reads_once() {
@@ -824,5 +850,45 @@ TestCase {
         compare(store.foldRows[0].label, "Add-on")
         compare(store.foldRows[1].value, handed.item.itemKey)
         compare(store.foldRows.length, 4)
+    }
+
+    // The Live client can refuse the read inside the call that sends it, before the call returns
+    // its number. The read ends exactly as when the refusal comes later.
+    function test_a_refusal_inside_the_call_ends_as_one_told_later() {
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        open()
+        compare(itemsSent(), 1)
+        wait(0)
+        compare(store.state, "failed", "the first read")
+        verify(!store.reading)
+        compare(store.failure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        liveApiClient.refuseInside = null
+        verify(store.readAgain(), "Try again reads again")
+        answer()
+        compare(store.state, "shown")
+
+        // "Watch" after ten minutes: the read refused inside lets the press go.
+        init()
+        shown()
+        clock += 601000
+        liveApiClient.refuseInside = liveApiClient.authQueueFull()
+        verify(store.watch(store.pictures[0].key))
+        wait(0)
+        compare(store.watchBusy, "", "the press is let go")
+        verify(!store.reading)
+        compare(store.state, "shown", "what was shown stays")
+        compare(openedLog.length, 0)
+        compare(store.failure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL", "said as a later refusal is said")
+        liveApiClient.refuseInside = null
+        verify(store.readAgain(), "and read again")
+
+        // A cancellation inside the call ends the read, as one told later.
+        init()
+        liveApiClient.refuseInside = "cancel"
+        open()
+        wait(0)
+        verify(!store.reading, "a cancellation")
+        liveApiClient.refuseInside = null
+        verify(store.readAgain())
     }
 }

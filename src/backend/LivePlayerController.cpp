@@ -1231,9 +1231,12 @@ void LivePlayerController::handleFailure(quint64 requestId, quint64 generation,
   const bool retryable = error.value(QStringLiteral("retryable")).toBool();
   // "The playback ended, but the server is still clearing up" took the roads of a network fault
   // while the client did not know the code; it keeps them, so the player tries no more and no
-  // less than before. Only the words and the code it shows are the server's now.
+  // less than before. Only the words and the code it shows are the server's now. An answer in
+  // Live's own form that the client could not read takes the same roads, for the same reason:
+  // only its code and its words are its own.
   const bool networkLike = code == QStringLiteral("LIVE_CLIENT_NETWORK") ||
-                           code == QStringLiteral("LIVE_CLEANUP_INCOMPLETE");
+                           code == QStringLiteral("LIVE_CLEANUP_INCOMPLETE") ||
+                           code == QStringLiteral("LIVE_CLIENT_UNKNOWN_ANSWER");
   if (m_endRequests.contains(requestId)) {
     // The playback this end was for, not whichever end is kept first. Any other refusal keeps
     // the end, to be sent again at the next chance.

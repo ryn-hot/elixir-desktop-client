@@ -10,8 +10,8 @@ import "support" as Support
 // Live TV rows, and the graphics card check under Advanced, with their real store, on a stand-in
 // client. What they ask for and when, that nothing made up is shown before the server answers,
 // that a press sends once and the switch waits for the server, "Saved" or what went wrong beside
-// the right row, who sees which row, and that the kept Live TV pieces are opened and loaded as
-// the classic screen did.
+// the right row, who sees which row, and that the two Live TV rows open Live TV set-up and ask
+// for the state of Live TV's protection when the classic screen asked for it.
 TestCase {
     id: testCase
     name: "GlasshouseSettingsAbilitiesParts"
@@ -19,9 +19,6 @@ TestCase {
 
     Support.SettingsClient {
         id: apiClient
-        // The Live TV block's state, which only this part asks for.
-        property var liveEgressStatus: ({})
-        function fetchLiveEgressStatus() { note("fetchLiveEgressStatus", []) }
         function answerGraphics(message) { return answer(message, ticketOf("refreshPlaybackHardwareStatus")) }
         function answerAnime(message) { return answer(message, ticketOf("fetchAnimeInferenceSettings")) }
     }
@@ -47,16 +44,25 @@ TestCase {
         Item { id: host; anchors.fill: parent }
     }
 
-    // A small file of the new look, of a set height, stands in for the classic Live TV block.
-    readonly property string blockStandIn: Qt.resolvedUrl("../../src/qml/glasshouse/Icon.qml")
-    readonly property string setupStandIn: Qt.resolvedUrl("stand-in/LiveAdminView.qml")
+    // Stands in for Live TV set-up: it keeps what it was handed and the groups it was asked to show.
+    Component {
+        id: setUpStandIn
+        Item {
+            objectName: "liveSetupStandIn"
+            property var stackView
+            property string group
+            property var keeper
+            property var shown: []
+            function showGroup(g) { var all = shown.slice(); all.push(g); shown = all }
+        }
+    }
 
     Component {
         id: serverGroup
         Settings.SettingsPane {
             groupId: "server"
             Settings.ServerAbilitiesPart {}
-            Settings.ServerLivePart { liveBlockSource: testCase.blockStandIn; liveSetupSource: testCase.setupStandIn }
+            Settings.ServerLivePart {}
         }
     }
     Component { id: advancedGroup; Settings.SettingsPane { groupId: "advanced"; Settings.AdvancedGraphicsPart {} } }
@@ -66,12 +72,28 @@ TestCase {
         Settings.SettingsPage {
             anchors.fill: parent
             open: "server"
+            liveSetupSource: setUpStandIn
             groupSources: ({
                 "library": emptyGroup, "playback": emptyGroup, "privacy": emptyGroup, "sources": emptyGroup,
                 "people": emptyGroup, "server": serverGroup, "advanced": advancedGroup
             })
         }
     }
+    // The same page as the app's own stack holds it: sized by the stack, not anchored.
+    Component {
+        id: stackedPageComponent
+        Settings.SettingsPage {
+            open: "server"
+            liveSetupSource: setUpStandIn
+            groupSources: ({
+                "library": emptyGroup, "playback": emptyGroup, "privacy": emptyGroup, "sources": emptyGroup,
+                "people": emptyGroup, "server": serverGroup, "advanced": advancedGroup
+            })
+        }
+    }
+    Component { id: realStack; StackView { anchors.fill: parent } }
+    // Something of the window outside the Settings page that can hold the keyboard.
+    Component { id: outsider; Item { width: 20; height: 20 } }
     Component { id: lonePart; Settings.ServerLivePart {} }
 
     // ---- the server's answers, in their real shapes (stand-in fixtures S13 and S01) ----
@@ -141,6 +163,8 @@ TestCase {
         apiClient.playbackHardwareWarnings = []
         apiClient.animeInferenceSettings = ({})
         apiClient.liveEgressStatus = ({})
+        apiClient.liveEgressLoading = false
+        apiClient.egressReadsOut = 0
         stack.pushed = []
         sessionManager.reset()
         testWindow.requestActivate()
@@ -464,45 +488,55 @@ TestCase {
 
     // ================= Live TV =================
 
-    function test_set_up_live_tv_opens_the_classic_page_as_before() {
+    function test_set_up_live_tv_opens_live_tv_set_up() {
         var page = makePage()
         var setup = row(page, "server.live-setup")
-        var button = child(setup, "liveSetupOpen")
-        compare(button.text, "Set up…")
+        verify(setup.pressable)                              // the whole row is the button
+        compare(findChild(setup, "liveSetupOpen"), null)
+        compare(setup.help, "Where Live TV comes from, who can watch it and who is watching.")
+        verify(child(setup, "rowChevron").visible)
+        verify(!child(setup, "rowStatus").visible)
         bring(page, "server.live-setup")
-        mouseClick(button)
+        mouseClick(setup)
         compare(stack.pushed.length, 1)
-        compare(stack.pushed[0].url, setupStandIn)
-        verify(stack.pushed[0].properties.stackView === stack)   // the page is handed the stack, as today
-        page.stackView = null
-        verify(!button.enabled)                              // nowhere to open it: nothing to press
+        compare(stack.pushed[0].url, String(setUpStandIn))
+        var given = stack.pushed[0].properties
+        verify(given.stackView === stack)                    // no frame here: the page pushes it itself
+        compare(given.group, "")
+        verify(given.keeper === page.liveSetupKeeper)        // the Settings page's own keeper
+        // by the keyboard too, once for each press
+        setup.forceActiveFocus()
+        verify(child(setup, "rowRing").visible)
+        keyClick(Qt.Key_Return)
+        compare(stack.pushed.length, 2)
+        keyClick(Qt.Key_Space)
+        compare(stack.pushed.length, 3)
     }
 
-    function test_the_live_tv_block_is_loaded_for_the_owner_only_while_in_sight() {
+    function test_protect_live_tv_asks_the_keeper_as_the_block_was_loaded_and_opens_its_group() {
         var page = makePage()
-        compare(apiClient.sent("fetchLiveEgressStatus"), 1)  // what the classic screen did for the block
+        var keeper = page.liveSetupKeeper
+        compare(apiClient.sent("fetchLiveEgressStatus"), 1)  // when the classic screen asked for it
         var protect = row(page, "server.live-protect")
         verify(protect.visible)
-        var block = child(protect, "keptLoader")
-        tryCompare(block, "status", Loader.Ready)
-        compare(String(block.source), blockStandIn)
-        verify(block.item !== null)
-        var frame = child(protect, "liveProtectFrame")
-        verify(frame.visible)
-        verify(frame.made)                                   // the frame every kept block has
-        compare(child(frame, "keptNote").text, "This part still has the classic look. Its changes are saved with its own Save button.")
-        verify(child(frame, "keptNote").visible)
+        verify(protect.pressable)
+        compare(protect.help, "Whether this server fetches Live TV through the VPN.")
+        compare(findChild(protect, "keptLoader"), null)      // no classic block any more
+        compare(findChild(protect, "liveProtectFrame"), null)
+        verify(keeper.reading)
+        compare(child(protect, "rowStatus").text, "Checking…")
+        compare(protect.statusTone, "busy")
+        apiClient.egressAnswer(apiClient.egressStatus("prefer_protected"))
+        compare(child(protect, "rowStatus").text, "Use the VPN when it works")
+        compare(protect.statusTone, "good")
+        verify(child(protect, "rowChevron").visible)
         page.visible = false
-        verify(!block.active)                                // nothing made while out of sight
-        verify(block.item === null)
         compare(apiClient.sent("fetchLiveEgressStatus"), 1)
         page.visible = true
         wait(0)
-        verify(block.active)
         compare(apiClient.sent("fetchLiveEgressStatus"), 2)
-        // leaving for another group and coming back loads it again, once
+        // leaving for another group and coming back asks again, once
         page.openGroup("advanced")
-        verify(!block.active)
         page.openGroup("server")
         wait(0)
         compare(apiClient.sent("fetchLiveEgressStatus"), 3)
@@ -512,6 +546,34 @@ TestCase {
         apiClient.sessionStateChanged()
         compare(apiClient.sent("fetchLiveEgressStatus"), 4)
         compare(apiClient.sent("fetchAnimeInferenceSettings"), anime + 1)   // the anime state again, too
+        // a stronger rule saved for everyone wins over the server's own default
+        apiClient.egressAnswer(apiClient.egressStatus("off", "require_protected"))
+        compare(child(protect, "rowStatus").text, "Always use the VPN")
+        // and a weaker one does not: the server's own default stands
+        apiClient.egressAnswer(apiClient.egressStatus("prefer_protected", "off"))
+        compare(child(protect, "rowStatus").text, "Use the VPN when it works")
+        compare(protect.statusTone, "good")
+        apiClient.egressAnswer(apiClient.egressStatus("off"))
+        compare(child(protect, "rowStatus").text, "Off")
+        compare(protect.statusTone, "quiet")
+        // a rule for everyone that needs the VPN while the server says it is not ready needs you
+        var notReady = apiClient.egressStatus("require_protected")
+        notReady.ready = false
+        apiClient.egressAnswer(notReady)
+        compare(child(protect, "rowStatus").text, "Always use the VPN")
+        compare(protect.statusTone, "attention")
+        compare(child(protect, "rowStatus").tone, "attention")
+        notReady = apiClient.egressStatus("off")
+        notReady.ready = false
+        apiClient.egressAnswer(notReady)
+        compare(child(protect, "rowStatus").text, "Off")
+        compare(protect.statusTone, "quiet", "Off needs no VPN")
+        // a press opens Live TV set-up at its protection
+        bring(page, "server.live-protect")
+        mouseClick(protect)
+        compare(stack.pushed.length, 1)
+        compare(stack.pushed[0].properties.group, "protect")
+        verify(stack.pushed[0].properties.keeper === keeper)
     }
 
     function test_signing_in_again_loads_everything_again() {
@@ -524,17 +586,147 @@ TestCase {
         compare(apiClient.sent("fetchLiveEgressStatus"), 2)
     }
 
-    function test_the_kept_files_are_the_classic_ones() {
+    function test_the_live_tv_part_holds_no_classic_file() {
         var part = createTemporaryObject(lonePart, testCase)
         verify(part !== null)
-        verify(String(part.liveSetupSource).endsWith("/src/qml/views/LiveAdminView.qml"))
-        verify(String(part.liveBlockSource).endsWith("/src/qml/views/LiveNetworkSettingsView.qml"))
+        compare(part.liveSetupSource, undefined)
+        compare(part.liveBlockSource, undefined)
+        compare(findChild(part, "liveProtectFrame"), null)
+        compare(findChild(part, "liveSetupOpen"), null)
         compare(apiClient.sent("fetchLiveEgressStatus"), 0)  // not in a pane: never in sight, asks nothing
+    }
+
+    function test_live_switched_off_reads_as_on_live_tv() {
+        var page = makePage()
+        var setup = row(page, "server.live-setup")
+        var protect = row(page, "server.live-protect")
+        // the keeper's first read is answered; the next is refused as a server with Live TV
+        // switched off refuses it, and the client keeps its old answer
+        apiClient.egressAnswer(apiClient.egressStatus("off"))
+        compare(child(protect, "rowStatus").text, "Off")
+        apiClient.sessionStateChanged()                      // the part reads again
+        compare(apiClient.sent("fetchLiveEgressStatus"), 2)
+        apiClient.egressFail()
+        wait(0)
+        verify(page.liveSetupKeeper.liveOff)
+        compare(setup.help, "Live TV is switched off on this server. It is switched on in the server's own settings, not from the app.")
+        verify(setup.pressable)                              // it still opens set-up, which says the same
+        compare(protect.help, "Live TV is switched off on this server.")
+        verify(!protect.pressable)                           // it opens nothing
+        verify(!child(protect, "rowChevron").visible)
+        verify(!child(protect, "rowStatus").visible)
+        verify(!protect.activeFocusOnTab)
+        bring(page, "server.live-protect")
+        mouseClick(protect)
+        compare(stack.pushed.length, 0)
+        // Live TV switched on again: the next read answers what the client already holds, so the
+        // client tells no change; the read that ended well says Live TV is on again
+        var told = 0
+        apiClient.liveEgressChanged.connect(function() { told += 1 })
+        apiClient.sessionStateChanged()
+        compare(apiClient.sent("fetchLiveEgressStatus"), 3)
+        apiClient.egressAnswer(apiClient.egressStatus("off"))
+        wait(0)
+        compare(told, 0)
+        verify(!page.liveSetupKeeper.liveOff)
+        compare(setup.help, "Where Live TV comes from, who can watch it and who is watching.")
+        compare(protect.help, "Whether this server fetches Live TV through the VPN.")
+        verify(protect.pressable)
+        compare(child(protect, "rowStatus").text, "Off")
+        // to anyone but the owner, the first sentence alone
+        page.liveSetupKeeper.liveFound(true)
+        apiClient.homeRole = "admin"
+        apiClient.sessionStateChanged()
+        compare(setup.help, "Live TV is switched off on this server.")
+        verify(!protect.visible)
+    }
+
+    // "Protect Live TV" can hold the keyboard while its read is out and stop being pressable when
+    // the answer says Live TV is switched off: the Settings page takes the keyboard, with no
+    // control ringed, as after Back. A row that stays pressable keeps it.
+    function test_protect_that_stops_being_pressable_hands_the_keyboard_to_the_page() {
+        var page = makePage()
+        var protect = row(page, "server.live-protect")
+        verify(page.liveSetupKeeper.reading)
+        verify(protect.pressable)
+        bring(page, "server.live-protect")
+        protect.forceActiveFocus(Qt.TabFocusReason)
+        verify(protect.activeFocus)
+        verify(child(protect, "rowRing").visible)
+        apiClient.egressAnswer(apiClient.egressStatus("off"))
+        wait(0)
+        verify(protect.activeFocus, "a row that stays pressable keeps the keyboard")
+        apiClient.sessionStateChanged()                      // the part reads again
+        apiClient.egressFail()
+        wait(0)
+        verify(!protect.pressable)
+        tryVerify(function() { return testWindow.activeFocusItem === page }, 1000, "the Settings page holds the keyboard itself")
+        verify(!protect.activeFocus)
+        verify(!child(protect, "rowRing").visible)
+        // Live TV switched off while something else holds the keyboard: it stays there
+        apiClient.sessionStateChanged()
+        apiClient.egressAnswer(apiClient.egressStatus("off"))
+        wait(0)
+        verify(protect.pressable)
+        var setup = row(page, "server.live-setup")
+        setup.forceActiveFocus(Qt.TabFocusReason)
+        apiClient.sessionStateChanged()
+        apiClient.egressFail()
+        wait(0)
+        verify(!protect.pressable)
+        verify(setup.activeFocus, "only the row that held it hands it on")
+    }
+
+    function test_back_from_live_tv_set_up_gives_the_settings_page_the_keyboard_only_when_nobody_holds_it() {
+        var view = createTemporaryObject(realStack, host)
+        verify(view !== null)
+        var page = view.push(stackedPageComponent, { stackView: view }, StackView.Immediate)
+        verify(page !== null)
+        apiClient.settleFacts()
+        wait(0)
+        apiClient.says({ playbackHardwareReadiness: readiness(), playbackHardwareWarnings: [nvidiaWarning()] })
+        apiClient.answerGraphics()
+        apiClient.says({ animeInferenceSettings: anime() })
+        apiClient.answerAnime()
+        waitForRendering(page, 1000)
+        var setup = row(page, "server.live-setup")
+        bring(page, "server.live-setup")
+        mouseClick(setup)
+        tryCompare(view, "busy", false)
+        compare(view.depth, 2)
+        var standIn = view.currentItem
+        compare(standIn.objectName, "liveSetupStandIn")
+        compare(standIn.group, "")
+        compare(standIn.shown, [""])                         // shown at the group asked
+        verify(standIn.keeper === page.liveSetupKeeper)
+        // Back with the keyboard on nothing: the Settings page takes it, no control ringed
+        testWindow.contentItem.forceActiveFocus()
+        view.pop(StackView.Immediate)
+        compare(view.depth, 1)
+        tryVerify(function() { return testWindow.activeFocusItem === page }, 1000, "the Settings page holds the keyboard itself")
+        verify(!setup.activeFocus)
+        // Back with the keyboard on the stack: the same
+        page.openLiveSetup("protect")
+        tryCompare(view, "busy", false)
+        compare(view.currentItem.shown, ["protect"])
+        view.forceActiveFocus()
+        view.pop(StackView.Immediate)
+        tryVerify(function() { return testWindow.activeFocusItem === page }, 1000)
+        // Back while something outside the page holds the keyboard: it stays there
+        var other = createTemporaryObject(outsider, host)
+        page.openLiveSetup("")
+        tryCompare(view, "busy", false)
+        other.forceActiveFocus()
+        verify(other.activeFocus)
+        view.pop(StackView.Immediate)
+        wait(50)
+        verify(other.activeFocus)
+        verify(!page.activeFocus)
     }
 
     // ================= who sees what =================
 
-    function test_an_admin_who_is_not_the_owner_sees_all_but_the_live_tv_block() {
+    function test_an_admin_who_is_not_the_owner_sees_set_up_and_not_protect() {
         apiClient.homeRole = "admin"
         var page = makePage()
         verify(row(page, "server.graphics").visible)
@@ -542,7 +734,18 @@ TestCase {
         verify(row(page, "server.live-setup").visible)
         verify(!row(page, "server.live-protect").visible)
         compare(apiClient.sent("fetchLiveEgressStatus"), 0)
-        verify(!child(row(page, "server.live-protect"), "keptLoader").active)
+    }
+
+    function test_a_person_with_only_the_right_for_secrets_sees_set_up_and_nothing_is_asked() {
+        apiClient.homeRole = "admin"
+        apiClient.capabilities = ["settings_view", "secrets_manage"]
+        var page = makePage("server", true)
+        compare(page.opened, "server")
+        verify(row(page, "server.live-setup").visible)       // Live TV set-up's security keys are theirs
+        verify(!row(page, "server.live-protect").visible)
+        verify(child(group(page), "section:live-tv").visible)
+        wait(50)
+        compare(apiClient.sent("fetchLiveEgressStatus"), 0)
     }
 
     function test_an_owner_without_live_tv_rights_sees_no_live_tv() {

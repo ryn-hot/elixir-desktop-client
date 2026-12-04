@@ -8,11 +8,14 @@ import ".."
 // The inside is built only once opened.
 //
 //     LiveFold { rows: store.foldRows }        rows: [{ label, value }]
+//
+// toggleName names the toggle, for a page with several folds; left alone it is "programmeFold".
 Column {
     id: root
     property var words: null                   // the page's LiveText
     property var rows: []
     property bool open: false
+    property string toggleName: "programmeFold"
     // How many rows are shown (0 while closed), and one of them, for tests.
     readonly property int count: inside.item ? inside.item.count : 0
     function rowAt(i) { return inside.item ? inside.item.rowAt(i) : null }
@@ -26,7 +29,7 @@ Column {
 
     Item {
         id: toggleRow
-        objectName: "programmeFold"
+        objectName: root.toggleName
         width: Math.min(parent.width, toggleWords.implicitWidth + 24)
         height: 40
         activeFocusOnTab: true

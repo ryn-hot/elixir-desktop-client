@@ -23,6 +23,7 @@
 #include <QTest>
 #include <QTimeZone>
 
+#include <functional>
 #include <memory>
 
 namespace {
@@ -491,6 +492,11 @@ private slots:
   void browseFailuresCarryTheServersWords();
   void browseGenerationStartIsTwoToTheFortieth();
   void theThreeCodesTheServerSendsAreKnown();
+  void anUnknownAnswerHasItsOwnFailureOnEveryCall();
+  void aRefusalNotInLivesFormStaysANetworkFailure();
+  void aLiveRefusalBeyondWhatTheClientTakesIsAnUnknownAnswer();
+  void theServersCodeAndWordsAreCut();
+  void realQtReportsAnErrorAndKeepsTheBodyOfARefusal();
   void theLiveClientTellsTheSignInEndingBeforeItCancels();
   void theLiveClientRelaysTheSignInEnding();
   void anEndOnItsWayOutlivesACancelOfEverything();
@@ -2223,10 +2229,310 @@ void LiveClientTests::theThreeCodesTheServerSendsAreKnown() {
   QCOMPARE(errorAt(2).value(QStringLiteral("message")).toString(),
            QStringLiteral("The bounded Live key rotation could not complete."));
   QCOMPARE(errorAt(2).value(QStringLiteral("retryable")).toBool(), true);
-  QCOMPARE(errorAt(3).value(QStringLiteral("code")).toString(),
-           QStringLiteral("LIVE_CLIENT_NETWORK"));
-  QCOMPARE(errorAt(3).value(QStringLiteral("message")).toString(),
-           QStringLiteral("The Live request failed with HTTP 409."));
+  // A code the client does not know is the client's own failure, marked as worth trying again
+  // whatever the server said, with the server's own code and words kept beside it.
+  QCOMPARE(errorAt(3),
+           (QVariantMap{
+               {QStringLiteral("code"),
+                QStringLiteral("LIVE_CLIENT_UNKNOWN_ANSWER")},
+               {QStringLiteral("message"),
+                QStringLiteral(
+                    "The server answered in a way Elixir doesn't understand.")},
+               {QStringLiteral("retryable"), true},
+               {QStringLiteral("status"), 409},
+               {QStringLiteral("serverCode"),
+                QStringLiteral("LIVE_SOMETHING_NEW")},
+               {QStringLiteral("serverMessage"),
+                QStringLiteral("Something new.")},
+           }));
+}
+
+namespace {
+
+QVariantMap unknownAnswer(int status, const QString &serverCode,
+                          const QString &serverMessage) {
+  return {
+      {QStringLiteral("code"), QStringLiteral("LIVE_CLIENT_UNKNOWN_ANSWER")},
+      {QStringLiteral("message"),
+       QStringLiteral(
+           "The server answered in a way Elixir doesn't understand.")},
+      {QStringLiteral("retryable"), true},
+      {QStringLiteral("status"), status},
+      {QStringLiteral("serverCode"), serverCode},
+      {QStringLiteral("serverMessage"), serverMessage},
+  };
+}
+
+QVariantMap networkFailure() {
+  return {
+      {QStringLiteral("code"), QStringLiteral("LIVE_CLIENT_NETWORK")},
+      {QStringLiteral("message"),
+       QStringLiteral("The Live request could not be completed.")},
+      {QStringLiteral("retryable"), true},
+  };
+}
+
+// A refusal envelope built from its parts, for the shapes Live's own refusal can take and the
+// ones it cannot.
+QByteArray refusalEnvelope(const QJsonValue &errors,
+                           const QJsonValue &data = QJsonValue::Null) {
+  return QJsonDocument(QJsonObject{
+                           {QStringLiteral("data"), data},
+                           {QStringLiteral("meta"), meta(QStringLiteral("none"))},
+                           {QStringLiteral("errors"), errors},
+                       })
+      .toJson(QJsonDocument::Compact);
+}
+
+ScriptedHttpResponse textResponse(const QByteArray &body, int status) {
+  ScriptedHttpResponse response;
+  response.statusCode = status;
+  response.headers.append({QByteArrayLiteral("content-type"),
+                           QByteArrayLiteral("text/html")});
+  response.body = body;
+  return response;
+}
+
+QVariantMap playingObservation() {
+  return {{QStringLiteral("playerState"), QStringLiteral("playing")},
+          {QStringLiteral("observedAt"),
+           QStringLiteral("2026-07-10T20:00:00.000Z")}};
+}
+
+} // namespace
+
+void LiveClientTests::anUnknownAnswerHasItsOwnFailureOnEveryCall() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  const QByteArray refusal = liveRefusal(QStringLiteral("LIVE_SOMETHING_NEW"),
+                                         QStringLiteral("Something new."), false);
+  const QList<QPair<int, std::function<quint64()>>> calls{
+      {409, [&live]() { return live.browseProviders(quint64{1} << 40); }},
+      {503, [&live]() { return live.listProviders(9); }},
+      {503, [&live]() { return live.listAdminProviders(9); }},
+      {409,
+       [&live]() {
+         return live.setAdminProviderGrant(kProviderId, kProfileId, true,
+                                           false, 7, 9);
+       }},
+      {503,
+       [&live]() {
+         return live.createSession(
+             kProviderId, QStringLiteral("lvk1.item.fixture-key-value"),
+             QStringLiteral("lvk1.stream.fixture-key-value"), {},
+             QStringLiteral("idempotency-key-0001"), 9);
+       }},
+      {409,
+       [&live]() {
+         return live.heartbeatSession(kSessionId, 4, playingObservation(), 9);
+       }},
+      {503,
+       [&live]() {
+         return live.refreshSession(kSessionId, 4,
+                                    QStringLiteral("expiry_threshold"), 9);
+       }},
+      {409,
+       [&live]() {
+         return live.failoverSession(
+             kSessionId, 4, QStringLiteral("manual_source_switch"),
+             QStringLiteral("lvk1.source.fixture-backup"), 9);
+       }},
+      {409, [&live]() { return live.endSession(kSessionId, 4, 9); }},
+  };
+  for (const auto &[status, call] : calls) {
+    network.enqueue(jsonResponse(refusal, status));
+    failed.clear();
+    const quint64 requestId = call();
+    QVERIFY(requestId > 0);
+    scheduler.runDue();
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(failed.at(0).at(0).toULongLong(), requestId);
+    QCOMPARE(failed.at(0).at(3).toMap(),
+             unknownAnswer(status, QStringLiteral("LIVE_SOMETHING_NEW"),
+                           QStringLiteral("Something new.")));
+  }
+  QCOMPARE(network.capturedRequests().size(), calls.size());
+}
+
+void LiveClientTests::aRefusalNotInLivesFormStaysANetworkFailure() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  const QJsonObject unknown{
+      {QStringLiteral("code"), QStringLiteral("LIVE_SOMETHING_NEW")},
+      {QStringLiteral("message"), QStringLiteral("Something new.")},
+      {QStringLiteral("retryable"), false},
+  };
+  QJsonObject numericCode = unknown;
+  numericCode.insert(QStringLiteral("code"), 5);
+  QJsonObject blankCode = unknown;
+  blankCode.insert(QStringLiteral("code"), QStringLiteral("   "));
+  const QList<ScriptedHttpResponse> answers{
+      // A proxy's page: the server may not have been reached at all.
+      textResponse(QByteArrayLiteral("<html>Bad gateway</html>"), 502),
+      textResponse(QByteArray(), 502),
+      jsonResponse(R"({"code":"unavailable","message":"x"})", 503),
+      jsonResponse(refusalEnvelope(QJsonArray{numericCode}), 409),
+      jsonResponse(refusalEnvelope(QJsonArray{blankCode}), 409),
+      jsonResponse(refusalEnvelope(QJsonArray{unknown},
+                                   QJsonObject{{QStringLiteral("x"), 1}}),
+                   409),
+      jsonResponse(refusalEnvelope(QJsonArray{}), 409),
+      jsonResponse(refusalEnvelope(QJsonArray{QStringLiteral("x")}), 409),
+      jsonResponse(QJsonDocument(QJsonObject{
+                                     {QStringLiteral("data"), QJsonValue::Null},
+                                     {QStringLiteral("meta"), QStringLiteral("x")},
+                                     {QStringLiteral("errors"), QJsonArray{unknown}},
+                                 })
+                       .toJson(QJsonDocument::Compact),
+                   409),
+      jsonResponse(QJsonDocument(QJsonObject{
+                                     {QStringLiteral("meta"), meta(QStringLiteral("none"))},
+                                     {QStringLiteral("errors"), QJsonArray{unknown}},
+                                 })
+                       .toJson(QJsonDocument::Compact),
+                   409),
+  };
+  for (const ScriptedHttpResponse &answer : answers) {
+    network.enqueue(answer);
+    failed.clear();
+    QVERIFY(live.listProviders(9) > 0);
+    scheduler.runDue();
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(failed.at(0).at(3).toMap(), networkFailure());
+  }
+}
+
+void LiveClientTests::aLiveRefusalBeyondWhatTheClientTakesIsAnUnknownAnswer() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  const QString known = QStringLiteral("LIVE_PROVIDER_UNAVAILABLE");
+  const QString longMessage(300, QLatin1Char('m'));
+  const QList<QJsonObject> errors{
+      {{QStringLiteral("code"), known},
+       {QStringLiteral("message"), longMessage},
+       {QStringLiteral("retryable"), true}},
+      {{QStringLiteral("code"), known},
+       {QStringLiteral("message"), QStringLiteral("No mark.")}},
+      {{QStringLiteral("code"), known},
+       {QStringLiteral("message"), QStringLiteral("Too soon.")},
+       {QStringLiteral("retryable"), true},
+       {QStringLiteral("retryAfterSeconds"), 0}},
+  };
+  const QStringList messages{longMessage, QStringLiteral("No mark."),
+                             QStringLiteral("Too soon.")};
+  for (qsizetype index = 0; index < errors.size(); ++index) {
+    network.enqueue(jsonResponse(refusalEnvelope(QJsonArray{errors.at(index)}), 503));
+    failed.clear();
+    QVERIFY(live.listAdminSessions(9) > 0);
+    scheduler.runDue();
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(failed.at(0).at(3).toMap(),
+             unknownAnswer(503, known, messages.at(index)));
+  }
+}
+
+void LiveClientTests::theServersCodeAndWordsAreCut() {
+  ApiClient auth;
+  auth.setBaseUrl(QStringLiteral("https://server.example"));
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  const QString longCode = QStringLiteral("LIVE_") + QString(195, QLatin1Char('X'));
+  const QString longMessage = QString(600, QLatin1Char('w'));
+  const QList<QPair<QJsonObject, QPair<QString, QString>>> cases{
+      {{{QStringLiteral("code"), QStringLiteral("  ") + longCode + QStringLiteral("  ")},
+        {QStringLiteral("message"), QStringLiteral("Long code.")},
+        {QStringLiteral("retryable"), false}},
+       {longCode.left(128), QStringLiteral("Long code.")}},
+      {{{QStringLiteral("code"), QStringLiteral("LIVE_SOMETHING_NEW")},
+        {QStringLiteral("message"), QStringLiteral(" ") + longMessage},
+        {QStringLiteral("retryable"), false}},
+       {QStringLiteral("LIVE_SOMETHING_NEW"), longMessage.left(512)}},
+      {{{QStringLiteral("code"), QStringLiteral("LIVE_SOMETHING_NEW")},
+        {QStringLiteral("retryable"), false}},
+       {QStringLiteral("LIVE_SOMETHING_NEW"), QString()}},
+      {{{QStringLiteral("code"), QStringLiteral("LIVE_SOMETHING_NEW")},
+        {QStringLiteral("message"), 42},
+        {QStringLiteral("retryable"), false}},
+       {QStringLiteral("LIVE_SOMETHING_NEW"), QString()}},
+  };
+  QCOMPARE(longCode.size(), 200);
+  for (const auto &[error, kept] : cases) {
+    network.enqueue(jsonResponse(refusalEnvelope(QJsonArray{error}), 409));
+    failed.clear();
+    QVERIFY(live.getAdminKeyState(9) > 0);
+    scheduler.runDue();
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(failed.at(0).at(3).toMap(),
+             unknownAnswer(409, kept.first, kept.second));
+  }
+}
+
+// The same three answers from a real server on this computer, through real Qt: the proof that
+// the scripted network tells the truth about a refusal.
+void LiveClientTests::realQtReportsAnErrorAndKeepsTheBodyOfARefusal() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  int answered = 0;
+  server.setHandler([&answered](const LocalHttpRequest &) {
+    LocalHttpResponse response;
+    ++answered;
+    if (answered == 1) {
+      response.status = 409;
+      response.body = liveRefusal(QStringLiteral("LIVE_SOMETHING_NEW"),
+                                  QStringLiteral("Something new."), false);
+    } else if (answered == 2) {
+      response.status = 502;
+      response.body = "<html>Bad gateway</html>";
+    } else {
+      response.status = 404;
+      response.body = liveRefusal(QStringLiteral("LIVE_PROVIDER_NOT_FOUND"),
+                                  QStringLiteral("Live provider not found."),
+                                  false);
+    }
+    return response;
+  });
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("test-access-token"));
+  LiveApiClient live(&auth);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+
+  QVERIFY(live.listProviders(9) > 0);
+  QVERIFY(failed.wait(5'000));
+  QCOMPARE(failed.at(0).at(3).toMap(),
+           unknownAnswer(409, QStringLiteral("LIVE_SOMETHING_NEW"),
+                         QStringLiteral("Something new.")));
+  QVERIFY(live.listProviders(9) > 0);
+  QVERIFY(failed.wait(5'000));
+  QCOMPARE(failed.at(1).at(3).toMap(), networkFailure());
+  QVERIFY(live.listProviders(9) > 0);
+  QVERIFY(failed.wait(5'000));
+  QCOMPARE(failed.at(2).at(3).toMap(),
+           (QVariantMap{
+               {QStringLiteral("code"), QStringLiteral("LIVE_PROVIDER_NOT_FOUND")},
+               {QStringLiteral("message"),
+                QStringLiteral("Live provider not found.")},
+               {QStringLiteral("retryable"), false},
+           }));
+  QCOMPARE(answered, 3);
 }
 
 namespace {

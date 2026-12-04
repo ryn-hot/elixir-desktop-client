@@ -1563,6 +1563,26 @@ void LiveApiClient::complete(QNetworkReply *reply, const Request &request,
                            apiError.toVariantMap());
         return;
       }
+      // An answer in Live's own form that this app cannot read (a code it does not know, or a
+      // field beyond what it takes): the server was reached and said something. It keeps the
+      // mark of a network fault, so whatever decides by that mark goes as before; only its code,
+      // its sentence and the server's own code and words are its own.
+      if (status >= 400) {
+        if (const auto unread = Live::unreadRefusal(document)) {
+          QVariantMap error = localError(
+              QStringLiteral("LIVE_CLIENT_UNKNOWN_ANSWER"),
+              QStringLiteral(
+                  "The server answered in a way Elixir doesn't understand."),
+              true);
+          error.insert(QStringLiteral("status"), status);
+          error.insert(QStringLiteral("serverCode"), unread->code);
+          error.insert(QStringLiteral("serverMessage"), unread->message);
+          m_generations.remove(request.id);
+          emit requestFailed(request.id, request.generation, request.endpoint,
+                             error);
+          return;
+        }
+      }
     }
     const QString message =
         reply->error() == QNetworkReply::NoError

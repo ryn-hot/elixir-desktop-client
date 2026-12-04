@@ -212,10 +212,121 @@ TicketClient {
     function fetchAnimeInferenceSettings() { note("fetchAnimeInferenceSettings", []) }
     function setAnimeInferenceSlowHardwareEnabled(enabled) { note("setAnimeInferenceSlowHardwareEnabled", [enabled]) }
 
-    // ---- the Live TV block, whose state the page loads for it ----
+    // ---- the state of Live TV's protection, which the keeper of Live TV set-up reads ----
+    // Played as the real client plays it (fetchLiveEgressStatus, setLiveEgressLoading,
+    // updateLiveEgressStatus, emitRequestError), as unkind as it:
+    //   - fetchLiveEgressStatus() raises liveEgressLoading (told only when it was down) and
+    //     sends one request, outside any ticket. There is no number to tell two reads apart.
+    //   - a good answer lowers liveEgressLoading FIRST (told), then keeps the status and tells
+    //     liveEgressChanged ONLY when the value differs from what was held: the same answer
+    //     again says nothing more than the busy mark falling.
+    //   - an answer of the wrong shape lowers the busy mark, then tells requestFailed alone,
+    //     with "Live egress status response was invalid.", and keeps what was held.
+    //   - a refusal lowers the busy mark first, then tells requestFailedDetailed with the
+    //     server's code, then requestFailed with its sentence; the status held is KEPT.
+    // The test's helpers, each answering a read that is out (or one the client made by itself
+    // after a change) and returning whether there was one to answer:
+    //     apiClient.egressAnswer(apiClient.egressStatus("off", "require_protected"))
+    //     apiClient.egressFail()               by default 404 LIVE_PROVIDER_NOT_FOUND: Live switched off
+    //     apiClient.egressInvalid()
+    // Where it still differs from the real client: the status is handed out as a plain object
+    // (its lists pass Array.isArray, two reads give the same object, a write to it is kept), and
+    // a value written into liveEgressStatus by hand tells nothing.
     property var liveEgressStatus: ({})
     property bool liveEgressLoading: false
-    function fetchLiveEgressStatus() { note("fetchLiveEgressStatus", []) }
+    signal liveEgressChanged()
+    readonly property string egressPath: "/api/v1/live/admin/egress"
+    property int egressReadsOut: 0
+    function fetchLiveEgressStatus() {
+        note("fetchLiveEgressStatus", [])
+        egressReadsOut += 1
+        liveEgressLoading = true
+    }
+    function egressEnds() {
+        if (egressReadsOut > 0) {
+            egressReadsOut -= 1
+        }
+        liveEgressLoading = false
+    }
+    function egressAnswer(status) {
+        var had = egressReadsOut > 0
+        egressEnds()
+        if (!egressShapeOk(status)) {
+            requestFailed(egressPath, "Live egress status response was invalid.")
+            return had
+        }
+        var value = JSON.parse(JSON.stringify(status))
+        if (!sameValue(value, liveEgressStatus)) {
+            liveEgressStatus = value
+            liveEgressChanged()
+        }
+        return had
+    }
+    function egressInvalid() {
+        var had = egressReadsOut > 0
+        egressEnds()
+        requestFailed(egressPath, "Live egress status response was invalid.")
+        return had
+    }
+    function egressFail(words, detail) {
+        var had = egressReadsOut > 0
+        var message = words === undefined || words === null || String(words).trim() === "" ? "The Live resource was not found." : String(words)
+        var error = { endpoint: egressPath, message: message, status: 404, code: "LIVE_PROVIDER_NOT_FOUND", retryable: false }
+        for (var key in (detail || ({}))) {
+            error[key] = detail[key]
+        }
+        egressEnds()
+        requestFailedDetailed(egressPath, error)
+        requestFailed(egressPath, message)
+        return had
+    }
+    function egressShapeOk(status) {
+        if (status === null || status === undefined || typeof status !== "object" || status instanceof Array) {
+            return false
+        }
+        return Object.keys(status).sort().join(",") === "activeBindings,assignments,availableCapacity,defaultPolicy,enabled,profiles,ready"
+            && typeof status.enabled === "boolean" && typeof status.ready === "boolean"
+            && typeof status.activeBindings === "number" && typeof status.availableCapacity === "number"
+            && status.defaultPolicy !== null && typeof status.defaultPolicy === "object"
+            && (status.profiles instanceof Array) && (status.assignments instanceof Array)
+    }
+    // Equal as the client's maps are equal: the same keys and values, in any order.
+    function sameValue(a, b) {
+        if (a === b) {
+            return true
+        }
+        if (a === null || b === null || a === undefined || b === undefined || typeof a !== "object" || typeof b !== "object") {
+            return false
+        }
+        if ((a instanceof Array) !== (b instanceof Array)) {
+            return false
+        }
+        var keysA = Object.keys(a).sort()
+        var keysB = Object.keys(b).sort()
+        if (keysA.join(",") !== keysB.join(",")) {
+            return false
+        }
+        for (var i = 0; i < keysA.length; ++i) {
+            if (!sameValue(a[keysA[i]], b[keysA[i]])) {
+                return false
+            }
+        }
+        return true
+    }
+    // A status in the server's shape: the server's own default `mode`, and a rule saved for
+    // everyone when `saved` is given.
+    function egressStatus(mode, saved) {
+        var own = mode === undefined || mode === null ? "off" : String(mode)
+        var rows = []
+        if (saved !== undefined && saved !== null) {
+            rows.push({ id: "e1f2a3b4-c5d6-4e7f-8091-a2b3c4d5e6f7", scopeType: "server_default", scopeKey: "server", mode: String(saved),
+                        policyId: saved === "off" ? null : "warp", allowFallback: false, revision: 1 })
+        }
+        return { enabled: true, ready: true, activeBindings: 0, availableCapacity: 4,
+                 defaultPolicy: { mode: own, policyId: own === "off" ? null : "warp", allowFallback: false },
+                 profiles: [{ id: "warp", name: "Cloudflare WARP", kind: "warp", selectableByProfiles: true }],
+                 assignments: rows }
+    }
 
     // ---- videos playing now ----
     property var playbackAdminDiagnostics: ({})

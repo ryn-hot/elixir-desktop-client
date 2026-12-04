@@ -165,7 +165,8 @@ Item {
         "addon": "addons/AddonPage.qml",
         "store": "addons/StorePage.qml",
         "settings": "settings/SettingsPage.qml",
-        "player": "player/PlayerPage.qml"
+        "player": "player/PlayerPage.qml",
+        "liveSetup": "live/LiveSetupPage.qml"
     })
     property var pageSources: defaultPageSources
     function pageSource(kind) {
@@ -789,6 +790,70 @@ Item {
     }
     function said(value) {
         return value === undefined || value === null ? "" : String(value)
+    }
+
+    // Live TV set-up, in the Settings place over its first page, at one of its groups ("sources",
+    // "who", "watching", "protect", "addresses", "keys", or "" for the top; any other word is the
+    // top). The page already there is shown at that group; otherwise it is pushed over the
+    // Settings page, in one step when the place is out of sight, so the Settings page never comes
+    // into sight on the way and reads nothing. Back leads to Settings, and from there to where the
+    // person was. Afterwards the keyboard is on the page itself, as openSettingsAt leaves it on
+    // the Settings page: keys typed next would otherwise go to the page left behind. True when the
+    // page was opened; signed out it is the Settings entry's road, and false.
+    function openLiveSetup(group) {
+        var wanted = said(group)
+        if (["", "sources", "who", "watching", "protect", "addresses", "keys"].indexOf(wanted) < 0) {
+            wanted = ""
+        }
+        if (apiClient.authToken === "") {
+            open("settings")                // the sign-in page, or the wait for a kept sign-in
+            return false
+        }
+        var kept = stacks["settings"]
+        var top = kept ? kept.currentItem : null
+        var page = null
+        if (kept && kept.depth === 3 && top !== null && String(top.objectName) === "liveSetupPage") {
+            // Already over Settings: shown as it was left, at the group asked.
+            if (current !== "settings") {
+                open("settings")
+            }
+            page = top
+        } else if (current === "settings" && kept) {
+            // In sight. A page over Settings is swapped for this one in one step; over Settings
+            // itself it slides in as any page does, and is in sight while it slides.
+            var here = { stackView: kept, group: wanted, keeper: settingsKeeper(kept) }
+            if (kept.depth > 2) {
+                kept.replace(kept.get(2, StackView.DontLoad), pageSource("liveSetup"), here, StackView.Immediate)
+            } else {
+                kept.push(pageSource("liveSetup"), here)
+            }
+            page = kept.currentItem
+        } else {
+            // Out of sight. The place is made, or brought back to its first page, and the page is
+            // put over it while the place is still hidden; only then does it come into sight.
+            var stack = ensureStack("settings")
+            if (stack.depth > 2) {
+                stack.pop(stack.get(1, StackView.DontLoad), StackView.Immediate)
+            }
+            stack.push(pageSource("liveSetup"), { stackView: stack, group: wanted, keeper: settingsKeeper(stack) },
+                       StackView.Immediate)
+            open("settings")
+            page = stack.currentItem
+        }
+        if (page === null) {
+            return false
+        }
+        if (typeof page.showGroup === "function") {
+            page.showGroup(wanted)
+        }
+        page.forceActiveFocus()
+        return true
+    }
+    // The keeper of Live TV set-up's notes that the Settings page owns, handed to set-up; none
+    // when the Settings page has none.
+    function settingsKeeper(stack) {
+        var page = stack ? stack.get(1, StackView.DontLoad) : null
+        return page && page.liveSetupKeeper !== undefined ? page.liveSetupKeeper : null
     }
 
     // Settings, at one of its rows: the place is brought back to its first page while out of

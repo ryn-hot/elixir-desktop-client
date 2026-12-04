@@ -8,8 +8,8 @@ import "support" as Support
 
 // The rebuilt Settings screen with every real group in it: that each row the index lists is
 // built once and in its own group, that every group can be opened on a server that says little,
-// and that nothing is asked of the server on behalf of someone who may not see it. The two
-// classic blocks the screen keeps are stand-ins here; everything else is the real thing.
+// and that nothing is asked of the server on behalf of someone who may not see it. Everything in
+// it is the real thing.
 TestCase {
     id: testCase
     name: "GlasshouseSettingsWhole"
@@ -27,15 +27,14 @@ TestCase {
         Item { id: host; anchors.fill: parent }
     }
 
-    // The group that holds a classic block, put together as its own file puts it together, with
-    // the block stood in for.
+    // The group with Live TV's two rows, put together as its own file puts it together.
     Component {
         id: serverGroup
         Settings.SettingsPane {
             groupId: "server"
             Settings.ServerConnectionPart {}
             Settings.ServerAbilitiesPart {}
-            Settings.ServerLivePart { liveBlockSource: Qt.resolvedUrl("support/ClassicBlock.qml") }
+            Settings.ServerLivePart {}
         }
     }
     Component {
@@ -134,7 +133,7 @@ TestCase {
             verify(group.contentHeight > 80, everyGroup[g] + " shows something")
         }
         // Every request the screen itself made was inside a ticket. The one that is not is the
-        // state of the classic Live TV block, loaded for it the way the classic screen does.
+        // state of Live TV's protection, read for the word of its row.
         var outside = apiClient.calls.filter(function(call) { return call.ticket === 0 }).map(function(call) { return call.name })
         compare(outside, ["fetchLiveEgressStatus"])
     }

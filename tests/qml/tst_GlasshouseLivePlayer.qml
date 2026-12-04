@@ -855,7 +855,7 @@ TestCase {
         compare(sb.callsOf("switchSource").length, 1)
         compare(page.store.view, "changingPicture")
         verify(page.menuOpen, "the menu stays open through the person's own change")
-        verify(sb.failRecovery("LIVE_SOURCE_UNAVAILABLE", "No.", false))
+        verify(sb.failRecovery("LIVE_STREAM_UNAVAILABLE", "No.", false))
         settle()
         compare(sb.state, "refreshing")
         verify(page.menuOpen)

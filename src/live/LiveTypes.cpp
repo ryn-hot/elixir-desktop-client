@@ -1543,6 +1543,32 @@ ParseResult<ErrorEnvelope> parseError(const QJsonDocument &document) {
   return {std::move(envelope), {}};
 }
 
+std::optional<UnreadRefusal> unreadRefusal(const QJsonDocument &document) {
+  if (!document.isObject()) {
+    return std::nullopt;
+  }
+  const QJsonObject object = document.object();
+  if (!object.contains(QStringLiteral("data")) ||
+      !object.value(QStringLiteral("data")).isNull() ||
+      !object.value(QStringLiteral("meta")).isObject() ||
+      !object.value(QStringLiteral("errors")).isArray()) {
+    return std::nullopt;
+  }
+  const QJsonArray errors = object.value(QStringLiteral("errors")).toArray();
+  if (errors.isEmpty() || !errors.first().isObject()) {
+    return std::nullopt;
+  }
+  const QJsonObject first = errors.first().toObject();
+  const QJsonValue code = first.value(QStringLiteral("code"));
+  if (!code.isString() || code.toString().trimmed().isEmpty()) {
+    return std::nullopt;
+  }
+  const QJsonValue message = first.value(QStringLiteral("message"));
+  return UnreadRefusal{
+      code.toString().trimmed().left(128),
+      message.isString() ? message.toString().trimmed().left(512) : QString()};
+}
+
 QVariantList providersToVariants(const QList<Provider> &providers) {
   QVariantList result;
   result.reserve(providers.size());

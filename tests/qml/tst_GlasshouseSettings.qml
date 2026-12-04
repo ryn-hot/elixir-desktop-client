@@ -256,11 +256,16 @@ TestCase {
     function test_each_kind_of_person_sees_the_rows_meant_for_them() {
         var page = makePage()
         verify(page.can("you") && page.can("admin") && page.can("owner") && page.can("live") && page.can("live-owner") && page.can("scan"))
+        verify(page.can("live-setup"))
         apiClient.homeRole = "admin"                         // an admin is not the owner
         verify(page.can("admin") && !page.can("owner") && !page.can("live-owner") && page.can("live"))
+        verify(page.can("live-setup"))
         apiClient.capabilities = ["settings_manage"]
         verify(page.can("admin") && !page.can("live") && !page.can("scan"))
+        verify(!page.can("live-setup"))
         compare(groupIds(page), ["playback", "privacy", "sources", "people", "server", "advanced"])
+        apiClient.capabilities = ["secrets_manage"]          // Live TV set-up's security keys alone
+        verify(page.can("live-setup") && !page.can("live") && !page.can("live-owner"))
         apiClient.authToken = ""
         verify(!page.can("you") && !page.can("admin"))
         compare(groupIds(page), [])
@@ -303,6 +308,10 @@ TestCase {
         verify(page.matches.map(function(match) { return match.name }).indexOf("privacy.way") >= 0)
         page.setSearchQuery("clear auth")
         compare(page.matches[0].name, "people.sign-out")
+        page.setSearchQuery("Open Live administration")
+        verify(page.matches.map(function(match) { return match.name }).indexOf("server.live-setup") >= 0)
+        page.setSearchQuery("egress")
+        verify(page.matches.map(function(match) { return match.name }).indexOf("server.live-protect") >= 0)
         // every word must be there
         page.setSearchQuery("next episode zebra")
         compare(page.matches.length, 0)
@@ -493,7 +502,7 @@ TestCase {
                     compare(row.section, section.id)
                     verify(row.title !== "" && row.help !== "", name + " has a title and a help line")
                     verify(row.title.length <= 40, name + ": a title is short")
-                    verify(["you", "admin", "owner", "live", "live-owner", "scan"].indexOf(row.who) >= 0, name + " says who it is for")
+                    verify(["you", "admin", "owner", "live", "live-owner", "live-setup", "scan"].indexOf(row.who) >= 0, name + " says who it is for")
                 }
             }
         }

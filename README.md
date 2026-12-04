@@ -111,13 +111,23 @@ groups on the left and the one that is open on the right. The classic look keeps
   `apiClient.signOutTellingServer()` forgets the sign-in, drops what is under way (a renewal of
   the sign-in among it) and tells the server in the background with a time limit; the frame
   says so if the server could not be told.
-- **Kept as they are**, until their own screens are rebuilt: the Live TV set-up page is pushed as
-  the classic button pushes it, and the Live TV protection is the classic block, loaded only while
-  its group is open. "Manage add-ons…" is shown to the person who runs the server only, and opens
-  the rebuilt Add-ons place (`frame.open("extensions")`). The add-on store's own rows and the
-  download apps' rows are rebuilt (see the add-on store, below).
+- **A row that is one button.** A `SettingsRow` with `pressable: true` is pressed whole, by the
+  pointer and by Return, Enter or Space (a held key presses once), and shows a status word and a
+  chevron where another row shows its control.
+- **Live TV's two rows** (`ServerLivePart.qml`) are such rows and open Live TV set-up, which is
+  rebuilt (see the Live TV pages, below), through `frame.openLiveSetup(group)`: "Set up Live
+  TV…", for whoever may manage Live TV or its security keys, at its top; "Protect Live TV", for
+  the owner who may manage Live TV and change settings, at its VPN rule, which the row's status
+  word names. That word comes from `LiveSetupKeeper.qml`, which the Settings page owns
+  (`liveSetupKeeper`) and hands to the set-up page; for the person who sees "Protect Live TV" the
+  part asks it to read when it comes into sight and after a new sign-in. With Live TV switched off on the server both rows say so, and "Protect Live TV" opens
+  nothing.
+- **"Manage add-ons…"** is shown to the person who runs the server only, and opens the rebuilt
+  Add-ons place (`frame.open("extensions")`). The add-on store's own rows and the download apps'
+  rows are rebuilt (see the add-on store, below).
 - **One row from elsewhere.** `openRow(rowName)` opens the row's group and brings the row into
-  sight once it is shown; the frame's `openSettingsAt(rowName)` uses it.
+  sight once it is shown; the frame's `openSettingsAt(rowName)` uses it, and
+  `openLiveSetup(group)` opens Live TV set-up over Settings at one of its groups.
 
 To add a row: add it to `SettingsIndex.qml`, write the `Setting` in its group or part, and give
 it a test (`tests/qml/tst_GlasshouseSettings*.qml`; `tests/qml/support/` has stand-ins for the
@@ -890,8 +900,8 @@ The classic look keeps `views/LiveView.qml`, `views/LiveDetailsView.qml`,
   in the player the add-on's page is pushed over the player on the Live stack (the
   frame's page source "addon"), and popped again when the add-on's account is connected, and the
   player tries once more. "Open the add-on store" calls `frame.openStore()` with no filter; "Set
-  it up" for the VPN calls `frame.openSettingsAt("server.live-protect")`. Add-ons' "Open live TV"
-  calls `frame.openLive()`.
+  it up" for the VPN calls `frame.openLiveSetup("protect")`. Add-ons' "Open live TV" calls
+  `frame.openLive()`.
 - **The toolbar's refresh.** The frame draws one refresh button at the toolbar's right for the
   page on top when that page offers `refreshShown`, `refreshBusy`, `refreshLabel` (its spoken
   name) and `refreshNow()`: the button `liveRefreshButton` in its slot `liveRefreshSlot`, and the
@@ -918,14 +928,31 @@ The classic look keeps `views/LiveView.qml`, `views/LiveDetailsView.qml`,
 - **Words.** `LiveText.qml` makes every word of Live TV and a programme, and is the one place that
   turns the server's answers and codes into plain words (`reasonOf(error, doing, where)`);
   `LivePlayerText.qml` makes the player's own words.
+- **Live TV set-up.** `LiveSetupPage.qml` (`objectName: "liveSetupPage"`) is pushed over the
+  Settings place's first page by the frame's `openLiveSetup(group)`, which shows it at one of its
+  six groups: where Live TV comes from, who can watch, watching now, protecting Live TV, the
+  allowed addresses and the security keys (the last two folded, read when first opened). Each
+  group is shown only to whoever the server lets use it; a person who may use none gets a calm
+  panel. `LiveSetupStore.qml` reads and changes, one change at a time, each said on its own row
+  or sheet; `LiveSetupKeeper.qml`, which the Settings page owns and hands over, keeps the word of
+  the "Protect Live TV" row and the notes of who was just set; `LiveSetupText.qml` makes every
+  word, and `LiveText.reasonOf(error, "setup", where)` the words of a refusal. A change that
+  takes something away (turning an add-on off, a stop, changing or removing an address, a weaker
+  VPN rule) asks first; the sheet for another key says first what changing it stops. Refresh
+  is the toolbar's, by its four names ("Refresh Live TV set-up"). The keyboard is the Settings
+  screen's: Qt's Tab chain and the controls' own keys; the page takes the keyboard when it is
+  opened.
 
-Tests are `tests/qml/tst_GlasshouseLive*.qml`, `tst_GlasshouseProgramme*.qml`,
-`tst_LiveBrowseStandIn.qml` and `tst_LivePlayerStandIn.qml`, each also registered on its own with
+Tests are `tests/qml/tst_GlasshouseLive*.qml` (Live TV set-up's among them:
+`tst_GlasshouseLiveSetup*.qml`), `tst_GlasshouseProgramme*.qml`, `tst_LiveBrowseStandIn.qml`,
+`tst_LivePlayerStandIn.qml` and `tst_LiveSetupStandIn.qml`, each also registered on its own with
 a limit fitting its run (`ctest -L live`). The frame's part is in `tst_GlasshouseFrame.qml`. The
 stand-ins `tests/qml/support/LiveBrowseStandIn.qml` (the Live connection's browse calls),
-`LiveAccountClient.qml` (the sign-in around it) and `LivePlayerStandIn.qml` (the Live player)
-are written from the C++ and follow its order of signals. The preview tool takes
-`--person-profile-id <uuid>`, kept with the sign-in as the app keeps the active profile's id.
+`LiveAccountClient.qml` (the sign-in around it), `LivePlayerStandIn.qml` (the Live player) and
+`LiveSetupStandIn.qml` (the Live connection's set-up calls and the client's VPN rule, profile
+list and add-on switch) are written from the C++ and follow its order of signals. The preview
+tool takes `--person-profile-id <uuid>`, kept with the sign-in as the app keeps the active
+profile's id.
 
 ### Live TV's C++, corrected in both looks
 
