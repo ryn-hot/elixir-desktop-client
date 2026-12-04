@@ -45,7 +45,9 @@ TestCase {
             sb[name].connect(function() {
                 testCase.record.push({ signal: name, argc: arguments.length, state: sb.state, sessionId: sb.sessionId,
                                        deliveryMode: sb.deliveryMode, errorCode: sb.errorCode,
-                                       closedReason: sb.closedReason, ends: sb.requestsOf("end").length })
+                                       failureRetryable: sb.failureRetryable, closedReason: sb.closedReason,
+                                       recovering: sb.recovering, reconnectAttempt: sb.reconnectAttempt,
+                                       ends: sb.requestsOf("end").length })
             })
         })
         sb.playbackLoadRequested.connect(function(url) {
@@ -836,43 +838,329 @@ TestCase {
         compare(sb.keptEnds().length, 0)
     }
 
-    // The Live client can refuse the create inside the call that sends it (a line of requests
-    // waiting for a renewed sign-in that is full), before the call returns its number. The
-    // controller keeps the number only after the call, so it does not hear the refusal: it stays
-    // "creating_session" with nothing out. Off unless a test sets it.
-    function test_a_create_refused_inside_the_call_is_not_heard_by_the_controller() {
-        make()
-        compare(sb.refuseCreateInside, null, "off by default")
-        var told = []
-        var starting = false
-        sb.liveClient.requestFailed.connect(function(id, generation, endpoint, error) {
-            told.push({ id: id, endpoint: endpoint, code: error.code, inside: starting })
+    // ---- a refusal told inside the call that sends ----
+    //
+    // The Live client can refuse a request inside the call that sends it, before the call returns
+    // its number (a full line of requests waiting for a renewed sign-in, or a server address it
+    // cannot use). The controller hears such a refusal and ends, before the call returns, exactly
+    // as for the same refusal told one turn later: the same signals in the same order, read with
+    // the same values, the same values at the end, the same requests. Each test below makes one
+    // of the controller's senders meet it, as a call from a page or the player's own does.
+
+    readonly property var queueFull: ({ code: "LIVE_CLIENT_AUTH_QUEUE_FULL",
+                                        message: "Too many Live requests are waiting for authentication.",
+                                        retryable: true })
+    readonly property string failureTail: JSON.stringify(["errorChanged", "recoveryChanged", "playbackCleared",
+                                                          "egressChanged", "sessionChanged", "liveWindowChanged",
+                                                          "observationChanged", "stateChanged", "stateChanged"])
+
+    // What the face and the controller's own members hold now.
+    function faceNow() {
+        return { state: sb.state, errorCode: sb.errorCode, failureMessage: sb.failureMessage,
+                 failureRetryable: sb.failureRetryable, closedReason: sb.closedReason, recovering: sb.recovering,
+                 recoveringNow: sb.recoveringNow(), reconnectAttempt: sb.reconnectAttempt, sessionId: sb.sessionId,
+                 keptEnds: sb.keptEnds(), loads: mpv.commands("loadfile").length, stops: mpv.commands("stop").length,
+                 inner: sb.privateState() }
+    }
+    function requestsNow() {
+        return sb.requests.map(function(request) {
+            return request.kind + ":" + request.status + (request.replay === true ? ":replay" : "")
         })
-        sb.refuseCreateInside = { code: "LIVE_CLIENT_AUTH_QUEUE_FULL",
-                                  message: "Too many Live requests are waiting for authentication.", retryable: true }
-        starting = true
-        begin()
-        starting = false
-        compare(told.length, 1)
-        compare(told[0].inside, true, "told inside the start")
-        compare(told[0].endpoint, "/api/v1/live/sessions")
-        compare(told[0].code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
-        compare(told[0].id, sb.requestsOf("create")[0].id)
-        compare(sb.state, "creating_session", "the controller did not hear it")
-        compare(sb.errorCode, "")
-        compare(sb.failureMessage, "")
-        compare(sb.requestsOf("create", "out").length, 0, "nothing is out")
+    }
+    function stillOut() {
+        return sb.requests.filter(function(request) { return request.status === "out" && request.kind !== "end" })
+    }
+    // `prepare`, then the refusal told one turn later (`later`, the test's helpers after the
+    // call), on one stand-in; `prepare`, then the same refusal told inside the call (`inside`,
+    // with the line full), on another. Both roads are compared here. Returns what the second saw,
+    // with what its Live client told and when.
+    function bothRoads(prepare, inside, later) {
+        make()
+        prepare()
+        var from = record.length
+        later()
+        var told = { trail: record.slice(from), face: faceNow(), requests: requestsNow() }
+        verify(told.face.errorCode !== "", "the later road ends with a failure")
+
+        make()
+        prepare()
+        from = record.length
+        var heard = []
+        sb.liveClient.requestFailed.connect(function(id, generation, endpoint, error) {
+            heard.push({ id: id, generation: generation, endpoint: endpoint, code: error.code,
+                         at: testCase.record.length, state: sb.state })
+        })
+        sb.refuseInside = queueFull
+        inside()
+        var seen = { trail: record.slice(from), face: faceNow(), requests: requestsNow() }
+        compare(JSON.stringify(seen.trail), JSON.stringify(told.trail), "the signals, in order, with their values")
+        compare(JSON.stringify(seen.face), JSON.stringify(told.face), "the values at the end")
+        compare(seen.requests, told.requests, "the same requests")
+        compare(stillOut().length, 0, "nothing is left out")
+        verify(heard.length > 0, "the Live client told it")
+        // Told on the Live client first, inside the call; the controller's failure comes after.
+        var failureAt = -1
+        for (var i = from; i < record.length; ++i) {
+            if (record[i].signal === "errorChanged" && record[i].errorCode === queueFull.code) {
+                failureAt = i
+                break
+            }
+        }
+        verify(failureAt >= heard[0].at, "the controller's failure comes after the client's telling")
+        compare(record.slice(from).filter(function(one) {
+            return one.signal === "errorChanged" && one.errorCode === queueFull.code
+        }).length, 1, "told once")
+        return { names: names(from), heard: heard, from: from }
+    }
+
+    function test_a_refusal_inside_the_call_is_off_by_default() {
+        make()
+        compare(sb.refuseInside, null)
+        var heard = 0
+        sb.liveClient.requestFailed.connect(function() { heard += 1 })
+        playing()
+        verify(sb.heartbeatAnswer({}))
+        verify(sb.heartbeatFires())
+        compare(heard, 0)
+        compare(sb.requestsOf("heartbeat", "out").length, 1)
+        compare(sb.state, "playing")
+    }
+
+    // The start: "failed" before start() returns, with the client's code, words and retry mark;
+    // nothing was held, so no end. No answer or later failure ever comes for that number, and a
+    // start once the line is free again plays.
+    function test_a_start_refused_inside_the_call_ends_as_one_told_later() {
+        var seen = bothRoads(function() {},
+                             function() { begin() },
+                             function() { begin(); verify(sb.failCreate(queueFull.code, queueFull.message, true)) })
+        var at = seen.names.lastIndexOf("errorChanged") - 2
+        compare(JSON.stringify(seen.names.slice(at)),
+                JSON.stringify(["errorChanged", "stateChanged"].concat(JSON.parse(failureTail))))
+        compare(record[seen.from + at + 1].state, "creating_session")
+        compare(sb.state, "failed")
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(sb.failureMessage, "Too many Live requests are waiting for authentication.")
+        compare(sb.failureRetryable, true)
+        compare(sb.closedReason, "")
+        compare(sb.recovering, false)
+        compare(sb.requestsOf("end").length, 0, "nothing was held, so no end")
+        compare(sb.keptEnds().length, 0)
+        compare(seen.heard.length, 1)
+        compare(seen.heard[0].endpoint, "/api/v1/live/sessions")
+        compare(seen.heard[0].id, sb.requestsOf("create")[0].id)
+        compare(seen.heard[0].generation, sb.requestsOf("create")[0].generation)
+        compare(seen.heard[0].state, "creating_session", "told while the start is under way")
         verify(!sb.answerCreate({}), "no answer ever comes")
         verify(!sb.failCreate("LIVE_PROVIDER_UNAVAILABLE", "Down.", true), "nor a later failure")
-        compare(sb.state, "creating_session")
-        sb.routeExited()
-        compare(sb.state, "idle")
-        compare(sb.requestsOf("end").length, 0, "nothing was held, so no end")
+        compare(sb.state, "failed")
 
-        sb.refuseCreateInside = null
+        sb.refuseInside = null
         begin()
-        compare(told.length, 1, "off again")
+        compare(seen.heard.length, 1, "off again")
         compare(sb.requestsOf("create", "out").length, 1)
         verify(sb.answerCreate({}))
+        verify(sb.fileLoaded())
+        compare(sb.state, "playing")
+    }
+
+    // A server address the client cannot use: the start fails at once, not worth trying again.
+    function test_a_start_with_a_server_address_the_client_cannot_use_fails_at_once() {
+        make()
+        sb.refuseInside = { code: "LIVE_CLIENT_BASE_URL_INVALID", message: "The server URL is invalid.", retryable: false }
+        begin()
+        compare(sb.state, "failed")
+        compare(sb.errorCode, "LIVE_CLIENT_BASE_URL_INVALID")
+        compare(sb.failureMessage, "The server URL is invalid.")
+        compare(sb.failureRetryable, false)
+        compare(sb.closedReason, "")
+        compare(stillOut().length, 0)
+        compare(sb.requestsOf("end").length, 0)
+    }
+
+    // A heartbeat, sent by a track choice, by sendHeartbeatNow or by the heartbeat timer: the
+    // playback is closed (its end sent) and "failed", before the call returns. A track choice
+    // refused so is never told to the server.
+    function test_a_heartbeat_refused_inside_the_call_ends_as_one_told_later_data() {
+        return [
+            { tag: "a track choice", act: "selectTrack" },
+            { tag: "sendHeartbeatNow", act: "sendHeartbeatNow" },
+            { tag: "the heartbeat timer", act: "heartbeatFires" }
+        ]
+    }
+    function test_a_heartbeat_refused_inside_the_call_ends_as_one_told_later(data) {
+        function act() {
+            if (data.act === "selectTrack") {
+                sb.selectTrack("audio", "2")
+            } else if (data.act === "sendHeartbeatNow") {
+                sb.sendHeartbeatNow()
+            } else {
+                sb.heartbeatFires()
+            }
+        }
+        var seen = bothRoads(function() {
+                                 playing()
+                                 verify(sb.heartbeatAnswer({}))
+                                 sb.observeMpv({ playbackPositionSeconds: 2, audioTracks: tracks(), subtitleTracks: [],
+                                                 audioTrackId: "1" })
+                             },
+                             act,
+                             function() { act(); verify(sb.failHeartbeat(queueFull.code, queueFull.message, true)) })
+        compare(JSON.stringify(seen.names), failureTail)
+        compare(record[seen.from + 7].state, "idle")
+        compare(sb.state, "failed")
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(sb.failureRetryable, true)
+        compare(sb.requestsOf("end").length, 1, "the playback's end is sent")
+        compare(sb.requestsOf("heartbeat", "failed").length, 1)
+        compare(seen.heard.length, 1)
+        verify(/^\/api\/v1\/live\/sessions\/[0-9a-f-]{36}\/heartbeat$/.test(seen.heard[0].endpoint), seen.heard[0].endpoint)
+        compare(seen.heard[0].state, "playing")
+        compare(mpv.commands("stop").length, 1, "the picture is stopped")
+    }
+
+    // "Try now": the reload, then its heartbeat refused inside the call: "failed".
+    function test_try_now_refused_inside_the_call_ends_as_one_told_later() {
+        var seen = bothRoads(function() {
+                                 playing()
+                                 verify(sb.heartbeatAnswer({}))
+                                 verify(sb.breakDown())
+                                 compare(sb.state, "reconnecting")
+                             },
+                             function() { sb.retryRecoveryNow() },
+                             function() {
+                                 sb.retryRecoveryNow()
+                                 verify(sb.failHeartbeat(queueFull.code, queueFull.message, true))
+                             })
+        compare(JSON.stringify(seen.names),
+                JSON.stringify(["recoveryChanged", "recoveryChanged", "playbackLoadRequested", "stateChanged"]
+                               .concat(JSON.parse(failureTail))))
+        compare(record[seen.from + 3].state, "loading")
+        compare(record[seen.from + 5].recovering, false)
+        compare(sb.state, "failed")
+        compare(seen.heard.length, 1)
+        compare(seen.heard[0].state, "loading")
+    }
+
+    // The person's change of picture: the move refused inside its call, so the start is replayed,
+    // and that is refused inside its own call too: "refreshing" and recoveryChanged are told
+    // before the failure, which ends "unavailable". The binding on recovering stays true, as on
+    // the C++ (no recoveryChanged follows the move to "idle").
+    function test_a_change_of_picture_refused_inside_the_call_ends_as_one_told_later() {
+        var seen = bothRoads(function() {
+                                 playing()
+                                 verify(sb.heartbeatAnswer({}))
+                             },
+                             function() { sb.switchSource(sb.availableSources[1].sourceKey) },
+                             function() {
+                                 sb.switchSource(sb.availableSources[1].sourceKey)
+                                 verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                                 verify(sb.failCreate(queueFull.code, queueFull.message, true))
+                             })
+        compare(JSON.stringify(seen.names),
+                JSON.stringify(["stateChanged", "recoveryChanged", "stateChanged", "recoveryChanged", "errorChanged",
+                                "recoveryChanged", "recoveryChanged", "playbackCleared", "egressChanged",
+                                "sessionChanged", "liveWindowChanged", "observationChanged", "stateChanged",
+                                "stateChanged"]))
+        compare(record[seen.from].state, "switching_source")
+        compare(record[seen.from + 2].state, "refreshing")
+        compare(sb.state, "unavailable")
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(sb.recovering, true, "a binding on it stays true")
+        compare(sb.recoveringNow(), false)
+        compare(seen.heard.length, 2)
+        verify(/\/failover$/.test(seen.heard[0].endpoint), seen.heard[0].endpoint)
+        compare(seen.heard[1].endpoint, "/api/v1/live/sessions")
+        compare(sb.requestsOf("create")[1].replay, true)
+        compare(sb.requestsOf("end").length, 1)
+    }
+
+    // The player's half-second look reports an error of the 401, 403 or 410 kind: the renewal is
+    // refused inside its call, the read that follows inside its own: "unavailable".
+    function test_a_renewal_refused_inside_the_players_look_ends_as_one_told_later() {
+        var broken = { playbackPositionSeconds: 3, error: "HTTP error 401 Unauthorized" }
+        var seen = bothRoads(function() {
+                                 playing()
+                                 verify(sb.heartbeatAnswer({}))
+                             },
+                             function() { sb.observeMpv(broken) },
+                             function() {
+                                 sb.observeMpv(broken)
+                                 verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                                 verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                             })
+        compare(JSON.stringify(seen.names),
+                JSON.stringify(["observationChanged", "stateChanged", "recoveryChanged", "recoveryChanged",
+                                "errorChanged", "recoveryChanged", "recoveryChanged", "playbackCleared",
+                                "egressChanged", "sessionChanged", "liveWindowChanged", "observationChanged",
+                                "stateChanged", "stateChanged"]))
+        compare(record[seen.from + 1].state, "refreshing")
+        compare(sb.state, "unavailable")
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(seen.heard.length, 2)
+        verify(/\/refresh$/.test(seen.heard[0].endpoint), seen.heard[0].endpoint)
+        verify(/^\/api\/v1\/live\/sessions\/[0-9a-f-]{36}$/.test(seen.heard[1].endpoint), seen.heard[1].endpoint)
+    }
+
+    // The same look once a renewal was tried for this picture: the automatic move to another
+    // picture is refused inside its call, the read that follows inside its own: "unavailable".
+    function test_an_automatic_move_refused_inside_the_players_look_ends_as_one_told_later() {
+        var broken = { playbackPositionSeconds: 3, error: "HTTP error 403 Forbidden" }
+        var seen = bothRoads(function() {
+                                 playing()
+                                 verify(sb.runOutOfReconnects())
+                                 verify(sb.answerRefresh({}))
+                                 verify(sb.fileLoaded())
+                                 compare(sb.privateState().refreshAttemptedForSource, true)
+                             },
+                             function() { sb.observeMpv(broken) },
+                             function() {
+                                 sb.observeMpv(broken)
+                                 verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                                 verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                             })
+        compare(seen.names.slice(0, 4), ["observationChanged", "stateChanged", "recoveryChanged", "recoveryChanged"])
+        compare(record[seen.from + 1].state, "switching_source")
+        compare(sb.state, "unavailable")
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(seen.heard.length, 2)
+        verify(/\/failover$/.test(seen.heard[0].endpoint), seen.heard[0].endpoint)
+    }
+
+    // The start replayed after a move answered as a network fault: "refreshing" and
+    // recoveryChanged are told first, as the replay's own last lines, then the failure.
+    function test_a_replayed_start_refused_inside_its_call_tells_refreshing_first() {
+        var seen = bothRoads(function() {
+                                 playing()
+                                 verify(sb.runOutOfReconnects())
+                                 verify(sb.toAnotherPicture())
+                             },
+                             function() { verify(sb.failRecovery("LIVE_CLIENT_NETWORK", "", true)) },
+                             function() {
+                                 verify(sb.failRecovery("LIVE_CLIENT_NETWORK", "", true))
+                                 verify(sb.failCreate(queueFull.code, queueFull.message, true))
+                             })
+        compare(seen.names.slice(0, 3), ["stateChanged", "recoveryChanged", "errorChanged"])
+        compare(record[seen.from].state, "refreshing")
+        compare(record[seen.from + 1].recovering, true)
+        compare(sb.state, "unavailable")
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(seen.heard.length, 1)
+        compare(seen.heard[0].endpoint, "/api/v1/live/sessions")
+    }
+
+    // A heartbeat refused for a conflict reads the playback again; that read refused inside its
+    // call: "failed".
+    function test_a_conflicts_read_refused_inside_its_call_ends_as_one_told_later() {
+        var seen = bothRoads(function() { playing() },
+                             function() { verify(sb.failHeartbeat("LIVE_SESSION_CONFLICT", "", false)) },
+                             function() {
+                                 verify(sb.failHeartbeat("LIVE_SESSION_CONFLICT", "", false))
+                                 verify(sb.failHeartbeat(queueFull.code, queueFull.message, true))
+                             })
+        compare(JSON.stringify(seen.names), failureTail)
+        compare(sb.state, "failed")
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(sb.requestsOf("session", "failed").length, 1)
+        compare(seen.heard.length, 1)
     }
 }

@@ -3,9 +3,8 @@ import Elixir 1.0
 
 // What the Live player shows, and the person's acts on it. Not visual; nothing here draws. It
 // stands on livePlayerController as it is (the context name), the player item the page made
-// (`surface`), apiClient for the person's role and an add-on's account set-up, sessionManager
-// for the volume this computer keeps, and liveApiClient only for a refusal of the start that the
-// controller cannot hear (told inside its own call, before it keeps the create's number).
+// (`surface`), apiClient for the person's role and an add-on's account set-up, and sessionManager
+// for the volume this computer keeps.
 //
 // The controller outlives any page: before this store's own start, whatever it holds (a state,
 // a code, a reason) belongs to an earlier playback and nothing of it is shown. After it, `view`
@@ -66,9 +65,6 @@ Item {
 
     property var controller: livePlayerController
     property var client: apiClient
-    // The app's Live client, heard only for a refusal of the start told inside the controller's
-    // own call (see startOwn).
-    property var liveClient: typeof liveApiClient !== "undefined" ? liveApiClient : null
     property var settings: sessionManager
     // The words. The page hands in its own; a store on its own makes one.
     property LivePlayerText text: LivePlayerText {}
@@ -103,6 +99,8 @@ Item {
 
     property bool ownStart: false
     property bool started: false
+    // Inside this store's own call of controller.start(): the view reads "starting" through it,
+    // also when the controller fails before the call returns.
     property bool inStart: false
     property bool hasLeft: false
     property bool pictureSeen: false
@@ -114,11 +112,6 @@ Item {
     property bool accountAsked: false
     property string retriedSetupId: ""
     property string localFailure: ""
-    // The start's refusal the Live client told inside the controller's own call, which the
-    // controller does not hear: { code, message, retryable, serverWords }, or null.
-    property var startFailure: null
-    // What the Live client told of a create inside that call, until the call returns.
-    property var insideRefusal: null
     property bool stallShown: false
     // The first try of the reconnect under way has lasted `quietMs`: the card shows from then on.
     property bool quietOver: false
@@ -169,7 +162,7 @@ Item {
     }
     readonly property var shownFailure: localFailure !== ""
         ? { code: localFailure, message: "", retryable: true, serverWords: "" }
-        : startFailure !== null ? startFailure : failure
+        : failure
 
     readonly property string view: viewOf()
     onViewChanged: heldView = view
@@ -329,10 +322,6 @@ Item {
         if (localFailure !== "") {
             return "failed"
         }
-        // Read as the controller's own failure of a create would be.
-        if (startFailure !== null) {
-            return startFailure.code === "LIVE_ACCOUNT_REQUIRED" ? "account" : "failed"
-        }
         if (inStart || !ownStart) {
             return "starting"
         }
@@ -454,8 +443,6 @@ Item {
         scrubFrom = -1
         pictureNote = ""
         localFailure = ""
-        startFailure = null
-        insideRefusal = null
         audioApplied = false
         subtitleApplied = false
         audioList.clear()
@@ -472,31 +459,8 @@ Item {
         started = true
         controller.start(providerId, itemKey, streamOptionKey, programmeTitle, endGiven())
         inStart = false
-        // The Live client can refuse the create inside the controller's call, before the
-        // controller keeps its number; the controller then never hears it and would wait for
-        // ever. Such a refusal ends here as the controller's own would: its panel, and nothing
-        // held (no playback was made, so no end is sent).
-        var refusal = insideRefusal
-        insideRefusal = null
-        if (refusal !== null && controllerState === "creating_session") {
-            startFailure = refusal
-            controller.routeExited()
-        }
         now = clock()
         armEnd()
-    }
-    // A failure the Live client told while the controller's start was under way: only a create's
-    // (the endpoint of a create, never an end's) is kept, copied, for startOwn.
-    function heardInsideStart(endpoint, error) {
-        if (!inStart || String(endpoint || "") !== "/api/v1/live/sessions") {
-            return
-        }
-        var given = error !== null && error !== undefined && typeof error === "object" ? error : ({})
-        var message = String(given.message || "")
-        // As `failure` reads the controller's: a code counts only with its message.
-        var code = message !== "" ? String(given.code || "") : ""
-        insideRefusal = { code: code, message: message, retryable: given.retryable === true,
-                          serverWords: text.serverWords(code, message) }
     }
     // A one-shot timer for the time left until the listed end, while a playback with a listed end
     // still to come is under way (never for a replay). A Timer's interval is an int of
@@ -555,13 +519,6 @@ Item {
         function onEgressChanged() { root.heardSession() }
         function onPlaybackLoadRequested() { root.heardLoad() }
         function onErrorChanged() { root.heardError() }
-    }
-    Connections {
-        target: root.liveClient
-        ignoreUnknownSignals: true
-        function onRequestFailed(requestId, generation, endpoint, error) {
-            root.heardInsideStart(endpoint, error)
-        }
     }
     Connections {
         target: root.client

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <functional>
 
 namespace {
 
@@ -448,6 +449,15 @@ private slots:
   void theQuitsEndIsNotSentAgainAfterARefusal();
   void anEndTurnedAwayInsideTheCallDoesNotBlockItsLaterSending();
   void aLiveEndLeavesWithTheOldProfileBeforeTheProfileIsChosen();
+  void aRefusalInsideTheCallEndsAsOneToldLater_data();
+  void aRefusalInsideTheCallEndsAsOneToldLater();
+  void aStartWithAServerAddressItCannotUseFailsAtOnce();
+  void aRefusalInsideTheCallIsHandledOnce();
+  void theEndsOwnRoadIsUnchangedInsideAStart();
+  void aFailureOfAnEndOnItsWayToldInsideACallIsHeardAtOnce();
+  void aKeptEndGoesWhileTheStartAfterItIsRefusedInsideItsCall();
+  void aChangeOfPictureRefusedAtEveryStepInsideItsCallsIsHeardOncePerStep();
+  void aFailureLeftOverInsideACallIsNotHeardByALaterRequest();
 
 private:
   QTemporaryDir m_settingsDirectory;
@@ -2834,6 +2844,725 @@ void LivePlayerTests::aLiveEndLeavesWithTheOldProfileBeforeTheProfileIsChosen() 
   scheduler.runDue();
   QCOMPARE(keptEnds(), QStringList());
   QCOMPARE(endsSent(network).size(), 1);
+}
+
+namespace {
+
+const QString kQueueFull = QStringLiteral("LIVE_CLIENT_AUTH_QUEUE_FULL");
+const QString kQueueFullMessage =
+    QStringLiteral("Too many Live requests are waiting for authentication.");
+
+// The server turning the sign-in away: the Live client then waits for a renewal before it sends
+// the request again, and refuses it at once when the line of requests waiting is full.
+ScriptedHttpResponse signInTurnedAway(qint64 delayMs = 0) {
+  return jsonResponse(
+      errorResponse(QStringLiteral("LIVE_AUTH_REQUIRED"), false,
+                    QStringLiteral("Account authentication is required.")),
+      401, delayMs);
+}
+
+// The sign-in near its end and its renewal held: 64 requests fill the line waiting for it, and
+// from then on the Live client refuses every new request inside the call that sends it.
+void fillTheLineOfRequestsWaitingForASignIn(ApiClient &auth, LiveApiClient &live) {
+  auth.setAccessTokenExpiresAt(
+      QDateTime::currentDateTimeUtc().addSecs(30).toString(Qt::ISODateWithMs));
+  for (int index = 0; index < 64; ++index) {
+    Q_UNUSED(live.browseProviders(9))
+  }
+}
+
+// A sign-in that is not near its end: new requests go straight to the network again.
+void renewTheSignIn(ApiClient &auth) {
+  auth.setAccessTokenExpiresAt(
+      QDateTime::currentDateTimeUtc().addSecs(3'600).toString(Qt::ISODateWithMs));
+}
+
+// A server for the app's own sign-in that never answers, so that a renewal stays held.
+void holdEveryRequest(LocalHttpServer &server) {
+  server.setHandler([](const LocalHttpRequest &) {
+    LocalHttpResponse response;
+    response.hold = true;
+    return response;
+  });
+}
+
+// Writes down every signal of the player, in order, with the values it shows at that moment.
+void recordEverySignal(LivePlayerController &controller, QStringList *events) {
+  QObject::connect(&controller, &LivePlayerController::stateChanged, &controller,
+                   [&controller, events]() {
+                     events->append(QStringLiteral("state ") + controller.state());
+                   });
+  QObject::connect(&controller, &LivePlayerController::errorChanged, &controller,
+                   [&controller, events]() {
+                     events->append(QStringLiteral("error %1 | %2 | retryable %3")
+                                        .arg(controller.errorCode(),
+                                             controller.failureMessage(),
+                                             controller.failureRetryable()
+                                                 ? QStringLiteral("yes")
+                                                 : QStringLiteral("no")));
+                   });
+  QObject::connect(&controller, &LivePlayerController::closedReasonChanged,
+                   &controller, [&controller, events]() {
+                     events->append(QStringLiteral("closed ") +
+                                    controller.closedReason());
+                   });
+  QObject::connect(&controller, &LivePlayerController::recoveryChanged, &controller,
+                   [&controller, events]() {
+                     events->append(QStringLiteral("recovery %1, attempt %2, %3 s")
+                                        .arg(controller.recovering()
+                                                 ? QStringLiteral("yes")
+                                                 : QStringLiteral("no"))
+                                        .arg(controller.reconnectAttempt())
+                                        .arg(controller.reconnectSecondsRemaining()));
+                   });
+  QObject::connect(&controller, &LivePlayerController::sessionChanged, &controller,
+                   [&controller, events]() {
+                     events->append(QStringLiteral("session %1, revision %2, source %3")
+                                        .arg(controller.sessionId())
+                                        .arg(controller.revision())
+                                        .arg(controller.selectedSourceKey()));
+                   });
+  QObject::connect(&controller, &LivePlayerController::liveWindowChanged, &controller,
+                   [events]() { events->append(QStringLiteral("window")); });
+  QObject::connect(&controller, &LivePlayerController::observationChanged,
+                   &controller,
+                   [events]() { events->append(QStringLiteral("observation")); });
+  QObject::connect(&controller, &LivePlayerController::egressChanged, &controller,
+                   [&controller, events]() {
+                     events->append(QStringLiteral("egress ") + controller.egressMode());
+                   });
+  QObject::connect(&controller, &LivePlayerController::playbackLoadRequested,
+                   &controller, [events](const QUrl &url) {
+                     // The path only: each road has a sign-in server of its own, on its own port.
+                     events->append(QStringLiteral("load ") + url.path());
+                   });
+  QObject::connect(&controller, &LivePlayerController::playbackCleared, &controller,
+                   [events]() { events->append(QStringLiteral("cleared")); });
+}
+
+// Everything the player did on one road of a refusal.
+struct RefusalRoad {
+  QStringList events;
+  QStringList requests;
+  QString state;
+  QString errorCode;
+  QString message;
+  bool retryable{false};
+  QString closedReason;
+  bool recovering{false};
+  QStringList kept;
+  int loads{0};
+  // Where, among the requests, is the one that only the later road sends: the refused one.
+  qsizetype refusedOnTheNetwork{-1};
+};
+
+// Plays one step of the player with the line of requests waiting for a sign-in full. Inside: the
+// line is full before the step, so the Live client refuses the step's request inside the call
+// that sends it. Later: the step's request goes out, the server turns its sign-in away, the line
+// fills, and the same refusal comes on a later turn from the network's answer.
+RefusalRoad refuseOneStep(const QString &step, bool inside) {
+  QSettings().clear();
+  RefusalRoad road;
+  LocalHttpServer server;
+  if (!server.start()) {
+    road.state = QStringLiteral("no server for the sign-in");
+    return road;
+  }
+  holdEveryRequest(server);
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setRefreshToken(QStringLiteral("account-refresh-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  LivePlayerController controller(&live, &target);
+  recordEverySignal(controller, &road.events);
+
+  const auto play = [&](bool relay) {
+    network.enqueue(jsonResponse(createdResponse(relay)));
+    network.enqueue(jsonResponse(detailResponse(4)));
+    startAndPlay(controller, scheduler);
+  };
+  const auto unauthorized = [&controller]() {
+    controller.observeMpv({{QStringLiteral("error"),
+                            QStringLiteral("HTTP error 401 Unauthorized")}});
+  };
+  const auto fill = [&]() { fillTheLineOfRequestsWaitingForASignIn(auth, live); };
+  // The step's own request is the one refused.
+  const auto refuse = [&](const std::function<void()> &send) {
+    if (inside) {
+      fill();
+      send();
+      return;
+    }
+    road.refusedOnTheNetwork = network.capturedRequests().size();
+    network.enqueue(signInTurnedAway());
+    send();
+    fill();
+    scheduler.runDue();
+  };
+  // The request refused is sent by the player itself after an answer to the step's own one.
+  const auto refuseTheNext = [&]() {
+    if (inside) {
+      fill();
+      scheduler.runDue();
+      return;
+    }
+    road.refusedOnTheNetwork = network.capturedRequests().size();
+    network.enqueue(signInTurnedAway(1'000));
+    scheduler.runDue();
+    fill();
+    scheduler.advance(1'000);
+  };
+
+  if (step == QStringLiteral("start")) {
+    refuse([&]() {
+      controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                       QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+    });
+  } else if (step == QStringLiteral("heartbeat")) {
+    play(false);
+    refuse([&]() { controller.sendHeartbeatNow(); });
+  } else if (step == QStringLiteral("renewal")) {
+    play(true);
+    refuse(unauthorized);
+  } else if (step == QStringLiteral("person's move")) {
+    play(true);
+    refuse([&]() { controller.switchSource(kBackupSourceKey); });
+  } else if (step == QStringLiteral("automatic move")) {
+    play(true);
+    // A renewal that worked, then the picture refused again: the app moves by itself.
+    network.enqueue(jsonResponse(
+        recoveredResponse(6, kRotatedSourceKey, QStringLiteral("Primary"),
+                          QByteArrayLiteral("token-refresh-0001"))));
+    network.enqueue(jsonResponse(detailResponse(
+        7, QStringLiteral("playing"), kRotatedSourceKey, QStringLiteral("Primary"))));
+    unauthorized();
+    scheduler.runDue();
+    scheduler.runDue();
+    refuse(unauthorized);
+  } else if (step == QStringLiteral("replayed start")) {
+    play(true);
+    // The renewal finds no server, so the player starts the playback again with its first key.
+    network.enqueue(unreachable());
+    unauthorized();
+    refuseTheNext();
+  } else if (step == QStringLiteral("start after a stop")) {
+    play(false);
+    // The stop's end goes on the network and is answered at the last turn, on both roads.
+    network.enqueue(emptyResponse());
+    controller.stop();
+    refuse([&]() {
+      controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                       QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+    });
+  } else if (step == QStringLiteral("read after a refused renewal")) {
+    play(true);
+    // The renewal is refused on a later turn, so the player reads the playback; that read is
+    // the request refused, inside its call or on a later turn.
+    network.enqueue(jsonResponse(
+        errorResponse(QStringLiteral("LIVE_STREAM_UNAVAILABLE")), 502));
+    unauthorized();
+    refuseTheNext();
+  } else if (step == QStringLiteral("conflict's read")) {
+    play(false);
+    // The heartbeat is told of a conflict, so the player reads the playback.
+    network.enqueue(jsonResponse(
+        errorResponse(QStringLiteral("LIVE_SESSION_CONFLICT"), false), 409));
+    controller.sendHeartbeatNow();
+    refuseTheNext();
+  }
+  scheduler.runDue();
+
+  for (const CapturedNetworkRequest &request : network.capturedRequests()) {
+    road.requests.append(
+        QStringLiteral("%1 %2")
+            .arg(request.operation == QNetworkAccessManager::CustomOperation
+                     ? QStringLiteral("DELETE")
+                     : request.operation == QNetworkAccessManager::GetOperation
+                           ? QStringLiteral("GET")
+                           : QStringLiteral("POST"),
+                 request.url.path()));
+  }
+  road.state = controller.state();
+  road.errorCode = controller.errorCode();
+  road.message = controller.failureMessage();
+  road.retryable = controller.failureRetryable();
+  road.closedReason = controller.closedReason();
+  road.recovering = controller.recovering();
+  road.kept = keptEnds();
+  road.loads = target.loadCount;
+  QSettings().clear();
+  return road;
+}
+
+} // namespace
+
+void LivePlayerTests::aRefusalInsideTheCallEndsAsOneToldLater_data() {
+  QTest::addColumn<QString>("step");
+  QTest::addColumn<QString>("end");
+  QTest::addColumn<QStringList>("kept");
+  const QStringList playback{kSessionId};
+  QTest::newRow("start") << QStringLiteral("start") << QStringLiteral("failed")
+                         << QStringList{};
+  QTest::newRow("heartbeat") << QStringLiteral("heartbeat") << QStringLiteral("failed")
+                             << playback;
+  QTest::newRow("renewal") << QStringLiteral("renewal")
+                           << QStringLiteral("unavailable") << playback;
+  QTest::newRow("person's move") << QStringLiteral("person's move")
+                                 << QStringLiteral("unavailable") << playback;
+  QTest::newRow("automatic move") << QStringLiteral("automatic move")
+                                  << QStringLiteral("unavailable") << playback;
+  QTest::newRow("replayed start") << QStringLiteral("replayed start")
+                                  << QStringLiteral("unavailable") << playback;
+  QTest::newRow("conflict's read") << QStringLiteral("conflict's read")
+                                   << QStringLiteral("failed") << playback;
+  QTest::newRow("start after a stop") << QStringLiteral("start after a stop")
+                                      << QStringLiteral("failed") << QStringList{};
+  QTest::newRow("read after a refused renewal")
+      << QStringLiteral("read after a refused renewal") << QStringLiteral("unavailable")
+      << playback;
+}
+
+void LivePlayerTests::aRefusalInsideTheCallEndsAsOneToldLater() {
+  QFETCH(QString, step);
+  QFETCH(QString, end);
+  QFETCH(QStringList, kept);
+  const RefusalRoad inside = refuseOneStep(step, true);
+  RefusalRoad later = refuseOneStep(step, false);
+
+  // Each road ends for good, with the refusal shown. In the rows of a renewal, a move, a
+  // replayed start and a conflict's read, the later road also reaches a request that the Live
+  // client refuses inside its call (the line is still full), so there both roads go through
+  // that handling; the end state of the later road is checked as well as the inside one.
+  QCOMPARE(inside.state, end);
+  QCOMPARE(later.state, end);
+  QCOMPARE(inside.errorCode, kQueueFull);
+  QCOMPARE(inside.message, kQueueFullMessage);
+  QVERIFY(inside.retryable);
+  QVERIFY(!inside.recovering);
+  QVERIFY(inside.closedReason.isEmpty());
+  // The end the failure sends is refused inside its own call too, and kept for later.
+  QCOMPARE(inside.kept, kept);
+
+  // The same, signal by signal, but for the one request that only the later road puts on the
+  // network.
+  QVERIFY(later.refusedOnTheNetwork >= 0 &&
+          later.refusedOnTheNetwork < later.requests.size());
+  later.requests.removeAt(later.refusedOnTheNetwork);
+  QCOMPARE(inside.events, later.events);
+  QCOMPARE(inside.requests, later.requests);
+  QCOMPARE(inside.state, later.state);
+  QCOMPARE(inside.errorCode, later.errorCode);
+  QCOMPARE(inside.message, later.message);
+  QCOMPARE(inside.retryable, later.retryable);
+  QCOMPARE(inside.closedReason, later.closedReason);
+  QCOMPARE(inside.recovering, later.recovering);
+  QCOMPARE(inside.kept, later.kept);
+  QCOMPARE(inside.loads, later.loads);
+}
+
+void LivePlayerTests::aStartWithAServerAddressItCannotUseFailsAtOnce() {
+  // Signed in, with a sign-in far from its end, but no server address the client can use.
+  ApiClient auth;
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  renewTheSignIn(auth);
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  // Made before the player, so that it outlives what the player tells as it goes.
+  QStringList order;
+  LivePlayerController controller(&live, &target);
+  recordOrder(controller, live, &order);
+
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+
+  // Before any later turn.
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), QStringLiteral("LIVE_CLIENT_BASE_URL_INVALID"));
+  QCOMPARE(controller.failureMessage(), QStringLiteral("The server URL is invalid."));
+  QVERIFY(!controller.failureRetryable());
+  QVERIFY(controller.closedReason().isEmpty());
+  QCOMPARE(network.capturedRequests().size(), 0);
+  QCOMPARE(order, (QStringList{QStringLiteral("errorChanged:"),
+                               QStringLiteral("stateChanged:creating_session"),
+                               QStringLiteral("errorChanged:LIVE_CLIENT_BASE_URL_INVALID"),
+                               QStringLiteral("stateChanged:idle"),
+                               QStringLiteral("stateChanged:failed")}));
+  scheduler.runDue();
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(order.size(), 5);
+}
+
+void LivePlayerTests::aRefusalInsideTheCallIsHandledOnce() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  holdEveryRequest(server);
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setRefreshToken(QStringLiteral("account-refresh-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  // Made before the player, so that it outlives what the player tells as it goes.
+  QStringList order;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  QSignalSpy errors(&controller, &LivePlayerController::errorChanged);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  fillTheLineOfRequestsWaitingForASignIn(auth, live);
+  QVERIFY(auth.refreshInFlight());
+  QCOMPARE(failed.count(), 0);
+
+  controller.sendHeartbeatNow();
+
+  // The heartbeat is refused once, and so is the end that its failure sends. The player tells
+  // the heartbeat's failure once and keeps the end without a word.
+  QCOMPARE(failed.count(), 2);
+  QVERIFY(failed.at(0).at(2).toString().endsWith(QStringLiteral("/heartbeat")));
+  QCOMPARE(QUrl(failed.at(1).at(2).toString()).path(),
+           QStringLiteral("/api/v1/live/sessions/") + kSessionId);
+  QCOMPARE(errors.count(), 1);
+  QCOMPARE(controller.errorCode(), kQueueFull);
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  scheduler.runDue();
+  QCOMPARE(errors.count(), 1);
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+
+  // Nothing is left behind to fail a fresh start.
+  renewTheSignIn(auth);
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  recordOrder(controller, live, &order);
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QCOMPARE(controller.state(), QStringLiteral("creating_session"));
+  scheduler.runDue();
+  QCOMPARE(controller.state(), QStringLiteral("loading"));
+  QVERIFY(controller.errorCode().isEmpty());
+  QCOMPARE(order, (QStringList{QStringLiteral("stateChanged:idle"),
+                               QStringLiteral("errorChanged:"),
+                               QStringLiteral("stateChanged:creating_session"),
+                               QStringLiteral("stateChanged:loading")}));
+  QCOMPARE(failed.count(), 2);
+  QCOMPARE(keptEnds(), QStringList());
+  network.enqueue(emptyResponse());
+  controller.routeExited();
+  scheduler.runDue();
+}
+
+void LivePlayerTests::theEndsOwnRoadIsUnchangedInsideAStart() {
+  LocalHttpServer server;
+  QVERIFY(server.start());
+  holdEveryRequest(server);
+  ApiClient auth;
+  auth.setBaseUrl(server.baseUrl());
+  auth.setAuthToken(QStringLiteral("account-access-token"));
+  auth.setRefreshToken(QStringLiteral("account-refresh-token"));
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  LiveApiClient live(&auth, &network);
+  FakePlaybackTarget target;
+  // Made before the player, so that it outlives what the player tells as it goes.
+  QStringList order;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  fillTheLineOfRequestsWaitingForASignIn(auth, live);
+  controller.routeExited();
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+
+  recordOrder(controller, live, &order);
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+
+  // The kept end is refused inside its own call and stays kept; the start is refused inside its
+  // own call and fails with the refusal's code.
+  QCOMPARE(failed.count(), 3);
+  QCOMPARE(QUrl(failed.at(1).at(2).toString()).path(),
+           QStringLiteral("/api/v1/live/sessions/") + kSessionId);
+  QCOMPARE(failed.at(2).at(2).toString(), QStringLiteral("/api/v1/live/sessions"));
+  QCOMPARE(endsSent(network).size(), 0);
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), kQueueFull);
+  QVERIFY(controller.failureRetryable());
+  QCOMPARE(order, (QStringList{QStringLiteral("errorChanged:"),
+                               QStringLiteral("stateChanged:creating_session"),
+                               QStringLiteral("errorChanged:") + kQueueFull,
+                               QStringLiteral("stateChanged:idle"),
+                               QStringLiteral("stateChanged:failed")}));
+
+  // The sign-in renewed: the kept end goes at the next start.
+  renewTheSignIn(auth);
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(endedSession(endsSent(network).constFirst()), kSessionId);
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(controller.state(), QStringLiteral("loading"));
+  network.enqueue(emptyResponse());
+  controller.routeExited();
+  scheduler.runDue();
+}
+
+namespace {
+
+// A playback that plays, on a Live client whose sign-in server never answers a renewal.
+struct HeldSignIn {
+  LocalHttpServer server;
+  ApiClient auth;
+  bool started{false};
+  HeldSignIn() {
+    started = server.start();
+    holdEveryRequest(server);
+    auth.setBaseUrl(server.baseUrl());
+    auth.setAuthToken(QStringLiteral("account-access-token"));
+    auth.setRefreshToken(QStringLiteral("account-refresh-token"));
+  }
+};
+
+void startAgain(LivePlayerController &controller) {
+  controller.start(kProviderId, QStringLiteral("lvk1.item.abcdefghijklmnop"),
+                   QStringLiteral("lvk1.stream.abcdefghijklmnop"));
+}
+
+} // namespace
+
+void LivePlayerTests::aFailureOfAnEndOnItsWayToldInsideACallIsHeardAtOnce() {
+  HeldSignIn signIn;
+  QVERIFY(signIn.started);
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  LiveApiClient live(&signIn.auth, &network);
+  FakePlaybackTarget target;
+  // Heard before the player: while the start's own request is refused inside its call, the end
+  // still on its way is told as not found, inside that same call.
+  quint64 endOnItsWay = 0;
+  QObject::connect(
+      &live, &LiveApiClient::requestFailed, &live,
+      [&live, &endOnItsWay](quint64, quint64, const QString &endpoint,
+                            const QVariantMap &) {
+        if (endOnItsWay == 0 || endpoint != QStringLiteral("/api/v1/live/sessions")) {
+          return;
+        }
+        const quint64 end = endOnItsWay;
+        endOnItsWay = 0;
+        emit live.requestFailed(
+            end, 1, QStringLiteral("/api/v1/live/sessions/") + kSessionId,
+            {{QStringLiteral("code"), QStringLiteral("LIVE_SESSION_NOT_FOUND")},
+             {QStringLiteral("message"), QStringLiteral("Not found.")},
+             {QStringLiteral("retryable"), false}});
+      });
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  const quint64 before = live.browseProviders(9);
+  controller.routeExited();
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  endOnItsWay = before + 1;
+  fillTheLineOfRequestsWaitingForASignIn(signIn.auth, live);
+
+  startAgain(controller);
+
+  QCOMPARE(endOnItsWay, quint64{0});
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), kQueueFull);
+  // The end's failure is its own, heard at once as when told on a later turn: the end is
+  // answered, so it is no longer kept. Kept with the start's, it would be dropped unheard.
+  QCOMPARE(keptEnds(), QStringList());
+}
+
+void LivePlayerTests::aKeptEndGoesWhileTheStartAfterItIsRefusedInsideItsCall() {
+  HeldSignIn signIn;
+  QVERIFY(signIn.started);
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  LiveApiClient live(&signIn.auth, &network);
+  FakePlaybackTarget target;
+  QStringList order;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  // The end finds no server: it is kept, to go again at the next start.
+  controller.routeExited();
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  QCOMPARE(endsSent(network).size(), 1);
+
+  // Two sends in one call: the kept end goes, then the line fills, then the start is refused.
+  network.enqueue(emptyResponse());
+  bool fillAtTheStart = true;
+  QObject::connect(&controller, &LivePlayerController::stateChanged, &controller,
+                   [&]() {
+                     if (fillAtTheStart &&
+                         controller.state() == QStringLiteral("creating_session")) {
+                       fillAtTheStart = false;
+                       fillTheLineOfRequestsWaitingForASignIn(signIn.auth, live);
+                     }
+                   });
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  recordOrder(controller, live, &order);
+  startAgain(controller);
+
+  QVERIFY(!fillAtTheStart);
+  QCOMPARE(endsSent(network).size(), 2);
+  QCOMPARE(failed.count(), 1);
+  QCOMPARE(failed.at(0).at(2).toString(), QStringLiteral("/api/v1/live/sessions"));
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), kQueueFull);
+  QCOMPARE(order, (QStringList{QStringLiteral("errorChanged:"),
+                               QStringLiteral("stateChanged:creating_session"),
+                               QStringLiteral("errorChanged:") + kQueueFull,
+                               QStringLiteral("stateChanged:idle"),
+                               QStringLiteral("stateChanged:failed")}));
+  // The end is on its way, untouched by the start's refusal, and its answer clears it.
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  scheduler.runDue();
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(failed.count(), 1);
+}
+
+void LivePlayerTests::aChangeOfPictureRefusedAtEveryStepInsideItsCallsIsHeardOncePerStep() {
+  HeldSignIn signIn;
+  QVERIFY(signIn.started);
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  network.enqueue(jsonResponse(createdResponse(true)));
+  network.enqueue(jsonResponse(detailResponse(4)));
+  LiveApiClient live(&signIn.auth, &network);
+  FakePlaybackTarget target;
+  QStringList order;
+  LivePlayerController controller(&live, &target);
+  startAndPlay(controller, scheduler);
+  QSignalSpy failed(&live, &LiveApiClient::requestFailed);
+  QSignalSpy errors(&controller, &LivePlayerController::errorChanged);
+  recordOrder(controller, live, &order);
+  fillTheLineOfRequestsWaitingForASignIn(signIn.auth, live);
+
+  // The move is refused inside its call; heard there, it replays the start, refused inside its
+  // own call; heard there, the playback ends and its end is refused inside its call too.
+  controller.switchSource(kBackupSourceKey);
+
+  QCOMPARE(failed.count(), 3);
+  QVERIFY(failed.at(0).at(2).toString().endsWith(QStringLiteral("/failover")));
+  QCOMPARE(failed.at(1).at(2).toString(), QStringLiteral("/api/v1/live/sessions"));
+  QCOMPARE(QUrl(failed.at(2).at(2).toString()).path(),
+           QStringLiteral("/api/v1/live/sessions/") + kSessionId);
+  QCOMPARE(errors.count(), 1);
+  QCOMPARE(order, (QStringList{QStringLiteral("stateChanged:switching_source"),
+                               QStringLiteral("stateChanged:refreshing"),
+                               QStringLiteral("errorChanged:") + kQueueFull,
+                               QStringLiteral("stateChanged:idle"),
+                               QStringLiteral("stateChanged:unavailable")}));
+  QCOMPARE(controller.errorCode(), kQueueFull);
+  QVERIFY(!controller.recovering());
+  QCOMPARE(endsSent(network).size(), 0);
+  QCOMPARE(keptEnds(), QStringList{kSessionId});
+  scheduler.runDue();
+  QCOMPARE(failed.count(), 3);
+  QCOMPARE(errors.count(), 1);
+  QCOMPARE(controller.state(), QStringLiteral("unavailable"));
+
+  // Nothing is left open or kept: a refusal told on a later turn for the next start is heard,
+  // and the kept end goes once.
+  signIn.auth.setAccessTokenExpiresAt(
+      QDateTime::currentDateTimeUtc().addSecs(3'600).toString(Qt::ISODateWithMs));
+  network.enqueue(emptyResponse());
+  network.enqueue(jsonResponse(
+      errorResponse(QStringLiteral("LIVE_PROVIDER_UNAVAILABLE"), true,
+                    QStringLiteral("The provider is down.")),
+      422));
+  startAgain(controller);
+  QCOMPARE(endsSent(network).size(), 1);
+  QCOMPARE(controller.state(), QStringLiteral("creating_session"));
+  scheduler.runDue();
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), QStringLiteral("LIVE_PROVIDER_UNAVAILABLE"));
+  QCOMPARE(keptEnds(), QStringList());
+  QCOMPARE(endsSent(network).size(), 1);
+
+  // And a fresh start plays.
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  startAgain(controller);
+  scheduler.runDue();
+  scheduler.runDue();
+  QCOMPARE(controller.state(), QStringLiteral("loading"));
+  QVERIFY(controller.errorCode().isEmpty());
+  network.enqueue(emptyResponse());
+  controller.routeExited();
+  scheduler.runDue();
+}
+
+void LivePlayerTests::aFailureLeftOverInsideACallIsNotHeardByALaterRequest() {
+  HeldSignIn signIn;
+  QVERIFY(signIn.started);
+  DeterministicScheduler scheduler;
+  ScriptedNetworkAccessManager network(scheduler);
+  LiveApiClient live(&signIn.auth, &network);
+  FakePlaybackTarget target;
+  // Heard before the player: inside the call of a start that is refused, a failure is told for
+  // a request the player does not hold yet, the one its next start will send.
+  bool tellTheNextOnesFailure = true;
+  QObject::connect(
+      &live, &LiveApiClient::requestFailed, &live,
+      [&live, &tellTheNextOnesFailure](quint64 requestId, quint64 generation,
+                                       const QString &endpoint, const QVariantMap &) {
+        if (!tellTheNextOnesFailure || endpoint != QStringLiteral("/api/v1/live/sessions")) {
+          return;
+        }
+        tellTheNextOnesFailure = false;
+        emit live.requestFailed(
+            requestId + 1, generation + 1, QStringLiteral("/api/v1/live/sessions"),
+            {{QStringLiteral("code"), QStringLiteral("LIVE_PROVIDER_UNAVAILABLE")},
+             {QStringLiteral("message"), QStringLiteral("Not this start's.")},
+             {QStringLiteral("retryable"), true}});
+      });
+  LivePlayerController controller(&live, &target);
+  fillTheLineOfRequestsWaitingForASignIn(signIn.auth, live);
+
+  startAgain(controller);
+
+  // The refused start fails with its own refusal, not the one told for the next.
+  QVERIFY(!tellTheNextOnesFailure);
+  QCOMPARE(controller.state(), QStringLiteral("failed"));
+  QCOMPARE(controller.errorCode(), kQueueFull);
+
+  // The failure left over went with the call: the next start, sent as that very request, plays.
+  renewTheSignIn(signIn.auth);
+  network.enqueue(jsonResponse(createdResponse()));
+  network.enqueue(jsonResponse(detailResponse()));
+  startAgain(controller);
+  QCOMPARE(controller.state(), QStringLiteral("creating_session"));
+  QVERIFY(controller.errorCode().isEmpty());
+  scheduler.runDue();
+  QCOMPARE(controller.state(), QStringLiteral("loading"));
+  QVERIFY(controller.errorCode().isEmpty());
+  network.enqueue(emptyResponse());
+  controller.routeExited();
+  scheduler.runDue();
 }
 
 QTEST_GUILESS_MAIN(LivePlayerTests)

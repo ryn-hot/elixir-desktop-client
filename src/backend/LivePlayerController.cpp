@@ -410,9 +410,13 @@ void LivePlayerController::start(const QString &providerId,
   }
   retryPendingEnd();
   setState(QStringLiteral("creating_session"));
-  m_createRequest =
+  ++m_handingOutOwn;
+  const quint64 createRequest =
       m_api->createSession(providerId, itemKey, streamOptionKey, capabilities(),
                            m_idempotencyKey, m_generation);
+  --m_handingOutOwn;
+  m_createRequest = createRequest;
+  hearFailureToldInCall(createRequest);
 }
 
 void LivePlayerController::stop() {
@@ -465,9 +469,13 @@ void LivePlayerController::sendHeartbeatNow() {
     addTrack(QStringLiteral("subtitleTrack"), m_subtitleTrackId,
              m_subtitleTrackLanguage, m_subtitleTrackTitle);
   }
-  m_controlRequest = m_api->heartbeatSession(m_sessionId, m_revision,
-                                             observation, m_generation);
+  ++m_handingOutOwn;
+  const quint64 heartbeat = m_api->heartbeatSession(m_sessionId, m_revision,
+                                                    observation, m_generation);
+  --m_handingOutOwn;
+  m_controlRequest = heartbeat;
   m_sentTrackSelectionVersion = m_trackSelectionVersion;
+  hearFailureToldInCall(heartbeat);
 }
 
 void LivePlayerController::observeMpv(const QVariantMap &observation) {
@@ -721,9 +729,10 @@ void LivePlayerController::connectApi() {
   connect(m_api, &LiveApiClient::requestFailed, this,
           [this](quint64 requestId, quint64 generation, const QString &,
                  const QVariantMap &error) {
-            noteAnswerWhileHandingOut(
-                requestId, error.value(QStringLiteral("code")).toString());
-            handleFailure(requestId, generation, error);
+            if (keepFailureToldInCall(requestId, generation, error)) {
+              return;
+            }
+            hearFailure(requestId, generation, error);
           });
   connect(m_api, &LiveApiClient::requestCancelled, this,
           [this](quint64 requestId, quint64 generation) {
@@ -1089,8 +1098,12 @@ void LivePlayerController::requestRefresh(const QString &reason) {
   m_recoveryAction = RecoveryAction::Refresh;
   setState(QStringLiteral("refreshing"));
   emit recoveryChanged();
-  m_recoveryRequest =
+  ++m_handingOutOwn;
+  const quint64 refresh =
       m_api->refreshSession(m_sessionId, m_revision, reason, m_generation);
+  --m_handingOutOwn;
+  m_recoveryRequest = refresh;
+  hearFailureToldInCall(refresh);
 }
 
 void LivePlayerController::requestFailover(const QString &reason,
@@ -1121,8 +1134,12 @@ void LivePlayerController::requestFailover(const QString &reason,
   m_recoveryAction = RecoveryAction::Failover;
   setState(QStringLiteral("switching_source"));
   emit recoveryChanged();
-  m_recoveryRequest = m_api->failoverSession(m_sessionId, m_revision, reason,
-                                             requestedSourceKey, m_generation);
+  ++m_handingOutOwn;
+  const quint64 failover = m_api->failoverSession(
+      m_sessionId, m_revision, reason, requestedSourceKey, m_generation);
+  --m_handingOutOwn;
+  m_recoveryRequest = failover;
+  hearFailureToldInCall(failover);
 }
 
 void LivePlayerController::resyncThen(ReconcileAction action,
@@ -1139,8 +1156,12 @@ void LivePlayerController::resyncThen(ReconcileAction action,
   m_recoveryAction = RecoveryAction::None;
   m_reconcileAction = action;
   m_pendingRecoveryReason = reason;
-  m_reconcileRequest = m_api->getSession(m_sessionId, m_generation);
+  ++m_handingOutOwn;
+  const quint64 read = m_api->getSession(m_sessionId, m_generation);
+  --m_handingOutOwn;
+  m_reconcileRequest = read;
   emit recoveryChanged();
+  hearFailureToldInCall(read);
 }
 
 void LivePlayerController::replayCreateForRecovery() {
@@ -1152,11 +1173,15 @@ void LivePlayerController::replayCreateForRecovery() {
   }
   m_recoveryAction = RecoveryAction::None;
   m_reconcileAction = ReconcileAction::ReplayCreate;
-  m_reconcileRequest =
+  ++m_handingOutOwn;
+  const quint64 replay =
       m_api->createSession(m_providerId, m_itemKey, m_streamOptionKey,
                            capabilities(), m_idempotencyKey, m_generation);
+  --m_handingOutOwn;
+  m_reconcileRequest = replay;
   setState(QStringLiteral("refreshing"));
   emit recoveryChanged();
+  hearFailureToldInCall(replay);
 }
 
 void LivePlayerController::finishRecoveryFailure(const QString &code,
@@ -1302,7 +1327,11 @@ void LivePlayerController::handleFailure(quint64 requestId, quint64 generation,
       beginTransportRecovery(QStringLiteral("transport"));
     } else if (code == QStringLiteral("LIVE_SESSION_CONFLICT") && m_api &&
                !m_sessionId.isEmpty()) {
-      m_controlRequest = m_api->getSession(m_sessionId, m_generation);
+      ++m_handingOutOwn;
+      const quint64 read = m_api->getSession(m_sessionId, m_generation);
+      --m_handingOutOwn;
+      m_controlRequest = read;
+      hearFailureToldInCall(read);
     } else if (code == QStringLiteral("LIVE_SESSION_EXPIRED") ||
                code == QStringLiteral("LIVE_SESSION_NOT_FOUND")) {
       finishRecoveryFailure(code, true, message, retryable);
@@ -1592,6 +1621,41 @@ void LivePlayerController::noteAnswerWhileHandingOut(quint64 requestId,
                                                      const QString &outcome) {
   if (m_handingOutEnds > 0 && !m_endRequests.contains(requestId)) {
     m_answersWhileHandingOut.insert(requestId, outcome);
+  }
+}
+
+void LivePlayerController::hearFailure(quint64 requestId, quint64 generation,
+                                       const QVariantMap &error) {
+  noteAnswerWhileHandingOut(requestId,
+                            error.value(QStringLiteral("code")).toString());
+  handleFailure(requestId, generation, error);
+}
+
+bool LivePlayerController::keepFailureToldInCall(quint64 requestId,
+                                                 quint64 generation,
+                                                 const QVariantMap &error) {
+  // The Live client can refuse a request inside the call that sends it (a full line of requests
+  // waiting for a renewed sign-in, or a server address it cannot use). Handled now, the failure
+  // would match no number the player holds and be lost, and a number nothing will answer would
+  // be kept. So it waits for the sender to finish.
+  if (m_handingOutOwn == 0 || m_endRequests.contains(requestId) ||
+      requestIsCurrent(requestId, generation)) {
+    return false;
+  }
+  m_failuresToldInCall.insert(requestId, {generation, error});
+  return true;
+}
+
+void LivePlayerController::hearFailureToldInCall(quint64 requestId) {
+  const auto kept = m_failuresToldInCall.constFind(requestId);
+  const bool told = kept != m_failuresToldInCall.cend();
+  const FailureToldInCall failure = told ? kept.value() : FailureToldInCall{};
+  m_failuresToldInCall.remove(requestId);
+  if (m_handingOutOwn == 0) {
+    m_failuresToldInCall.clear();
+  }
+  if (told) {
+    hearFailure(requestId, failure.generation, failure.error);
   }
 }
 

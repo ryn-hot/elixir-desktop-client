@@ -139,6 +139,19 @@ private:
                        const Live::SessionCreated &session);
   void handleFailure(quint64 requestId, quint64 generation,
                      const QVariantMap &error);
+  // What the player does with a failure the Live client tells: the same for one told on a later
+  // turn and for one told inside the call that sent the request, heard once that call is done.
+  void hearFailure(quint64 requestId, quint64 generation,
+                   const QVariantMap &error);
+  // True when the failure is told inside the call that hands one of the player's own requests
+  // (not an end) to the Live client, for a number the player does not hold yet: it is then kept
+  // here, not handled, until the sender has kept the number and run its own last lines.
+  bool keepFailureToldInCall(quint64 requestId, quint64 generation,
+                             const QVariantMap &error);
+  // Called at the very end of each sender, with the number it was given: hears the failure kept
+  // for that number, if any, exactly as one told later. Takes it out of the record first, and
+  // drops whatever else was kept once no call is open.
+  void hearFailureToldInCall(quint64 requestId);
   bool applySession(const Live::SessionCreated &session, bool initial);
   void beginPlaybackLoad(const QUrl &url);
   void handleMpvFileStarted();
@@ -206,6 +219,16 @@ private:
   // that one for that end itself is taken as its own answer once its number is known.
   int m_handingOutEnds{0};
   QHash<quint64, QString> m_answersWhileHandingOut;
+  // A failure of one of the player's own requests told inside the call that sent it, before its
+  // number was known here: its generation and the error, as the Live client told them.
+  struct FailureToldInCall {
+    quint64 generation{0};
+    QVariantMap error;
+  };
+  // How many of the player's own requests other than an end are being handed to the Live client
+  // right now, and the failures told meanwhile, by request number.
+  int m_handingOutOwn{0};
+  QHash<quint64, FailureToldInCall> m_failuresToldInCall;
   RecoveryAction m_recoveryAction{RecoveryAction::None};
   ReconcileAction m_reconcileAction{ReconcileAction::None};
   QString m_state{QStringLiteral("idle")};

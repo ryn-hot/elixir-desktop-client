@@ -1639,50 +1639,300 @@ TestCase {
         compare(trail.seen, ["stopped"])
     }
 
-    // The Live client can refuse the start inside the call that sends it, before the controller
-    // keeps its number, and the controller does not hear it. The store hears it on the Live
-    // client and ends as when the refusal comes later: the same panel, and "Try again" starts anew.
-    function test_a_start_refused_inside_the_call_ends_as_one_told_later() {
-        var queueFull = { code: "LIVE_CLIENT_AUTH_QUEUE_FULL",
-                          message: "Too many Live requests are waiting for authentication.", retryable: true }
+    // ---- a refusal told inside the call that sends ----
+    //
+    // The Live client can refuse a request inside the call that sends it (a full line of requests
+    // waiting for a renewed sign-in, or a server address it cannot use). The controller hears it
+    // before that call returns, as the stand-in does with refuseInside, and the store shows what
+    // it shows for the same refusal told one turn later: the same views on the way, view, panel,
+    // words and buttons, and nothing left busy. One test for each call of the store's that sends.
+
+    readonly property var queueFull: ({ code: "LIVE_CLIENT_AUTH_QUEUE_FULL",
+                                        message: "Too many Live requests are waiting for authentication.",
+                                        retryable: true })
+
+    // What the person meets now, and what the store keeps for it.
+    function shownNow() {
+        return { view: store.view, panel: JSON.stringify(store.panel), busyWords: store.busyWords,
+                 shownFailure: JSON.stringify(store.shownFailure), techRows: JSON.stringify(store.techRows),
+                 pictureNote: store.pictureNote, ownChangeShown: store.ownChangeShown, step: store.step,
+                 manualSwitch: store.manualSwitch, stallShown: store.stallShown, stoppedByYou: store.stoppedByYou,
+                 controllerState: sb.state, errorCode: sb.errorCode, closedReason: sb.closedReason }
+    }
+    function nothingBusy(label) {
+        compare(store.inStart, false, label)
+        compare(store.busyWords, "", label)
+        compare(store.stallShown, false, label)
+        verify(!store.sampleTimer.running, label + ": the sample's timer")
+        verify(!store.stallTimer.running, label + ": the stall's timer")
+        verify(!store.quietTimer.running, label + ": the quiet timer")
+        compare(sb.recoveringNow(), false, label)
+        compare(sb.requests.filter(function(request) {
+            return request.status === "out" && request.kind !== "end"
+        }).length, 0, label + ": nothing is left out")
+    }
+    // `prepare`, then the refusal told one turn later (`later`), on one store; `prepare`, then
+    // the same refusal told inside the call (`inside`), on another; both compared, the second
+    // left in place for the test. Returns the views the second passed through.
+    function bothRoads(prepare, inside, later, refusal) {
+        var given = refusal || queueFull
         make()
-        store.liveClient = sb.liveClient
-        store.begin()
-        verify(sb.failCreate(queueFull.code, queueFull.message, true))
-        compare(store.view, "failed")
-        var later = JSON.stringify(store.panel)
+        prepare()
+        var trail = trailOn(store)
+        later()
+        var told = shownNow()
+        told.trail = trail.seen.slice()
+        nothingBusy("told later")
 
         make()
-        store.liveClient = sb.liveClient
-        sb.refuseCreateInside = queueFull
-        store.begin()
-        compare(store.view, "failed", "not starting for ever")
-        compare(JSON.stringify(store.panel), later, "the same panel as a refusal told later")
-        compare(store.shownFailure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
-        compare(sb.state, "idle", "the controller holds nothing")
-        compare(sb.requestsOf("end").length, 0)
-        sb.refuseCreateInside = null
+        prepare()
+        trail = trailOn(store)
+        sb.refuseInside = given
+        inside()
+        var seen = shownNow()
+        seen.trail = trail.seen.slice()
+        verify(sb.requests.some(function(request) { return request.inside === true }), "refused inside the call")
+        compare(JSON.stringify(seen), JSON.stringify(told), "the same as told one turn later")
+        nothingBusy("told inside")
+        compare(seen.trail.indexOf("stopped"), -1, JSON.stringify(seen.trail))
+        compare(sb.callsOf("routeExited").length, 0, "the store ends nothing by itself")
+        return seen.trail
+    }
+    // After the failure: the store's look at the stream sends no track choice and leaves the
+    // failure's code as it is.
+    function sampleChangesNothing() {
+        var choices = sb.callsOf("selectTrack").length
+        var code = sb.errorCode
+        var view = store.view
+        mpv.set("track-list", tracks())
+        store.sample()
+        compare(sb.callsOf("selectTrack").length, choices, "no track choice")
+        compare(sb.errorCode, code)
+        compare(store.view, view)
+    }
+    // "Try again", the line free again: a new playback that plays.
+    function tryAgainPlays() {
+        sb.refuseInside = null
+        var starts = sb.callsOf("start").length
         store.tryAgain()
+        compare(sb.callsOf("start").length, starts + 1)
         compare(sb.state, "creating_session")
         compare(store.view, "starting")
         verify(sb.answerCreate({}))
         verify(sb.fileLoaded())
         sampleMoving(1)
         compare(store.view, "watching")
+    }
 
-        // The add-on's account, refused inside the call: its panel.
+    // The start (also "Try again" and the account's retry, which start the same way).
+    function test_a_start_refused_inside_the_call_ends_as_one_told_later_data() {
+        return [
+            { tag: "the line is full", refusal: queueFull, sentence: "Elixir is busy renewing your sign-in. Try again in a moment.",
+              buttons: ["Try again", "Back"] },
+            { tag: "a server address it cannot use",
+              refusal: { code: "LIVE_CLIENT_BASE_URL_INVALID", message: "The server URL is invalid.", retryable: false },
+              sentence: "The server's address isn't one Elixir can use.", buttons: ["Back"] }
+        ]
+    }
+    function test_a_start_refused_inside_the_call_ends_as_one_told_later(data) {
+        var refusal = data.refusal
+        var trail = bothRoads(function() {},
+                              function() { store.begin() },
+                              function() { store.begin(); verify(sb.failCreate(refusal.code, refusal.message, refusal.retryable)) },
+                              refusal)
+        compare(trail, ["failed"])
+        compare(store.view, "failed")
+        compare(sb.state, "failed")
+        compare(store.shownFailure.code, refusal.code)
+        compare(store.panel.sentence, data.sentence)
+        compare(buttonTexts(store.panel), data.buttons)
+        compare(sb.requestsOf("end").length, 0, "no playback was made, so no end")
+        verify(!("liveClient" in store), "the store hears the controller alone")
+        if (!refusal.retryable) {
+            store.tryAgain()
+            compare(sb.callsOf("start").length, 1, "nothing to try again")
+            return
+        }
+        // "Try again" refused the same way passes as the same refusal told later does.
+        var again = trailOn(store)
+        store.tryAgain()
+        compare(again.seen, ["starting", "failed"])
+        var inside = store
         make()
-        store.liveClient = sb.liveClient
-        sb.refuseCreateInside = { code: "LIVE_ACCOUNT_REQUIRED", message: "Connect the account.", retryable: false }
         store.begin()
-        compare(store.view, "account")
-        compare(store.panel.sentence, "Local Channels needs its account.")
+        verify(sb.failCreate(refusal.code, refusal.message, true))
+        var later = trailOn(store)
+        store.tryAgain()
+        verify(sb.failCreate(refusal.code, refusal.message, true))
+        compare(later.seen, again.seen)
+        compare(JSON.stringify(inside.panel), JSON.stringify(store.panel))
+    }
+    function test_a_start_refused_inside_the_call_then_try_again_plays() {
+        make()
+        sb.refuseInside = queueFull
+        store.begin()
+        compare(store.view, "failed")
+        sampleChangesNothing()
+        tryAgainPlays()
+    }
 
-        // A refusal told later on the Live client is the controller's to hear, not the store's.
-        make()
-        store.liveClient = sb.liveClient
-        store.begin()
-        sb.liveClient.requestFailed(sb.requestsOf("create")[0].id, 1, "/api/v1/live/sessions", queueFull)
-        compare(store.view, "starting")
+    // A track choice sends a heartbeat: refused inside the call, the playback ends "failed".
+    function test_a_track_choice_refused_inside_the_call_ends_as_one_told_later() {
+        var trail = bothRoads(function() {
+                                  playNow()
+                                  verify(sb.heartbeatAnswer({}))
+                                  mpv.set("track-list", tracks())
+                                  store.sample()
+                              },
+                              function() { store.chooseAudio(1) },
+                              function() {
+                                  store.chooseAudio(1)
+                                  verify(sb.failHeartbeat(queueFull.code, queueFull.message, true))
+                              })
+        compare(trail, ["failed"])
+        compare(sb.state, "failed")
+        compare(buttonTexts(store.panel), ["Try again", "Back"])
+        // The stand-in sends the end that follows the failure. The real app keeps that end and
+        // does not send it for as long as the line of requests is full. Nothing the store hears
+        // differs between the two.
+        compare(sb.requestsOf("end").length, 1, "the playback's end is sent")
+        compare(mpv.commands("stop").length, 1)
+        sampleChangesNothing()
+        tryAgainPlays()
+    }
+
+    // The store's own look at the stream chooses the track the server remembers, once per load:
+    // that choice refused inside the call ends "failed", and the look sends no other choice.
+    function test_a_remembered_track_refused_inside_the_look_ends_as_one_told_later() {
+        var trail = bothRoads(function() {
+                                  playNow({ trackPreferences: { audio: { trackId: "2", language: "fr", title: "" } } })
+                                  verify(sb.heartbeatAnswer({}))
+                                  mpv.set("track-list", tracks())
+                              },
+                              function() { store.sample() },
+                              function() {
+                                  store.sample()
+                                  verify(sb.failHeartbeat(queueFull.code, queueFull.message, true))
+                              })
+        compare(trail, ["failed"])
+        compare(sb.callsOf("selectTrack").length, 1)
+        compare(sb.callsOf("selectTrack")[0].args, ["audio", "2"])
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        sampleChangesNothing()
+        tryAgainPlays()
+    }
+
+    // Two remembered tracks, an audio one and a subtitle one: the audio choice's heartbeat is
+    // refused inside the store's own look. No subtitle choice is then made against the emptied
+    // playback, so the failure keeps its own code and the panel is that of the same refusal told
+    // later.
+    function test_a_second_remembered_track_after_a_refusal_inside_the_look_changes_nothing() {
+        var trail = bothRoads(function() {
+                                  playNow({ trackPreferences: {
+                                      audio: { trackId: "2", language: "fr", title: "" },
+                                      subtitle: { trackId: "3", language: "en", title: "" } } })
+                                  verify(sb.heartbeatAnswer({}))
+                                  mpv.set("track-list", tracks())
+                              },
+                              function() { store.sample() },
+                              function() {
+                                  store.sample()
+                                  verify(sb.failHeartbeat(queueFull.code, queueFull.message, true))
+                              })
+        compare(trail, ["failed"])
+        compare(sb.callsOf("selectTrack").length, 1, "no second choice after the refusal")
+        compare(sb.callsOf("selectTrack")[0].args, ["audio", "2"])
+        compare(sb.errorCode, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(store.shownFailure.code, "LIVE_CLIENT_AUTH_QUEUE_FULL")
+        compare(store.panel.sentence, "Elixir is busy renewing your sign-in. Try again in a moment.")
+        compare(buttonTexts(store.panel), ["Try again", "Back"])
+        sampleChangesNothing()
+    }
+
+    // The person's change of picture: the move refused inside its call, then the replayed start
+    // inside its own. The views pass as for the same refusal told later, the note says the
+    // picture could not be changed, and the playback ends on the failed panel.
+    function test_a_change_of_picture_refused_inside_the_call_ends_as_one_told_later() {
+        var trail = bothRoads(function() {
+                                  playNow()
+                                  verify(sb.heartbeatAnswer({}))
+                              },
+                              function() { store.choosePicture(1) },
+                              function() {
+                                  store.choosePicture(1)
+                                  verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                                  verify(sb.failCreate(queueFull.code, queueFull.message, true))
+                              })
+        compare(trail, ["changingPicture", "pickingUp", "failed"])
+        compare(sb.state, "unavailable")
+        compare(store.view, "failed")
+        compare(store.pictureNote, "Couldn't change the picture.")
+        compare(store.ownChangeShown, false)
+        compare(store.manualSwitch, false)
+        compare(buttonTexts(store.panel), ["Try again", "Back"])
+        sampleChangesNothing()
+        tryAgainPlays()
+    }
+
+    // "Try now": the reload's heartbeat refused inside the call ends "failed".
+    function test_try_now_refused_inside_the_call_ends_as_one_told_later() {
+        var trail = bothRoads(function() {
+                                  playNow()
+                                  verify(sb.heartbeatAnswer({}))
+                                  verify(sb.breakDown())
+                                  store.quietTimer.triggered()   // the first try has lasted 2 s: the card shows
+                                  compare(store.view, "connecting")
+                              },
+                              function() { store.tryNow() },
+                              function() {
+                                  store.tryNow()
+                                  verify(sb.failHeartbeat(queueFull.code, queueFull.message, true))
+                              })
+        compare(trail, ["failed"])
+        compare(sb.callsOf("retryRecoveryNow").length, 1)
+        compare(sb.state, "failed")
+        compare(buttonTexts(store.panel), ["Try again", "Back"])
+        sampleChangesNothing()
+        tryAgainPlays()
+    }
+
+    // The player's own tries, once the reconnects have run out: a renewal, or a move to another
+    // picture once a renewal was tried, refused inside its call, and the read after it inside its
+    // own: the failed panel, where it stuck on the disc before.
+    function test_the_players_own_try_refused_inside_its_call_ends_as_one_told_later_data() {
+        return [
+            { tag: "a renewal", renewed: false, trail: ["pickingUp", "failed"] },
+            { tag: "another picture", renewed: true, trail: ["anotherPicture", "failed"] }
+        ]
+    }
+    function test_the_players_own_try_refused_inside_its_call_ends_as_one_told_later(data) {
+        var trail = bothRoads(function() {
+                                  playNow()
+                                  verify(sb.heartbeatAnswer({}))
+                                  for (var i = 0; i < 5; ++i) {
+                                      verify(sb.breakDown())
+                                      verify(sb.reconnectFires())
+                                      verify(sb.fileLoaded())
+                                  }
+                                  if (data.renewed) {
+                                      verify(sb.breakDown())
+                                      verify(sb.answerRefresh({}))
+                                      verify(sb.fileLoaded())
+                                  }
+                                  sampleMoving(2)
+                                  compare(store.view, "watching")
+                              },
+                              function() { verify(sb.breakDown()) },
+                              function() {
+                                  verify(sb.breakDown())
+                                  verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                                  verify(sb.failRecovery(queueFull.code, queueFull.message, true))
+                              })
+        compare(trail, data.trail)
+        compare(sb.state, "unavailable")
+        compare(store.view, "failed")
+        compare(buttonTexts(store.panel), ["Try again", "Back"])
+        sampleChangesNothing()
+        tryAgainPlays()
     }
 }

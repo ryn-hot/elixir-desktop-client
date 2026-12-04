@@ -90,14 +90,19 @@ import QtQuick
 //     given with any other code is refused: its helper returns false and nothing is told.
 //   - Ends: every end is sent at once and kept until its own answer (at most eight kept); a
 //     second end is never dropped while a first is out; the kept ends go at the next start.
-//   - A create refused inside the call that sends it (refuseCreateInside, off by default): the
-//     Live client can refuse a request before the call returns its number (a line of requests
-//     waiting for a renewed sign-in that is full). start() keeps the create's number only after
-//     the call, so the controller does not hear such a refusal: it stays "creating_session" with
-//     nothing out, no code and no message, and no answer or later failure ever comes for that
-//     number. The refusal is told, inside start(), on liveClient.requestFailed with the create's
-//     number, generation and the endpoint "/api/v1/live/sessions", as the app's Live client tells
-//     it to everyone who listens.
+//   - A refusal told inside the call that sends a request (refuseInside, off by default): the
+//     Live client can refuse a request before the call returns its number (a full line of
+//     requests waiting for a renewed sign-in, or a server address it cannot use). While it is
+//     set, every one of the player's own requests (a start, a heartbeat, a renewal, a move to
+//     another picture, a read of the playback, a replayed start; never an end) is refused so: it
+//     is told first on liveClient.requestFailed with its number, generation and endpoint, as the
+//     app's Live client tells it to everyone who listens; the controller keeps the refusal for
+//     that number and, at the very end of the sending function (after its own last lines: for a
+//     replayed start after "refreshing" and recoveryChanged), handles it exactly as the same
+//     refusal told later. So a start, a track choice, a change of picture, "Try now" and the
+//     player's own look at the stream end before their call returns, with the signals, their
+//     order and their values of a refusal told one turn later. No answer or later failure ever
+//     comes for such a number.
 // What it does NOT imitate:
 //   - The server: every answer is the test's. A request is noted in `requests` ({ id, kind,
 //     generation, status, ... }); kinds "create", "heartbeat", "refresh", "failover", "session",
@@ -109,6 +114,9 @@ import QtQuick
 //   - The server and the account sign-in an end belongs to: the C++ sends an end only to the
 //     server and under the account sign-in the playback was opened with (else it is only kept),
 //     and sends kept ends again only to those; here every end goes.
+//   - An end refused inside the call that sends it: every end goes here, also while refuseInside
+//     is set. The C++ keeps such an end on its own road, telling nothing, and sends it again at
+//     the next start.
 //   - The Live client's own cancellations of the player's numbers (requestCancelled for a number
 //     the player already let go of) are not told; the player ignores them in the C++ too.
 //   - A property read twice gives the same object here; the real one gives a fresh one each
@@ -134,8 +142,10 @@ QtObject {
     property double nowMs: -1                    // the clock, when set
     property string serverBaseUrl: "https://server.example"
     property var reconnectDelaysMs: [1000, 2000, 4000, 8000, 15000]
-    // null (off), or the error map a create is refused with inside the call that sends it.
-    property var refuseCreateInside: null
+    // null (off), or the error map with which every one of the player's own requests (not an
+    // end) is refused inside the call that sends it, as by a full line of requests waiting for a
+    // renewed sign-in or a server address the client cannot use.
+    property var refuseInside: null
     // The Live client's one signal the refusal above is told on.
     readonly property QtObject liveClient: QtObject {
         signal requestFailed(double requestId, double generation, string endpoint, var error)
@@ -224,7 +234,7 @@ QtObject {
             audioTrackId: "", audioTrackLanguage: "", audioTrackTitle: "",
             subtitleTrackId: "", subtitleTrackLanguage: "", subtitleTrackTitle: "",
             trackSelectionVersion: 0, sentTrackSelectionVersion: 0,
-            pictures: [], seal: 0, sessions: 0, requestedSourceIndex: -1,
+            pictures: [], seal: 0, sessions: 0, requestedSourceIndex: -1, toldInCall: ({}),
             errorCode: "", failureMessage: "", failureRetryable: false
         })
     }
@@ -266,20 +276,11 @@ QtObject {
         }
         retryPendingEnd()
         setState("creating_session")
-        var created = send("create", { providerId: d.m.providerId, itemKey: d.m.itemKey,
-                                       streamOptionKey: d.m.streamOptionKey, idempotencyKey: d.m.idempotencyKey,
-                                       replay: false })
-        if (refuseCreateInside !== null && refuseCreateInside !== undefined) {
-            // Refused inside the call, before its number is kept: the controller's handler finds
-            // no create of its own (createRequest is 0 here) and lets it go.
-            var refusal = copy(refuseCreateInside)
-            requests = requests.map(function(request) {
-                return request.id === created ? Object.assign({}, request, { status: "failed", inside: true }) : request
-            })
-            liveClient.requestFailed(created, d.m.generation, "/api/v1/live/sessions", refusal)
-            handleFailure(created, d.m.generation, refusal)
-        }
+        var created = sendOwn("create", { providerId: d.m.providerId, itemKey: d.m.itemKey,
+                                          streamOptionKey: d.m.streamOptionKey, idempotencyKey: d.m.idempotencyKey,
+                                          replay: false })
         d.m.createRequest = created
+        hearToldInCall(created)
     }
 
     function stop() {
@@ -742,8 +743,10 @@ QtObject {
             addTrack(observation, "audioTrack", d.m.audioTrackId, d.m.audioTrackLanguage, d.m.audioTrackTitle)
             addTrack(observation, "subtitleTrack", d.m.subtitleTrackId, d.m.subtitleTrackLanguage, d.m.subtitleTrackTitle)
         }
-        d.m.controlRequest = send("heartbeat", { sessionId: d.sessionId, revision: d.revision, observation: observation })
+        var sent = sendOwn("heartbeat", { sessionId: d.sessionId, revision: d.revision, observation: observation })
+        d.m.controlRequest = sent
         d.m.sentTrackSelectionVersion = d.m.trackSelectionVersion
+        hearToldInCall(sent)
     }
     function addTrack(observation, prefix, trackId, language, title) {
         if (trackId === "") return
@@ -993,7 +996,9 @@ QtObject {
         d.m.recoveryAction = "refresh"
         setState("refreshing")
         tellRecovery()
-        d.m.recoveryRequest = send("refresh", { sessionId: d.sessionId, revision: d.revision, reason: reason })
+        var sent = sendOwn("refresh", { sessionId: d.sessionId, revision: d.revision, reason: reason })
+        d.m.recoveryRequest = sent
+        hearToldInCall(sent)
     }
 
     function requestFailover(reason, requestedSourceKey) {
@@ -1021,8 +1026,10 @@ QtObject {
         d.m.recoveryAction = "failover"
         setState("switching_source")
         tellRecovery()
-        d.m.recoveryRequest = send("failover", { sessionId: d.sessionId, revision: d.revision, reason: reason,
-                                                 requestedSourceKey: text(requestedSourceKey) })
+        var sent = sendOwn("failover", { sessionId: d.sessionId, revision: d.revision, reason: reason,
+                                         requestedSourceKey: text(requestedSourceKey) })
+        d.m.recoveryRequest = sent
+        hearToldInCall(sent)
     }
 
     function resyncThen(action, reason) {
@@ -1034,8 +1041,10 @@ QtObject {
         d.m.recoveryAction = "none"
         d.m.reconcileAction = action
         d.m.pendingRecoveryReason = reason
-        d.m.reconcileRequest = send("session", { sessionId: d.sessionId })
+        var sent = sendOwn("session", { sessionId: d.sessionId })
+        d.m.reconcileRequest = sent
         tellRecovery()
+        hearToldInCall(sent)
     }
 
     function replayCreateForRecovery() {
@@ -1046,11 +1055,13 @@ QtObject {
         }
         d.m.recoveryAction = "none"
         d.m.reconcileAction = "replayCreate"
-        d.m.reconcileRequest = send("create", { providerId: d.m.providerId, itemKey: d.m.itemKey,
-                                                streamOptionKey: d.m.streamOptionKey,
-                                                idempotencyKey: d.m.idempotencyKey, replay: true })
+        var sent = sendOwn("create", { providerId: d.m.providerId, itemKey: d.m.itemKey,
+                                       streamOptionKey: d.m.streamOptionKey,
+                                       idempotencyKey: d.m.idempotencyKey, replay: true })
+        d.m.reconcileRequest = sent
         setState("refreshing")
         tellRecovery()
+        hearToldInCall(sent)
     }
 
     function finishRecoveryFailure(code, terminalFailure, message, retryable) {
@@ -1161,7 +1172,9 @@ QtObject {
             } else if (networkLike) {
                 beginTransportRecovery("transport")
             } else if (code === "LIVE_SESSION_CONFLICT" && d.sessionId !== "") {
-                d.m.controlRequest = send("session", { sessionId: d.sessionId })
+                var read = sendOwn("session", { sessionId: d.sessionId })
+                d.m.controlRequest = read
+                hearToldInCall(read)
             } else if (code === "LIVE_SESSION_EXPIRED" || code === "LIVE_SESSION_NOT_FOUND") {
                 finishRecoveryFailure(code, true, message, retryable)
             } else {
@@ -1428,6 +1441,40 @@ QtObject {
             return found
         })
         return found
+    }
+    // One of the player's own requests (never an end) handed to the Live client. While
+    // refuseInside is set, the client refuses it inside this call, before its number is
+    // returned: it is told first on liveClient.requestFailed, to everyone who listens, and the
+    // controller keeps the refusal whole, by number, for its sender (hearToldInCall).
+    function sendOwn(kind, fields) {
+        var id = send(kind, fields)
+        if (refuseInside === null || refuseInside === undefined) {
+            return id
+        }
+        var refusal = copy(refuseInside)
+        requests = requests.map(function(request) {
+            return request.id === id ? Object.assign({}, request, { status: "failed", inside: true }) : request
+        })
+        liveClient.requestFailed(id, d.m.generation, endpointOf(kind), refusal)
+        d.m.toldInCall[id] = { generation: d.m.generation, error: refusal }
+        return id
+    }
+    // At the very end of a sender, after its own last lines: the refusal kept for its number is
+    // taken out of the record (whatever else is left there is dropped, no call being open) and
+    // handled by the very code that handles one told later.
+    function hearToldInCall(id) {
+        var kept = d.m.toldInCall[id]
+        d.m.toldInCall = ({})
+        if (kept !== undefined) {
+            handleFailure(id, kept.generation, kept.error)
+        }
+    }
+    function endpointOf(kind) {
+        var session = "/api/v1/live/sessions/" + text(d.sessionId).toLowerCase()
+        if (kind === "create") return "/api/v1/live/sessions"
+        if (kind === "heartbeat") return session + "/heartbeat"
+        if (kind === "refresh" || kind === "failover") return session + "/" + kind
+        return session
     }
     // The controller's own cancel: it has already let go of the number, so it hears nothing.
     function cancelOwn(id) { settle(id, "cancelled") }
