@@ -1,7 +1,6 @@
 <RCC>
     <qresource prefix="/qml">
         <file alias="main.qml">../src/qml/main.qml</file>
-        <file alias="Theme.qml">../src/qml/Theme.qml</file>
         <file alias="KeptLook.qml">../src/qml/KeptLook.qml</file>
         <file alias="glasshouse/Art.qml">../src/qml/glasshouse/Art.qml</file>
         <file alias="glasshouse/ArtMask.qml">../src/qml/glasshouse/ArtMask.qml</file>
@@ -71,7 +70,6 @@
         <file alias="glasshouse/addons/AddonSection.qml">../src/qml/glasshouse/addons/AddonSection.qml</file>
         <file alias="glasshouse/addons/AddonStore.qml">../src/qml/glasshouse/addons/AddonStore.qml</file>
         <file alias="glasshouse/addons/AddonsBanner.qml">../src/qml/glasshouse/addons/AddonsBanner.qml</file>
-        <file alias="glasshouse/addons/AddonsFootRow.qml">../src/qml/glasshouse/addons/AddonsFootRow.qml</file>
         <file alias="glasshouse/addons/AddonsPage.qml">../src/qml/glasshouse/addons/AddonsPage.qml</file>
         <file alias="glasshouse/addons/AddonsPanel.qml">../src/qml/glasshouse/addons/AddonsPanel.qml</file>
         <file alias="glasshouse/addons/AddonsStore.qml">../src/qml/glasshouse/addons/AddonsStore.qml</file>
@@ -257,10 +255,6 @@
         <file alias="glasshouse/welcome/WelcomePage.qml">../src/qml/glasshouse/welcome/WelcomePage.qml</file>
         <file alias="glasshouse/welcome/WelcomeStore.qml">../src/qml/glasshouse/welcome/WelcomeStore.qml</file>
         <file alias="glasshouse/welcome/WelcomeText.qml">../src/qml/glasshouse/welcome/WelcomeText.qml</file>
-        <file alias="components/IconButton.qml">../src/qml/components/IconButton.qml</file>
-        <file alias="components/PillTag.qml">../src/qml/components/PillTag.qml</file>
-        <file alias="components/InlineToast.qml">../src/qml/components/InlineToast.qml</file>
-        <file alias="views/AdvancedExtensionsView.qml">../src/qml/views/AdvancedExtensionsView.qml</file>
     </qresource>
     <qresource prefix="/fonts">
         <file alias="OpenSans.ttf">fonts/OpenSans[wdth,wght].ttf</file>

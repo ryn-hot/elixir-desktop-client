@@ -1,8 +1,6 @@
 import QtQuick 6.5
 import QtQuick.Controls 6.5
 
-import Elixir 1.0
-
 // The window. It starts the session and loads the app's frame, glasshouse/Frame.qml. When the
 // frame cannot be built (a part of Qt it needs is missing from this install, say) the window
 // says so in plain words and stays open.
@@ -15,7 +13,15 @@ ApplicationWindow {
     // Under the see-through title bar the name would be drawn across the toolbar. With no frame
     // there is no toolbar, so the name shows again.
     title: unifiedTitleBar && !frameFailed ? "" : "Elixir"
-    color: Theme.appBg
+    color: ground
+
+    // The window's own ground, and the colours and font of the words it shows when the frame
+    // cannot be built. They are kept here, apart from the frame's kit, because those words are
+    // shown exactly when the kit or the frame failed.
+    readonly property color ground: "#151515"
+    readonly property color wordsColor: "#F2F4F7"
+    readonly property color quietWordsColor: "#B4BAC3"
+    readonly property string wordsFont: "Open Sans"
 
     // The look an earlier version kept (KeptLook.qml). It is written back as the new look only
     // once the frame that tells the person has been built, and never when the frame cannot be.
@@ -164,8 +170,8 @@ ApplicationWindow {
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
-                color: Theme.textPrimary
-                font.family: Theme.fontBody
+                color: root.wordsColor
+                font.family: root.wordsFont
                 font.pixelSize: 20
                 font.weight: Font.DemiBold
             }
@@ -179,8 +185,8 @@ ApplicationWindow {
                 selectByMouse: true
                 wrapMode: TextEdit.WordWrap
                 horizontalAlignment: TextEdit.AlignHCenter
-                color: Theme.textSecondary
-                font.family: Theme.fontBody
+                color: root.quietWordsColor
+                font.family: root.wordsFont
                 font.pixelSize: 12
             }
         }

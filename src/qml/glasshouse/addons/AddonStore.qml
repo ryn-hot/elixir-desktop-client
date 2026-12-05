@@ -22,10 +22,10 @@ import "../Plain.js" as Plain
 //
 // One save or button of the page at a time (`writing`); no read of the page goes while one is
 // out, since the read would take the newest number and the save's own answer would be thrown
-// away. After a save, a button, a key replaced or removed and an extra turned on, the status is
-// read once, because the header's word comes from the status and not from the page. The page is
-// read again every 2.5 seconds only while the add-on is busy with something and the page is in
-// sight, and once each time the page comes back into sight.
+// away. After a save, a button, a key replaced or removed, an extra turned on and a copy turned
+// on, the status is read once, because the header's word comes from the status and not from the
+// page. The page is read again every 2.5 seconds only while the add-on is busy with something and
+// the page is in sight, and once each time the page comes back into sight.
 //
 // A typed key or password is never kept here: it goes from the sheet's field to the client in
 // the same turn, and the Ask that sent it keeps no way to send it again.
@@ -50,7 +50,6 @@ Item {
     property var openExternally: function(address) { Qt.openUrlExternally(address) }
     property string addonPageUrl: Qt.resolvedUrl("AddonPage.qml")
     property string storePageUrl: Qt.resolvedUrl("StorePage.qml")
-    property string expertPageUrl: Qt.resolvedUrl("../../views/AdvancedExtensionsView.qml")
 
     AddonsText { id: ownWords }
 
@@ -83,6 +82,8 @@ Item {
     property var menu: []                      // More: [{ id, text, destructive, enabled }]
     property string ownPageUrl: ""             // the app's own page, when the add-on has one
     property var instanceIds: []               // its copies, once the details were opened
+    property var copyRows: []                  // the same copies as [{ id, name }]
+    property bool copiesDoubted: false         // a copy's switch was refused: read the copies first
     property var secretFieldIds: []
     property var keyScopes: []                 // the copies whose keys the page shows
     property var keyOnly: []                   // for a set: only the extras' keys
@@ -488,13 +489,24 @@ Item {
         if (rows.length === 0 && own !== true) {
             return
         }
+        var mine = copiesIn(rows)
         var ids = []
-        for (var i = 0; i < rows.length; ++i) {
-            if (said(rows[i].extension_id) === extensionId) {
-                ids.push(said(rows[i].instance_id))
+        for (var i = 0; i < mine.length; ++i) {
+            ids.push(mine[i].id)
+        }
+        copyRows = mine
+        instanceIds = ids
+    }
+    // This add-on's copies in a copy of the client's list of copies, as [{ id, name }].
+    function copiesIn(rows) {
+        var given = listOf(rows)
+        var out = []
+        for (var i = 0; i < given.length; ++i) {
+            if (given[i] && said(given[i].extension_id) === extensionId && said(given[i].instance_id) !== "") {
+                out.push({ id: said(given[i].instance_id), name: said(given[i].instance_name) })
             }
         }
-        instanceIds = ids
+        return out
     }
 
     // Every value the page binds to, worked out again from the copies.
@@ -936,6 +948,10 @@ Item {
         }
         if (kind === "extraKeys" || kind === "extraCatalog" || kind === "extraOn" || kind === "extraSetUp") {
             extraStepEnded(ask, kind, info, worked)
+            return
+        }
+        if (kind === "copiesRead" || kind === "copyOn") {
+            copyStepEnded(ask, kind, worked)
         }
     }
     // The end of a write heard by its ticket alone: the answer removed the pressed control's
@@ -972,7 +988,8 @@ Item {
             if (kind !== "start") {
                 readStatus()
             }
-        } else if (kind === "keyReplace" || kind === "keyRemove" || kind === "extraOn" || kind === "extraSetUp") {
+        } else if (kind === "keyReplace" || kind === "keyRemove" || kind === "extraOn" || kind === "extraSetUp"
+                   || kind === "copyOn") {
             readStatus()
         }
     }
@@ -1548,32 +1565,19 @@ Item {
     function openOwn() {
         return openOwnPage(ownPageUrl)
     }
-    // "For fixing problems": today's expert page, with this add-on named.
-    function openExpertPage() {
-        if (stackView && extensionId !== "") {
-            stackView.push(expertPageUrl, { stackView: stackView, focusExtensionId: extensionId })
-        }
-    }
-
     // ---- "What's wrong" ----
 
     // Runs the button of "What's wrong" under its Ask.
     function runWhatsWrong(ask) {
         var wrong = whatsWrong
-        if (!wrong.shown) {
-            return { road: "" }
-        }
-        // Only the page for finding a fault can do it: that page is opened, nothing is sent and
-        // the Ask is not run.
-        if (wrong.action === "fixingPage") {
-            openExpertPage()
-            return { road: "fixing" }
-        }
-        if (!ask) {
+        if (!wrong.shown || !ask) {
             return { road: "" }
         }
         if (wrong.action === "turnOn") {
             return { road: turnOn(ask) ? "sent" : "" }
+        }
+        if (wrong.action === "turnOnCopy") {
+            return { road: turnOnCopy(ask) ? "sent" : "" }
         }
         if (wrong.action === "retry") {
             return { road: press(ask, "retry", function() { apiClient.retryExtensionSetup(root.extensionId) }) ? "sent" : "" }
@@ -1650,6 +1654,72 @@ Item {
         }
         return press(ask, "turnOn", function() { apiClient.enableExtension(root.extensionId) })
     }
+
+    // ---- "Turn on" when every copy is off ----
+
+    // Turns ONE copy back on: the one the server calls "default" when there is one, else the
+    // first (in this state every copy is off). The copies' ids are known only once they were
+    // read; when they are not, the press reads them first, under the same Ask, then sends. Each
+    // step is the page's one write, heard by its own ticket. When the switch has ended the status
+    // is read again, so "What's wrong" and the head say what the server says now.
+    function turnOnCopy(ask) {
+        if (!ask || ask.busy || writing || phase !== "ready" || apiClient.authToken === "") {
+            return false
+        }
+        ask.failWords = root.text.failWordsOf("turnOnCopy")
+        ask.explain = function(result) { return root.text.pressFailed("turnOnCopy", result) }
+        plainWait(ask)
+        var sent = detailsAsked && copyRows.length > 0 && !copiesDoubted
+                 ? sendCopyOn(ask, copyRows)
+                 : write(ask, function() { apiClient.fetchExtensionInstances() }, "copiesRead", ({}), false)
+        if (sent) {
+            ask.retryVia = function() { return root.turnOnCopy(ask) }
+        }
+        return sent
+    }
+    function sendCopyOn(ask, rows) {
+        var given = listOf(rows)
+        if (given.length === 0) {
+            return false
+        }
+        var chosen = given[0]
+        for (var i = 0; i < given.length; ++i) {
+            if (given[i].name === "default") {
+                chosen = given[i]
+                break
+            }
+        }
+        var id = said(chosen.id)
+        var sent = write(ask, function() { apiClient.setExtensionInstanceEnabled(id, true) }, "copyOn", ({ instanceId: id }), false)
+        if (sent) {
+            ask.retryVia = function() { return root.turnOnCopy(ask) }
+        }
+        return sent
+    }
+    // The end of one step of "Turn on". A read that found no copy, or a switch that could not be
+    // sent, ends the press with words; it never waits. A refused switch reads nothing again by
+    // itself, so the copies known may be stale (the copy removed elsewhere, say): until the copies
+    // are read again, the next press reads them first rather than send the same id once more.
+    function copyStepEnded(ask, kind, worked) {
+        if (kind === "copyOn") {
+            if (!worked) {
+                copiesDoubted = true
+            }
+            readStatus()
+            return
+        }
+        if (!worked) {
+            return
+        }
+        copiesDoubted = false
+        takeInstances(true)
+        var rows = copiesIn(copy(apiClient.extensionsInstances) || [])
+        if (rows.length === 0 || !sendCopyOn(ask, rows)) {
+            ask.retryVia = function() { return root.turnOnCopy(ask) }
+            ask.fail(rows.length === 0 ? root.text.noCopyWords : root.text.failWordsOf("turnOnCopy"))
+        }
+    }
+
     // After the question. An add-on from the store is removed through the store.
     function remove(ask) {
         if (item === null || item.canUninstall !== true) {
@@ -1737,7 +1807,10 @@ Item {
                 root.derive()
             }
         }
-        function onExtensionsInstancesChanged() { root.takeInstances(false) }
+        function onExtensionsInstancesChanged() {
+            root.copiesDoubted = false
+            root.takeInstances(false)
+        }
         function onExtensionControlActionCompleted(extensionId, actionId, message) {
             if (extensionId === root.extensionId && root.actionOut !== "" && actionId === root.actionOut) {
                 root.actionDone = { actionId: actionId, words: root.text.actionDoneWords(message) }

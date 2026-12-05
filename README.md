@@ -64,23 +64,16 @@ its install sheet, the first start, Live TV, one programme and the Live player a
 when the data arrives again, and builds only the cards near the window.
 
 The app used to have a second, classic look, and a switch between the two, while its screens
-were rebuilt one at a time in the new look. Once every screen but one had been rebuilt, the
-classic look was retired: its frame, its pages, its icons and their tests were removed. They are
-in the repository's history.
+were rebuilt one at a time in the new look. Once every screen had been rebuilt, the classic look
+was retired: its frame, its pages, its icons, its colours file and their tests were removed.
+Nothing of it is left; it is in the repository's history.
 
-**What is left of the classic look.** One page and the files it needs, until that page is
-rebuilt:
-
-- `src/qml/views/AdvancedExtensionsView.qml`, the page "For fixing problems". The new look still
-  opens it from three places (see the Add-ons pages, below).
-- Its three parts: `src/qml/components/IconButton.qml`, `InlineToast.qml` and `PillTag.qml`.
-- The classic colours file, `src/qml/Theme.qml`. That page and its parts use it; the window and
-  the page stacks take their background colour from it; and the words of a window whose frame
-  cannot be built use it, so that they do not lean on the kit that failed.
-
-Their tests are `tests/qml/tst_IconButton.qml` (the small button) and `tst_ThemeContrast.qml` (the
-contrast of the classic colours); `tst_ShippedWindowCompiles.qml` compiles the page for fixing
-problems from the app's resources, with the window and its frame.
+The window (`src/qml/main.qml`) keeps its own ground colour, and its own colours and font for the
+words it shows when its frame cannot be built, so that those words do not lean on the kit that
+failed; the page stacks (`glasshouse/DestinationStack.qml`) use the same ground.
+`tst_FirstWindow.qml` checks that both colours of those words reach a contrast of at least 4.5
+to 1 on that ground, and `tst_ShippedWindowCompiles.qml` compiles the window and its frame from
+the app's resources.
 
 ### The first window
 
@@ -100,9 +93,9 @@ window offers tests and tools a few names of the frame's (`navigationStack`, `si
 - **A frame that cannot be built** (a part of Qt it needs is missing from this install, say): the
   window shows "Elixir can't open its window. Install Elixir again." with what Qt said under it,
   which can be selected. The window stays open, and on a Mac it can still be moved by a strip of
-  its own over the title bar. These words use the classic colours file, not the frame's kit.
-  Nothing is written, so a person who still had the classic look kept is told at the next start
-  whose frame is built.
+  its own over the title bar. These words use the window's own colours and font (kept in
+  `main.qml`), not the frame's kit. Nothing is written, so a person who still had the classic
+  look kept is told at the next start whose frame is built.
 
 The blur needs the graphics card; without one (the software renderer the tests use) the glass is
 a plain tint. On a Mac the frame runs under the title bar when Qt is 6.9 or newer.
@@ -634,11 +627,19 @@ lights "Add-ons" for both and the toolbar says "Add-ons".
   carried the same name). "Get more add-ons" and "Get add-ons" push the add-on store on the page's
   own stack, and a button of an add-on's page that asks for add-ons of a kind pushes the store
   over that page with that kind (see the add-on store, below).
-- **Kept one click away, as they are**, until their own screens are rebuilt: "For fixing
-  problems" and "Details for fixing problems" open the expert page kept from the classic look
-  (`views/AdvancedExtensionsView.qml`), on the Add-ons stack with Back. So does the "For fixing
-  problems" button of "What's wrong" for an add-on whose copies are all turned off; it sends
-  nothing.
+- **"What's wrong" when every copy is off.** When the server says every copy of an add-on is
+  turned off (`instances_disabled`), "What's wrong" says "Everything in it is turned off." with
+  "Turn it back on to use it." and the button "Turn on" (not for an add-on from the store that is
+  itself off: that one says it cannot be turned on from here yet). The button turns ONE copy back
+  on, right there: the one the server calls "default", else the first
+  (`setExtensionInstanceEnabled(id, true)`). When the copies are not known yet (the details were
+  not opened) the press reads them first, under the same `Ask`, then sends; busy throughout, one
+  press at a time, each step heard by its own ticket. When it ends the status is read again, so
+  "What's wrong" and the head say what the server says. A refusal is said on the button's own line
+  ("Couldn't turn it on." and why) with "Try again"; copies that cannot be read, or none at all,
+  end the press in words too. Nothing is sent while signed out. The list's card for such an
+  add-on, which has no button, says "Everything in it is turned off. Turn it back on from its
+  page."
 - **The files.** `AddonsText` makes every word of both pages and is the one place that turns a
   state or an answer of the server into plain words (`statusOf`, `sentenceOf`, `canTurnOff`,
   `canTurnOn`, `iconOf`, `whatsWrongOf`, `pressFailed`, `summary`, `keySheet` and the rest); it
@@ -646,7 +647,7 @@ lights "Add-ons" for both and the toolbar says "Add-ons".
   `KeysStore` are one add-on's page and its saved keys. The list's parts are `AddonCard`,
   `AddonsSummary`, `AddonsBanner` (the add-on engine while it is unwell) with `EngineSheet`,
   `AddonsPanel` (the calm panel for someone the server refuses, the orange one for a server whose
-  owner is not yet known to it, and "Nothing from the add-on store yet.") and `AddonsFootRow`. The
+  owner is not yet known to it, and "Nothing from the add-on store yet."). The
   add-on page's parts are `AddonHeader`, `WhatsWrong`, `AddonSection` (one of the server's
   sections), `AccountGroup` (an account's fields, and the wait while it is connected in the
   browser), `AddonDetails` (closed: version, kind, where it came from, its copies, the server's
@@ -709,7 +710,7 @@ lights "Add-ons" for both and the toolbar says "Add-ons".
   `extensionsView`, `addonsScroller`, `addonsGrid`, `addonsHeadline`, `addonsDetail`,
   `addonsStale`, `addonsGetMore`, `addonsCheckAgain`, `addonsLoad`, `addonsBanner`,
   `addonsChecking`, `addonsCheckingRing`, `addonsBannerButton`, `addonsPanel`, `addonsPanelButton`, `addonsNothingFromStore`,
-  `addonsGetAddOns`, `addonsFixing`, `addonsQuestion`, `addonsEngineSheet`, `addonsEngineReset`,
+  `addonsGetAddOns`, `addonsQuestion`, `addonsEngineSheet`, `addonsEngineReset`,
   `addonCard:<id>`, `addonStatus:<id>`, `addonSentence:<id>`, `addonAction:<id>`,
   `addonMore:<id>`; the timers `addonsClock`, `addonsEngineFollow`, `addonsPressWatch`,
   `addonsResetWatch`. On one add-on's page: `extensionControlView`, `addonScroller`,
@@ -719,7 +720,7 @@ lights "Add-ons" for both and the toolbar says "Add-ons".
   `addonEntity:<section>:<id>`, `addonNotice:<section>:<code>`, `addonParts`, `addonPart:<id>`,
   `addonExtras`, `addonExtra:<id>`, `addonKeys`, `addonKey:<id>`, `addonKeyReplace:<id>`,
   `addonKeyRemove:<id>`, `addonRightNow`, `addonDetails`, `addonDetailsToggle`,
-  `addonFixingProblems`, `keySheet`, `keySheetField:<key>`, `keySheetSave`, `promptSheet`,
+  `keySheet`, `keySheetField:<key>`, `keySheetSave`, `promptSheet`,
   `promptField:<id>`, `promptSubmit`, `confirmSheet`; the timers `addonWorkTimer`,
   `addonSetupTimer` and `addonSetupDoneTimer`. Both pages expose `store` and `text`; the add-on page also `keys`.
 

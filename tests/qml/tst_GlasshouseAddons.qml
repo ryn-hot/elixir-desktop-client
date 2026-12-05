@@ -13,8 +13,9 @@ import "support" as Support
 // place and builds no card anew; a press is busy on its own card's button, then done or back,
 // with the reason in red on that card alone; the summary's two lines; the banner only while the
 // add-on engine is unwell, with its sheet and the question before a reset; the calm panel for a
-// person the server refuses and the orange one with "Check again"; what the cards, "Get more
-// add-ons" and "For fixing problems" open, on the page's own stack; More's items and the question
+// person the server refuses and the orange one with "Check again"; what the cards and "Get more
+// add-ons" open, on the page's own stack, and that nothing at the page's foot leads elsewhere;
+// More's items and the question
 // before a removal; two columns at a wide window and one at a narrow one; the keyboard; and the
 // store told when the page comes into and goes out of sight. Every clock is triggered by hand.
 TestCase {
@@ -49,10 +50,6 @@ TestCase {
     Component {
         id: moreStandIn
         Item { objectName: "moreStandIn"; property StackView stackView: null; property var openLiveRequested: null; property var filter: null }
-    }
-    Component {
-        id: fixingStandIn
-        Item { objectName: "fixingStandIn"; property StackView stackView: null; property string focusExtensionId: "unset" }
     }
     Component { id: overStandIn; Item { objectName: "overStandIn" } }
 
@@ -159,7 +156,7 @@ TestCase {
                                     : createTemporaryObject(stackComponent, host)
         verify(stack !== null)
         stack.push(baseComponent, {}, StackView.Immediate)
-        var given = { stackView: stack, addonPage: addonStandIn, morePage: moreStandIn, fixingPage: fixingStandIn,
+        var given = { stackView: stack, addonPage: addonStandIn, morePage: moreStandIn,
                       openLiveRequested: testCase.openLive }
         for (var key in (properties || ({}))) given[key] = properties[key]
         page = stack.push(pageComponent, given, StackView.Immediate)
@@ -227,6 +224,20 @@ TestCase {
     function shownNamed(name) {
         var found = findChild(page, name)
         return found !== null && shown(found)
+    }
+    // Every word drawn under `item` (texts and row titles and lines), shown or not.
+    function wordsUnder(item) {
+        var out = []
+        function walk(one) {
+            if (one === null || one === undefined) return
+            for (var key of ["text", "title", "summary"]) {
+                if (one[key] !== undefined && one[key] !== null && typeof one[key] === "string" && one[key] !== "") out.push(one[key])
+            }
+            var kids = one.children || []
+            for (var i = 0; i < kids.length; ++i) walk(kids[i])
+        }
+        walk(item)
+        return out
     }
     function at(item) {
         var p = item.mapToItem(null, 0, 0)
@@ -434,7 +445,7 @@ TestCase {
         compare(apiClient.requests.length, sent)
     }
 
-    function test_get_more_pushes_the_store_and_fixing_the_classic_expert_page() {
+    function test_get_more_pushes_the_store_and_nothing_leads_to_a_page_of_tools() {
         shownPage()
         mouseClick(part("addonsGetMore"))
         compare(stack.depth, 3)
@@ -444,17 +455,24 @@ TestCase {
         verify(stack.currentItem.openLiveRequested === null, "the store takes no road to live TV")
         stack.pop(StackView.Immediate)
         waitForRendering(page)
-        var fixing = part("addonsFixing")
-        compare(fixing.title, "For fixing problems")
-        mouseClick(fixing)
-        compare(stack.depth, 3)
-        compare(stack.currentItem.objectName, "fixingStandIn")
-        verify(stack.currentItem.stackView === stack)
-        compare(stack.currentItem.focusExtensionId, "")
-        // The real pages by default: the add-on store and today's expert page.
+        // No row at the foot of the page: no "Rarely needed", no "For fixing problems", and no
+        // page of tools to open.
+        verify(findChild(page, "addonsFixing") === null)
+        verify(findChild(page, "addonsRarelyNeeded") === null)
+        verify(page.fixingPage === undefined)
+        verify(page.openFixing === undefined)
+        var seen = wordsUnder(page)
+        verify(seen.indexOf("Get more add-ons") >= 0, "the words are read: " + seen.length)
+        verify(seen.indexOf("For fixing problems") < 0)
+        verify(seen.indexOf("Rarely needed") < 0)
+        verify(seen.indexOf("Tools for when an add-on does not work") < 0)
+        // The last thing on the page is the grid of cards.
+        var grid = part("addonsGrid")
+        var scroller = part("addonsScroller")
+        compare(scroller.contentHeight, grid.mapToItem(scroller.contentItem, 0, 0).y + grid.height + 48)
+        // The real pages by default: the add-on store and the add-on's own page.
         var plain = createTemporaryObject(pageComponent, testCase, { stackView: null })
         verify(String(plain.morePage).indexOf("glasshouse/addons/StorePage.qml") > 0, String(plain.morePage))
-        verify(String(plain.fixingPage).indexOf("views/AdvancedExtensionsView.qml") > 0)
         verify(String(plain.addonPage).indexOf("glasshouse/addons/AddonPage.qml") > 0)
         compare(plain.objectName, "extensionsView")
         compare(plain.pageTitle, "Add-ons")
@@ -792,7 +810,6 @@ TestCase {
         verify(!shown(findChild(page, "addonsPanelButton")))
         verify(!shownNamed("addonsHeadline"))
         verify(!shownNamed("addonsGrid"))
-        verify(!shownNamed("addonsFixing"))
         verify(!shownNamed("addonsGetMore"))
         compare(apiClient.requests.length, 1)
         // In the page's middle.
@@ -862,7 +879,6 @@ TestCase {
         compare(panel.width, 520)
         compare(at(panel).x + panel.width / 2, 32 + 1144 / 2)
         verify(!shown(findChild(page, "addonsGetMore")))
-        verify(shownNamed("addonsFixing"))
         var grid = part("addonsGrid")
         compare(at(panel).y - (at(grid).y + grid.height), 40)
         mouseClick(part("addonsGetAddOns"))
@@ -884,7 +900,6 @@ TestCase {
         compare(page.store.state, "failed")
         tryVerify(function() { return findChild(load, "loadNoticeFailed") !== null })
         verify(findChild(load, "loadNoticeFailed").text.indexOf("Could not load your add-ons.") === 0)
-        verify(shownNamed("addonsFixing"))
         var again = findChild(load, "loadNoticeAgain")
         tryVerify(function() { return shown(again) && again.width > 0 })
         waitForRendering(page)
@@ -953,12 +968,13 @@ TestCase {
                      "addonCard:" + ids().localChannels, "addonAction:" + ids().localChannels, "moreButton",
                      "addonCard:" + ids().qbittorrent, "moreButton",
                      "addonCard:" + ids().torrentio, "moreButton",
-                     "addonCard:" + ids().nzbget, "addonAction:" + ids().nzbget, "moreButton",
-                     "addonsFixing"]
+                     "addonCard:" + ids().nzbget, "addonAction:" + ids().nzbget, "moreButton"]
         for (var i = 0; i < order.length; ++i) {
             compare(testWindow.activeFocusItem.objectName, order[i], "step " + i)
             keyClick(Qt.Key_Tab)
         }
+        // Nothing after the last card: Tab comes round to the start again.
+        compare(testWindow.activeFocusItem.objectName, "addonsGetMore")
         // Escape on the page itself does nothing.
         card(ids().debrid).forceActiveFocus()
         keyClick(Qt.Key_Escape)
@@ -979,7 +995,7 @@ TestCase {
     function test_names_are_there() {
         shownPage()
         var names = ["addonsScroller", "addonsHeadline", "addonsDetail", "addonsStale", "addonsGetMore", "addonsCheckAgain",
-                     "addonsLoad", "addonsGrid", "addonsFixing", "addonsSheets"]
+                     "addonsLoad", "addonsGrid", "addonsSheets"]
         for (var i = 0; i < names.length; ++i) verify(findChild(page, names[i]) !== null, names[i])
         var all = [ids().arrStack, ids().debrid, ids().localChannels, ids().qbittorrent, ids().torrentio, ids().nzbget]
         for (var j = 0; j < all.length; ++j) {
@@ -1007,7 +1023,7 @@ TestCase {
     function test_the_real_pages_load_in_the_frame() {
         failOnWarning(/glasshouse\/addons\//)
         var files = ["AccountGroup", "ActionLine", "AddonCard", "AddonDetails", "AddonHeader", "AddonPage",
-                     "AddonSection", "AddonStore", "AddonsBanner", "AddonsFootRow", "AddonsPage", "AddonsPanel",
+                     "AddonSection", "AddonStore", "AddonsBanner", "AddonsPage", "AddonsPanel",
                      "AddonsStore", "AddonsSummary", "AddonsText", "EngineSheet", "EntityRow", "FieldRow",
                      "KeyField", "KeySheet", "KeysStore", "NoticeLine", "PartRow", "PromptSheet", "ValueRow",
                      "WhatsWrong",

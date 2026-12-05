@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import Elixir 1.0
 
 // The page stack of one sidebar destination. It is made the first time the destination is
 // opened and kept, so the page is as you left it when you come back.
@@ -60,8 +59,10 @@ StackView {
         NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 120 }
     }
 
+    // The window's own ground (main.qml), not the kit's darker `Tokens.base`: a page that is not
+    // see-through sits on the same grey as before.
     background: Rectangle {
-        color: Theme.appBg
+        color: "#151515"
         opacity: stack.seeThrough ? 0 : 1
         Behavior on opacity { NumberAnimation { duration: 130 } }
     }

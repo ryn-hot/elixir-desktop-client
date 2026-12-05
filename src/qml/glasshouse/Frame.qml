@@ -8,9 +8,8 @@ import "addons"
 //
 // Home, the library pages, Settings, a title's page, Downloads, the review page, Find & Add, the
 // player, the sign-in page, Add-ons, one add-on's page, the add-on store, the first start, Live TV,
-// one programme and the Live player are rebuilt. The one page kept from the classic look is the
-// page for fixing problems (views/AdvancedExtensionsView.qml). What differs is how you move
-// between them:
+// one programme and the Live player are rebuilt; nothing of the classic look is left. What
+// differs is how you move between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
 //   Going somewhere else and coming back finds the page as you left it. (The classic frame had
@@ -85,7 +84,7 @@ Item {
         if (name === "liveView" || name === "liveDetailsView" || name === "livePlayerView") return "live"
         if (name === "acquisitionView" || name === "acquisitionReviewView") return "acquisition"
         if (name === "communityMarketplaceView" || name === "extensionsView"
-                || name === "advancedExtensionsView" || name === "extensionControlView") return "extensions"
+                || name === "extensionControlView") return "extensions"
         return current
     }
     readonly property int topInset: Math.round(titleBarInset)

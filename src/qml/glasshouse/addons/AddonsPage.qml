@@ -4,10 +4,9 @@ import ".."
 import "../settings" as Settings
 
 // The Add-ons page of the Glasshouse look: one card for each add-on on the server, ordered by
-// name, with a summary over them, the banner about the add-on engine while it is unwell, and at
-// the foot the way to the tools for fixing problems. The store holds what is known and asks the
-// server; the words come from AddonsText; the page puts the parts together and opens what they
-// ask to open.
+// name, with a summary over them and the banner about the add-on engine while it is unwell. The
+// store holds what is known and asks the server; the words come from AddonsText; the page puts
+// the parts together and opens what they ask to open.
 //
 // The store is told when the page is in sight (in front in its stack, its place shown, someone
 // signed in): it asks for the status when the page first comes into sight, then every 5 seconds
@@ -20,7 +19,6 @@ import "../settings" as Settings
 // What the page opens, each on its own stack with Back:
 //   a card, or its "Fix" and the like     the add-on's own page (addonPage, with extensionId)
 //   "Get more add-ons", "Get add-ons"      the add-on store (morePage)
-//   "For fixing problems"                  the page for fixing problems, kept from the classic look (fixingPage)
 //   "Open live TV"                         Live TV, through the frame's own function
 //
 // While the frame's one install is under way, the summary says so under its headline with "See
@@ -41,7 +39,6 @@ Item {
     // What the page opens. A test may put stand-ins here.
     property var addonPage: Qt.resolvedUrl("AddonPage.qml")
     property var morePage: Qt.resolvedUrl("StorePage.qml")
-    property var fixingPage: Qt.resolvedUrl("../../views/AdvancedExtensionsView.qml")
 
     // ---- the frame, and its one install ----
     // The frame that holds this page's stack, or null (a test); its install, or null.
@@ -68,7 +65,6 @@ Item {
     readonly property string panelKind: shownState === "notOwner" || (shownState === "loading" && store.guess === "notOwner")
                                         ? "notOwner" : shownState === "ownerNotTold" ? "ownerNotTold" : ""
     readonly property bool showLoad: panelKind === "" && (shownState === "loading" || shownState === "failed")
-    readonly property bool showFoot: panelKind === "" && (showCards || shownState === "failed")
 
     // ---- what the parts ask for ----
 
@@ -111,11 +107,6 @@ Item {
     function openMore() {
         if (stackView) {
             stackView.push(morePage, { stackView: stackView, filter: { kind: "", capability: "", label: "" } })
-        }
-    }
-    function openFixing() {
-        if (stackView) {
-            stackView.push(fixingPage, { stackView: stackView, focusExtensionId: "" })
         }
     }
 
@@ -341,13 +332,6 @@ Item {
                     kind: "onlyBuiltIns"
                     onClicked: root.openMore()
                 }
-            }
-
-            Item { visible: root.showFoot; width: 1; height: visible ? 32 : 0 }
-            AddonsFootRow {
-                visible: root.showFoot
-                text: words
-                onClicked: root.openFixing()
             }
         }
 

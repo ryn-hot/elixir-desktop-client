@@ -321,7 +321,6 @@ TestCase {
     }
     Component { id: detailsPage; Page { objectName: "detailsView" } }
     Component { id: reviewPage; Page { objectName: "acquisitionReviewView" } }
-    Component { id: advancedPage; Page { objectName: "advancedExtensionsView" } }
     Component { id: controlPage; Page { objectName: "extensionControlView" } }
     // An add-on's page that says which copy of the add-on it was opened for, as the real one does.
     Component {
@@ -923,8 +922,6 @@ TestCase {
 
     function test_an_entry_still_opens_its_own_page_from_a_related_page_elsewhere_data() {
         return [
-            { tag: "advanced add-on settings, opened from Settings", from: "settings", page: advancedPage,
-              row: "navigation_extensions", to: "extensions", top: "extensionsView" },
             { tag: "an add-on's controls, opened from Find & Add", from: "find_media", page: controlPage,
               row: "navigation_extensions", to: "extensions", top: "extensionsView" },
             { tag: "the marketplace the first-run setup opens on Home", from: "home", page: marketplacePage,
@@ -1332,7 +1329,6 @@ TestCase {
     function test_an_add_on_opened_over_another_leaves_the_list_under_it_data() {
         return [
             { tag: "another add-on's page", page: controlPage, extensionId: "elixir.modules.nzbget" },
-            { tag: "the page for fixing problems", page: advancedPage, extensionId: "" },
             { tag: "the list of add-ons", page: addonsPage, extensionId: "" },
             { tag: "a part's page over its set's", page: controlPage, extensionId: "elixir.modules.debrid", deeper: true }
         ]
@@ -3048,7 +3044,7 @@ TestCase {
         verify(frame.topItem === page)
         compare(frame.topItem.note, "kept")
         // a page it opened over itself is closed by the click, as in every other place
-        frame.navigationStack.push(advancedPage, { stackView: frame.navigationStack })
+        frame.navigationStack.push(controlPage, { stackView: frame.navigationStack })
         settle(frame)
         mouseClick(child(frame, "navigation_settings"))
         settle(frame)
@@ -3848,7 +3844,7 @@ TestCase {
         compare(page.rowsOpened[1].depth, 2)
 
         // Settings in sight with a page over it: its own Back to the first page, then the row.
-        stack.push(advancedPage, { stackView: stack })
+        stack.push(controlPage, { stackView: stack })
         settle(frame)
         verify(frame.openSettingsAt("sources.store"))
         settle(frame)
@@ -3889,7 +3885,7 @@ TestCase {
         tryCompare(testWindow, "activeFocusItem", page)          // the Settings page holds the keyboard
 
         // From Settings' own page over it, and for a row in a group the person may not see.
-        frame.navigationStack.push(advancedPage, { stackView: frame.navigationStack })
+        frame.navigationStack.push(controlPage, { stackView: frame.navigationStack })
         settle(frame)
         frame.topItem.forceActiveFocus()
         tryCompare(testWindow, "activeFocusItem", frame.topItem)
@@ -3908,7 +3904,7 @@ TestCase {
     Component {
         id: countedDeepPage
         Page {
-            objectName: "advancedExtensionsView"
+            objectName: "extensionControlView"
             property int shownTimes: 0
             onVisibleChanged: if (visible) shownTimes += 1
         }
@@ -5534,7 +5530,7 @@ TestCase {
         settle(frame)
         var stack = frame.navigationStack
         var settings = frame.topItem
-        stack.push(advancedPage, { stackView: stack })
+        stack.push(controlPage, { stackView: stack })
         settle(frame)
         compare(stack.depth, 3)
 
@@ -5646,7 +5642,7 @@ TestCase {
 
         mouseClick(child(frame, "glasshouseBack"))
         settle(frame)
-        stack.push(advancedPage, { stackView: stack })
+        stack.push(controlPage, { stackView: stack })
         settle(frame)
         verify(frame.openLiveSetup("who"))
         settle(frame)

@@ -6,7 +6,7 @@ import "../../src/qml/glasshouse/addons" as Addons
 
 // The parts of the Add-ons page, each built alone in a window and looked at as it is drawn: one
 // add-on's card, the summary line, the banner about the add-on engine, the calm and the orange
-// panel, the row at the foot and the engine's sheet. What is held: a card is 120 tall and never
+// panel and the engine's sheet. What is held: a card is 120 tall and never
 // moves its parts whatever its status says; its one button keeps its own width, ends at the right
 // of its fixed slot of 160, and every button the card can show fits there, busy and done too; a
 // failure is said in red in place of the sentence; each control of a card takes its own press;
@@ -44,7 +44,6 @@ TestCase {
     Component { id: summaryComponent; Addons.AddonsSummary { x: 20; y: 20; width: 1144; text: words } }
     Component { id: bannerComponent; Addons.AddonsBanner { x: 20; y: 20; width: 1144 } }
     Component { id: panelComponent; Addons.AddonsPanel { x: 20; y: 20; text: words } }
-    Component { id: footComponent; Addons.AddonsFootRow { x: 20; y: 20; text: words } }
     Component { id: engineComponent; Addons.EngineSheet { text: words } }
 
     function init() {
@@ -119,11 +118,6 @@ TestCase {
         var banner = make(bannerComponent, { tone: "orange", text: "The add-on engine on your server isn't working." })
         compare(part(banner, "addonsBannerButton").text, words.seeWhatsWrong)
         compare(part(banner, "addonsBannerButton").text, "See what's wrong")
-
-        var foot = make(footComponent, { text: null })
-        compare(part(foot, "addonsRarelyNeeded").text, "Rarely needed")
-        compare(part(foot, "addonsFixing").title, "For fixing problems")
-        compare(part(foot, "addonsFixing").summary, "Tools for when an add-on does not work")
 
         var sheet = make(engineComponent, { parent: host, text: null })
         sheet.open()
@@ -632,27 +626,6 @@ TestCase {
         compare(part(panel, "addonsGetAddOns").text, "Get add-ons")
         compare(part(panel, "addonsGetAddOns").icon, "plus")
         verify(sameColor(part(panel, "addonsPanelTile").tone, Glasshouse.Tokens.accent))
-    }
-
-    // ---- the foot row ----
-
-    function test_foot_row() {
-        var foot = make(footComponent)
-        compare(foot.width, 360)
-        compare(part(foot, "addonsRarelyNeeded").text, "Rarely needed")
-        var row = part(foot, "addonsFixing")
-        compare(row.title, "For fixing problems")
-        compare(row.summary, "Tools for when an add-on does not work")
-        compare(row.icon, "sliders")
-        verify(row.chevron)
-        compare(row.height, 54)
-        var clicks = 0
-        foot.clicked.connect(function() { clicks += 1 })
-        mouseClick(row)
-        compare(clicks, 1)
-        row.forceActiveFocus()
-        keyClick(Qt.Key_Return)
-        compare(clicks, 2)
     }
 
     // ---- the engine's sheet ----

@@ -42,9 +42,6 @@ TestCase {
             property alias client: apiClient
             property alias stack: stack
             property Component pageMaker: Component { Addons.AddonPage {} }
-            property Component expertMaker: Component {
-                Item { objectName: "expertStandIn"; property var stackView: null; property string focusExtensionId: "" }
-            }
             property Component otherMaker: Component { Item { objectName: "otherStandIn" } }
             property var opened: []
 
@@ -1471,26 +1468,82 @@ TestCase {
 
     // ---- "What's wrong" when every copy is off ----
 
-    function test_copies_all_off_lead_to_the_page_for_fixing_problems() {
-        open(client.ids.qbittorrent, torrentSurface(), statusWith(client.ids.qbittorrent,
+    function copiesOffStatus() {
+        return statusWith(client.ids.qbittorrent,
              { severity: "disabled", statusCode: "instances_disabled", label: "Disabled",
                description: "All instances for this extension are turned off.", primaryAction: "finish_setup",
-               primaryActionLabel: "Open" }))
+               primaryActionLabel: "Open" })
+    }
+    function answerSwitchReads() {
+        client.instancesArrive(client.sampleInstances())
+        client.preferencesArrive({ preferences: {} })
+        turns()
+    }
+
+    function test_copies_all_off_turn_on_turns_the_copy_on_here() {
+        open(client.ids.qbittorrent, torrentSurface(), copiesOffStatus())
         var wrong = named(page, "addonWhatsWrong")
         verify(seen(wrong))
         compare(named(wrong, "addonWhatsWrongText").text, "Everything in it is turned off.")
-        compare(named(wrong, "addonWhatsWrongSentenceLine").text, "Turn it back on from the page for fixing problems.")
+        compare(named(wrong, "addonWhatsWrongSentenceLine").text, "Turn it back on to use it.")
+        compare(named(page, "addonHeaderStatus").text, "Off")
         var button = named(wrong, "addonWhatsWrongAction")
-        compare(button.text, "For fixing problems")
-        var pushed = []
-        page.store.stackView = { currentItem: null, push: function(url, properties) { pushed.push({ url: String(url), properties: properties }); return null } }
-        var before = client.requests.length
+        compare(button.text, "Turn on")
+        var depth = rig.stack.depth
+        client.forget()
         press(button)
-        compare(pushed.length, 1)
-        verify(pushed[0].url.indexOf("AdvancedExtensionsView.qml") >= 0)
-        compare(pushed[0].properties.focusExtensionId, client.ids.qbittorrent)
-        compare(client.requests.length, before, "nothing is sent")
+        compare(rig.stack.depth, depth, "nothing is opened")
+        // The copies are read first: the details were never opened.
+        compare(count("instances"), 1)
+        compare(count("instanceEnabled"), 0)
+        verify(wrong.ask.busy)
+        verify(button.busy)
+        verify(page.store.locked, "the page's other controls wait")
+        mouseClick(button)
+        compare(client.requests.length, 1, "a second press sends nothing")
+        client.instancesArrive(client.sampleInstances())
+        turns()
+        compare(outOf("instanceEnabled").path, "/api/v1/extensions/instances/" + qbCopy)
+        compare(outOf("instanceEnabled").body, { enabled: true })
+        verify(button.busy)
+        client.instanceEnabledAnswers()
+        answerSwitchReads()
         verify(!wrong.ask.busy)
+        compare(count("status"), 1, "the status is read again")
+        client.statusArrives(client.sampleStatus())
+        turns()
+        waitForRendering(page)
+        verify(!seen(wrong), "nothing is wrong any more")
+        compare(named(page, "addonHeaderStatus").text, "Ready")
+    }
+
+    function test_a_refused_turn_on_says_why_on_its_own_line() {
+        open(client.ids.qbittorrent, torrentSurface(), copiesOffStatus())
+        var wrong = named(page, "addonWhatsWrong")
+        var button = named(wrong, "addonWhatsWrongAction")
+        press(button)
+        client.instancesArrive(client.sampleInstances())
+        turns()
+        client.instanceEnabledFails("missing required secrets: instance:" + qbCopy + ":qbittorrent_password", undefined,
+                                    { status: 400, code: "bad_request" })
+        turns()
+        client.statusArrives(copiesOffStatus())
+        turns()
+        waitForRendering(page)
+        verify(seen(wrong))
+        var line = named(wrong, "addonWhatsWrongLine")
+        verify(seen(line))
+        compare(textOf(line), "Couldn't turn it on. It needs a key first.")
+        verify(seenNamed(line, "actionLineTryAgain"))
+        verify(seen(button))
+        compare(button.text, "Turn on")
+        verify(!button.busy)
+        verify(button.enabled)
+        // Pressed again, it goes again.
+        client.forget()
+        press(button)
+        compare(count("instances"), 1)
+        verify(button.busy)
     }
 
     // ---- More follows the store ----
@@ -1611,9 +1664,8 @@ TestCase {
 
     // ---- the details ----
 
-    function test_details_closed_then_lead_to_the_expert_page() {
+    function test_details_closed_then_open_with_nothing_leading_elsewhere() {
         open(client.ids.qbittorrent, torrentSurface())
-        page.fixingPage = rig.expertMaker
         var details = named(page, "addonDetails")
         verify(seen(details))
         var words = wordsShown(details)
@@ -1632,10 +1684,14 @@ TestCase {
         verify(words.indexOf("qbittorrent") >= 0, "the server's sections about its inner workings")
         verify(words.indexOf("Seeded") >= 0, "a section's policy")
         compare(wordsShown(details).indexOf("Version 1.0.0"), -1, "the version beside the words only when closed")
-        var fixing = named(page, "addonFixingProblems")
-        press(fixing)
-        compare(rig.stack.currentItem.objectName, "expertStandIn")
-        compare(rig.stack.currentItem.focusExtensionId, client.ids.qbittorrent)
+        // No row inside leads on to a page of tools, and the page has no such page to open.
+        verify(findChild(page, "addonFixingProblems") === null)
+        verify(wordsShown(body).indexOf("For fixing problems") < 0)
+        verify(wordsShown(body).indexOf("Tools for when an add-on does not work") < 0)
+        verify(details.fixingAsked === undefined)
+        verify(page.fixingPage === undefined)
+        verify(page.openFixing === undefined)
+        compare(rig.stack.currentItem, page)
     }
 
     // ---- one column under the section's width ----
@@ -1766,7 +1822,6 @@ TestCase {
         // The details' own labels; the server's rows there are its words as sent.
         seenWords = seenWords.concat(labels.filter(function(one) {
             return ["Version", "Kind", "Came from", "Copies", "What the server says"].indexOf(one) >= 0 }))
-        seenWords = seenWords.concat([named(page, "addonFixingProblems").title, named(page, "addonFixingProblems").summary])
         verify(seenWords.length > 20)
         var bad = seenWords.filter(function(one) { return never.test(one) })
         compare(bad, [])

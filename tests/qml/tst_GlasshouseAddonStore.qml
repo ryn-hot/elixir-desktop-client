@@ -10,10 +10,11 @@ import "support" as Support
 // slot it takes, how it reads and when it reads again, one save or button at a time, a switch
 // that moves only once the server has taken it, every road a button of the server's page can
 // take, the wait for an account connected in the browser, keys asked for before an action and
-// before an extra is turned on, turning off and on, removing, a set's parts and extras, and what
-// a sign-out and a change of profile leave on the page. The client is unkind on purpose: one
-// slot and one counter for every page, ends a turn after their answer, a request's address with
-// the id percent-encoded, and the add-on slots emptied before a sign-in goes.
+// before an extra is turned on, turning off and on, "Turn on" when every copy is off, removing,
+// a set's parts and extras, and what a sign-out and a change of profile leave on the page. The
+// client is unkind on purpose: one slot and one counter for every page, ends a turn after their
+// answer, a request's address with the id percent-encoded, and the add-on slots emptied before a
+// sign-in goes.
 TestCase {
     id: testCase
     name: "GlasshouseAddonStore"
@@ -1538,21 +1539,223 @@ TestCase {
 
     // ---- "What's wrong" ----
 
-    function test_whats_wrong_opens_the_page_for_fixing_and_sends_nothing() {
-        open(client.ids.qbittorrent, { surface: qbSurface(),
-             status: statusWith({ "elixir.modules.qbittorrent": { severity: "disabled", statusCode: "instances_disabled",
-                                                                  label: "Off", enabled: true,
-                                                                  description: "All instances for this extension are turned off.",
-                                                                  primaryAction: "finish_setup", primaryActionLabel: "Open" } }) })
-        compare(store.whatsWrong.action, "fixingPage")
+    // "Turn on" when every copy is off: one copy turned on, right here.
+    function copiesOff(id) {
+        var change = {}
+        change[id || client.ids.qbittorrent] = { severity: "disabled", statusCode: "instances_disabled", label: "Off",
+                                                 enabled: true, description: "All instances for this extension are turned off.",
+                                                 primaryAction: "finish_setup", primaryActionLabel: "Open" }
+        return statusWith(change)
+    }
+    function copyRow(id, extensionId, name) {
+        return { instance_id: id, extension_id: extensionId, instance_name: name, config_json: null, runtime_version: "1.0.0",
+                 rollback_version: null, created_at: "2026-10-30T10:07:00Z", updated_at: "2026-11-20T17:45:00Z", enabled: false }
+    }
+    readonly property string spareCopy: "0b8f5a8e-2f61-4c7a-9a55-6a2f3c1d9e01"
+    // Answers what the switch's answer reads by itself: the copies and the find preferences.
+    function answerSwitchReads(list) {
+        client.instancesArrive(list || client.sampleInstances())
+        client.preferencesArrive({ preferences: {} })
+        turns()
+    }
+
+    function test_turn_on_is_offered_when_every_copy_is_off() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        verify(store.whatsWrong.shown)
+        compare(store.whatsWrong.text, "Everything in it is turned off.")
+        compare(store.whatsWrong.line, "Turn it back on to use it.")
+        compare(store.whatsWrong.buttonWords, "Turn on")
+        compare(store.whatsWrong.action, "turnOnCopy")
+        compare(store.expertPageUrl, undefined)
+        compare(store.openExpertPage, undefined)
+    }
+
+    function test_turn_on_reads_the_copies_first_then_turns_the_default_on() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        compare(store.instanceIds.length, 0, "the details were never opened")
         var road = store.runWhatsWrong(askB)
-        compare(road.road, "fixing")
-        compare(rig.stack.pushed.length, 1)
-        verify(/views\/AdvancedExtensionsView\.qml$/.test(rig.stack.pushed[0].url))
-        compare(rig.stack.pushed[0].properties.focusExtensionId, client.ids.qbittorrent)
-        compare(client.requests.length, 0)
+        compare(road.road, "sent")
+        compare(sentKinds(), ["instances"])
+        verify(askB.busy)
+        verify(store.writing)
+        verify(store.locked)
+        // A second press while it is out sends nothing.
+        compare(store.runWhatsWrong(askB).road, "")
+        compare(client.requests.length, 1)
+        // The copies: another add-on's "default", then this one's spare copy, then its "default".
+        client.instancesArrive([copyRow(prowlarrCopy, client.ids.prowlarr, "default"),
+                                copyRow(spareCopy, client.ids.qbittorrent, "spare"),
+                                copyRow(qbCopy, client.ids.qbittorrent, "default")])
+        turns()
+        verify(askB.busy, "busy through both steps")
+        verify(store.writing)
+        var sent = outOf("instanceEnabled")
+        verify(sent !== null, "the copy is turned on once its id is known")
+        compare(sent.method, "PATCH")
+        compare(sent.path, "/api/v1/extensions/instances/" + qbCopy)
+        compare(sent.body, { enabled: true })
+        compare(sent.ticket, askB.ticket)
+        compare(count("instanceEnabled"), 1)
+        compare(count("status"), 0, "the status is read only when the switch has ended")
+        compare(store.runWhatsWrong(askB).road, "")
+        compare(count("instanceEnabled"), 1)
+        client.forget()
+        client.instanceEnabledAnswers()
+        answerSwitchReads()
+        verify(!askB.busy)
+        verify(askB.done)
+        compare(askB.error, "")
+        verify(!store.writing)
+        // The status is read again, so "What's wrong" and the head say what the server says.
+        compare(count("status"), 1)
+        client.statusArrives(client.sampleStatus())
+        turns()
+        verify(!store.whatsWrong.shown)
+        compare(store.status.words, "Ready")
+    }
+
+    function test_turn_on_with_the_copies_known_sends_at_once_and_takes_the_first_without_a_default() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        verify(store.openDetails())
+        client.instancesArrive([copyRow(prowlarrCopy, client.ids.prowlarr, "default"),
+                                copyRow(spareCopy, client.ids.qbittorrent, "spare"),
+                                copyRow(qbCopy, client.ids.qbittorrent, "living-room")])
+        turns()
+        compare(store.instanceIds, [spareCopy, qbCopy])
+        client.forget()
+        compare(store.runWhatsWrong(askB).road, "sent")
+        compare(sentKinds(), ["instanceEnabled"])
+        compare(outOf("instanceEnabled").path, "/api/v1/extensions/instances/" + spareCopy)
+        compare(outOf("instanceEnabled").body, { enabled: true })
+        verify(askB.busy)
+        client.instanceEnabledAnswers()
+        answerSwitchReads()
+        verify(!askB.busy)
+        compare(count("status"), 1)
+    }
+
+    function test_a_refused_turn_on_says_why_and_offers_it_again() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        verify(store.runWhatsWrong(askB).road === "sent")
+        client.instancesArrive(client.sampleInstances())
+        turns()
+        client.forget()
+        client.instanceEnabledFails("missing required secrets: instance:" + qbCopy + ":qbittorrent_password", undefined,
+                                    { status: 400, code: "bad_request" })
+        turns()
+        verify(!askB.busy)
+        verify(!askB.done)
+        compare(askB.error, "Couldn't turn it on. It needs a key first.")
+        verify(askB.offersRetry)
+        verify(!store.writing)
+        compare(count("status"), 1, "the status is read again after a refusal too")
+        client.statusArrives(copiesOff())
+        turns()
+        compare(store.whatsWrong.action, "turnOnCopy")
+        compare(store.whatsWrong.buttonWords, "Turn on")
+        // Try again: the whole press again, from the copies.
+        client.forget()
+        verify(askB.retry())
+        compare(sentKinds(), ["instances"])
+        client.instancesArrive(client.sampleInstances())
+        turns()
+        client.instanceEnabledFails("database is locked", undefined, { status: 500 })
+        turns()
+        compare(askB.error, "Couldn't turn it on. The server said: “database is locked”.")
+        // And the button pressed again works.
+        client.forget()
+        compare(store.runWhatsWrong(askB).road, "sent")
+        client.instancesArrive(client.sampleInstances())
+        turns()
+        client.instanceEnabledAnswers()
+        answerSwitchReads()
+        verify(askB.done)
+        compare(askB.error, "")
+    }
+
+    // The copies known from the details may be stale: a copy removed elsewhere is refused. The
+    // next press reads the copies again rather than send the same id once more.
+    function test_after_a_refused_turn_on_the_next_press_reads_the_copies_again() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        verify(store.openDetails())
+        client.instancesArrive([copyRow(qbCopy, client.ids.qbittorrent, "default")])
+        turns()
+        client.forget()
+        compare(store.runWhatsWrong(askB).road, "sent")
+        compare(sentKinds(), ["instanceEnabled"])
+        client.instanceEnabledFails("instance not found", undefined, { status: 404, code: "not_found" })
+        turns()
+        verify(!askB.busy)
+        compare(askB.error, "Couldn't turn it on. Its copy is not there any more.")
+        client.statusArrives(copiesOff())
+        turns()
+        client.forget()
+        verify(askB.retry())
+        compare(sentKinds(), ["instances"], "the copies are read again, not the same id sent")
+        client.instancesArrive([copyRow(spareCopy, client.ids.qbittorrent, "spare")])
+        turns()
+        compare(outOf("instanceEnabled").path, "/api/v1/extensions/instances/" + spareCopy)
+        client.instanceEnabledAnswers()
+        answerSwitchReads([copyRow(spareCopy, client.ids.qbittorrent, "spare")])
+        verify(askB.done)
+        compare(askB.error, "")
+    }
+
+    function test_no_copy_ends_in_words_not_a_wait() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        verify(store.runWhatsWrong(askB).road === "sent")
+        client.instancesArrive([copyRow(prowlarrCopy, client.ids.prowlarr, "default")])
+        turns()
         verify(!askB.busy)
         verify(!store.writing)
+        compare(askB.error, "Couldn't turn it on. It has no copy to turn on.")
+        verify(askB.offersRetry)
+        compare(count("instanceEnabled"), 0)
+    }
+
+    function test_copies_that_cannot_be_read_end_in_words_not_a_wait() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        verify(store.runWhatsWrong(askB).road === "sent")
+        client.instancesFail("Internal Server Error", undefined, { status: 500 })
+        turns()
+        verify(!askB.busy)
+        verify(!store.writing)
+        compare(askB.error, "Couldn't turn it on. Something went wrong on the server.")
+        verify(askB.offersRetry)
+        compare(count("instanceEnabled"), 0)
+        // An answer that is not a list is no better.
+        client.forget()
+        verify(askB.retry())
+        client.instancesArrive({ not: "a list" })
+        turns()
+        verify(!askB.busy)
+        verify(askB.error.indexOf("Couldn't turn it on.") === 0, askB.error)
+        compare(count("instanceEnabled"), 0)
+    }
+
+    function test_turn_on_sends_nothing_signed_out() {
+        open(client.ids.qbittorrent, { surface: qbSurface(), status: copiesOff() })
+        client.signOut()
+        turns()
+        client.forget()
+        compare(store.turnOnCopy(askB), false)
+        compare(store.runWhatsWrong(askB).road, "")
+        compare(client.requests.length, 0)
+        verify(!askB.busy)
+    }
+
+    function test_a_store_add_on_that_is_itself_off_offers_no_turn_on() {
+        var change = {}
+        change[client.ids.torrentio] = { severity: "disabled", statusCode: "instances_disabled", label: "Off", enabled: false,
+                                         description: "All instances for this extension are turned off.",
+                                         primaryAction: "finish_setup", primaryActionLabel: "Open" }
+        open(client.ids.torrentio, { status: statusWith(change) })
+        verify(store.whatsWrong.shown)
+        compare(store.whatsWrong.buttonWords, "")
+        compare(store.whatsWrong.action, "")
+        compare(store.runWhatsWrong(askB).road, "")
+        compare(client.requests.length, 0)
+        verify(!askB.busy)
     }
 
     function test_whats_wrong_of_a_part_names_its_set() {

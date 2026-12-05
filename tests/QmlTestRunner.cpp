@@ -42,10 +42,6 @@ public slots:
     QFontDatabase::addApplicationFont(
         QStringLiteral(":/fonts/OpenSans-Italic.ttf"));
     QGuiApplication::setFont(QFont(QStringLiteral("Open Sans")));
-    const QString themePath = QStringLiteral(QUICK_TEST_SOURCE_DIR) +
-                              QStringLiteral("/../../src/qml/Theme.qml");
-    qmlRegisterSingletonType(QUrl::fromLocalFile(themePath), "Elixir", 1, 0,
-                             "Theme");
     // The app hands its one library model to QML by name. A test makes its own, so that the
     // real model, its sorted shelves and the real screens are tested together.
     // KeyedListModel needs no line here: it registers itself wherever it is built in.

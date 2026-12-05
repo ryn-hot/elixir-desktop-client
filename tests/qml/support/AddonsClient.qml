@@ -26,11 +26,12 @@ import QtQuick
 //     address; turning on and off, a removal and a first copy put the id in the address as it is.
 //   - the client reads by itself, under the press's ticket, as followUp: after turning on or
 //     off and a removal that worked (catalogue, copies, status); after a first copy (copies,
-//     status, that add-on's page); after set-up tried again, worked or not (status); after the
-//     store's removal failed (status); after resetting the engine (runs, copies, desired
-//     blueprints, status, latest reconcile run, with extensionsRuntimeResetCompleted told
-//     first); after reconcile now (runs, copies, desired blueprints); after a key added,
-//     replaced or removed (the whole list of keys, unfiltered).
+//     status, that add-on's page); after one copy switched on or off (copies, find
+//     preferences); after set-up tried again, worked or not (status); after the store's removal
+//     failed (status); after resetting the engine (runs, copies, desired blueprints, status,
+//     latest reconcile run, with extensionsRuntimeResetCompleted told first); after reconcile
+//     now (runs, copies, desired blueprints); after a key added, replaced or removed (the whole
+//     list of keys, unfiltered).
 //   - a removal marks its id (extensionUninstallingIds) before it is sent; a second removal of
 //     an id still marked sends and says nothing (a ticket around it ends "not sent"). Removed:
 //     the add-on leaves extensionsInstalled, the mark goes, extensionUninstalled(id, name), then
@@ -105,10 +106,10 @@ import QtQuick
 // Every call notes itself in `calls`; every request sent is in `requests` (kind, method, path,
 // body, id, ticket, followUp), oldest first; a request turned away before it went is in
 // `refused` ({ id, kind, path, reason }) and NOT in `requests`. The kinds: status, catalog,
-// catalogRefresh, enable, disable, createInstance, retry, uninstall, storeUninstall, reset,
-// instances, runs, desired, reconcile (the latest run), reconcileNow, controlSurface,
-// saveSettings, action, accountSetup, accountSetupCheck, secrets, createSecret, updateSecret,
-// deleteSecret, logout, selectProfile; and the store's: storeSettings (with polling),
+// catalogRefresh, enable, disable, createInstance, instanceEnabled, retry, uninstall,
+// storeUninstall, reset, instances, runs, desired, reconcile (the latest run), reconcileNow,
+// controlSurface, saveSettings, action, accountSetup, accountSetupCheck, secrets, createSecret,
+// updateSecret, deleteSecret, logout, selectProfile; and the store's: storeSettings (with polling),
 // storeSave, storeProvider, storeRetry, storeWireguard, storeSearch, storeSearchRead,
 // storeTargets (with direct), storeImport, storeStart (with direct), storeCurrent, storeStatus,
 // storeAction (with action and mutationId), profiles, plan, planConfirm, runDetail.
@@ -123,6 +124,7 @@ import QtQuick
 //     statusArrives(answer, which)           the server's camelCase body
 //     catalogArrives(catalog, which)         FindClient's: { installed, available, core_extensions }
 //     enableAnswers(which) / disableAnswers(which) / instanceCreated(which)
+//     instanceEnabledAnswers(which)          one copy switched: { instance_id, enabled }
 //     retryAnswers(which)                    { setup_id, status: "started" }
 //     uninstallAnswers(which) / storeUninstallAnswers(which) / storeUninstallTimedOut(which)
 //     resetAnswers(answer, which)            { status, message, run, ... }
@@ -140,11 +142,12 @@ import QtQuick
 //                                            already lists that scope, copy and key
 //     secretUpdated(which, record) / secretDeleted(which)
 //     ...Fails(words, which, detail)         for each: statusFails, enableFails, disableFails,
-//                                            instanceFails, retryFails, uninstallFails,
-//                                            storeUninstallFails, resetFails, instancesFail,
-//                                            runsFail, desiredFail, reconcileFails, surfaceFails,
-//                                            saveFails, actionFails, accountSetupFails,
-//                                            secretsFail, secretFails; and
+//                                            instanceFails, instanceEnabledFails, retryFails,
+//                                            uninstallFails, storeUninstallFails, resetFails,
+//                                            instancesFail, runsFail, desiredFail,
+//                                            reconcileFails, surfaceFails, saveFails,
+//                                            actionFails, accountSetupFails, secretsFail,
+//                                            secretFails; and
 //                                            requestFails(kinds, words, which, detail) for any.
 //                                            detail { status, code, details } is what
 //                                            requestFailedDetailed carries; status 0 is no answer.
@@ -532,6 +535,33 @@ FindClient {
                                   instance_name: "default", enabled: true })
     }
     function instanceFails(words, which, detail) { return fail(pick(["createInstance"], which), words, detail) }
+
+    // setExtensionInstanceEnabled: one copy's switch. The copy's id goes into the address as it
+    // is; an empty id is refused before sending. Its answer reads the copies and the find
+    // preferences under the same ticket, and nothing else: not the status.
+    function setExtensionInstanceEnabled(instanceId, enabled) {
+        record("setExtensionInstanceEnabled", [instanceId, enabled])
+        var trimmed = text(instanceId).trim()
+        if (trimmed === "") {
+            requestFailed("/api/v1/extensions/instances/:id", "Instance id is required.")
+            return
+        }
+        send("instanceEnabled", "PATCH", "/api/v1/extensions/instances/" + trimmed, { enabled: enabled === true },
+             { key: trimmed, instanceId: trimmed, enabled: enabled === true })
+    }
+    function instanceEnabledAnswer(request, body) {
+        if (!isObject(body)) {
+            requestFailed("/api/v1/extensions/instances/:id", "Update instance response was not an object.")
+            return
+        }
+        fetchExtensionInstances()
+        fetchManagerPreferences()
+    }
+    function instanceEnabledAnswers(which) {
+        var request = pick(["instanceEnabled"], which)
+        return succeed(request, request === null ? ({}) : { instance_id: request.instanceId, enabled: request.enabled })
+    }
+    function instanceEnabledFails(words, which, detail) { return fail(pick(["instanceEnabled"], which), words, detail) }
 
     // retryExtensionSetup: the status is read after success and after failure alike.
     function retryExtensionSetup(extensionId) {
@@ -1077,6 +1107,7 @@ FindClient {
         case "status": return statusAnswer(request, body)
         case "enable": case "disable": return toggleAnswer(request, body)
         case "createInstance": return instanceAnswer(request, body)
+        case "instanceEnabled": return instanceEnabledAnswer(request, body)
         case "retry": return fetchExtensionStatusSummary()
         case "uninstall": case "storeUninstall": return uninstallAnswer(request, body)
         case "reset": return resetAnswer(request, body)

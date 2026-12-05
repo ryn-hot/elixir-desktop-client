@@ -223,6 +223,7 @@ QtObject {
     // ---- the sentence ----
 
     readonly property string storeOffWords: "Turned off. It cannot be turned on from here yet."
+    readonly property string copiesOffWords: "Everything in it is turned off. Turn it back on from its page."
 
     // The server's sentences, word for word, and the app's for each.
     readonly property var knownSentences: ({
@@ -308,6 +309,10 @@ QtObject {
         }
         var code = words(item.statusCode)
         var said = words(item.description).trim()
+        // Its copies are all off. The card has no button for it: its page has "Turn on".
+        if (code === "instances_disabled") {
+            return copiesOffWords
+        }
         // The engine's own reason is Docker's words: the card says what it means for the add-on.
         if (code === "runtime_status_stale") {
             return "Waiting for the add-on engine."
@@ -405,6 +410,7 @@ QtObject {
     function failWordsOf(kind) {
         return kind === "start" ? "Could not start it."
             : kind === "turnOn" ? "Could not turn it on."
+            : kind === "turnOnCopy" ? "Couldn't turn it on."
             : kind === "turnOff" ? "Could not turn it off."
             : kind === "retry" ? "Could not start setting it up again."
             : kind === "remove" ? "Could not remove it."
@@ -454,6 +460,15 @@ QtObject {
                 return "Elixir does not allow this add-on."
             }
         }
+        // "Turn on" under "What's wrong" turns one copy on; the server names the copy's keys.
+        if (kind === "turnOnCopy") {
+            if (message.indexOf("missing required secrets:") === 0) {
+                return "It needs a key first."
+            }
+            if (message === "instance not found") {
+                return "Its copy is not there any more."
+            }
+        }
         if (kind === "start" && message === "instance already exists") {
             return "It was started already."
         }
@@ -467,7 +482,11 @@ QtObject {
         }
         return null
     }
-    // `kind` is start, turnOn, turnOff, retry, remove or reset; `result` the finished ticket.
+    // The add-on has no copy for "Turn on" to turn on.
+    readonly property string noCopyWords: "Couldn't turn it on. It has no copy to turn on."
+
+    // `kind` is start, turnOn, turnOnCopy, turnOff, retry, remove or reset; `result` the
+    // finished ticket.
     // Gives "" for a press that was cut off by a sign-out or never sent: nothing to say.
     function pressFailed(kind, result) {
         if (result === null || result === undefined || result.cancelled === true || result.notSent === true) {
@@ -739,9 +758,6 @@ QtObject {
     readonly property string getMore: "Get more add-ons"
     readonly property string getAddons: "Get add-ons"
     readonly property string checkAgain: "Check again"
-    readonly property string rarelyNeeded: "Rarely needed"
-    readonly property string forFixing: "For fixing problems"
-    readonly property string forFixingLine: "Tools for when an add-on does not work"
     readonly property string turnOffWords: "Turn off"
     readonly property string turnOnWords: "Turn on"
     readonly property string removeWords: "Remove…"
@@ -808,7 +824,7 @@ QtObject {
             return { text: "It is turned off.", line: "" }
         }
         if (words(item.statusCode) === "instances_disabled") {
-            return { text: "Everything in it is turned off.", line: "Turn it back on from the page for fixing problems." }
+            return { text: "Everything in it is turned off.", line: "Turn it back on to use it." }
         }
         return { text: sentenceOf(item), line: "" }
     }
@@ -841,7 +857,7 @@ QtObject {
     // buttonWords, action, actionId, sectionId, surfaceAction }:
     //   action  turnOn | start | retry | surface (run surfaceAction, a copy of the page's
     //           action; actionId and sectionId say which, sectionId "" for the top)
-    //           | fixingPage (open the page for finding a fault; nothing is sent to the server)
+    //           | turnOnCopy (turn the add-on's copy back on: the store picks which)
     //           | ""
     function whatsWrongOf(item, surface, removing, setName) {
         var none = { label: whatsWrongLabel, shown: false, tone: "", text: "", line: "", buttonWords: "",
@@ -885,10 +901,11 @@ QtObject {
             }
             return out
         }
-        // Its copies are all off: only the page for finding a fault turns them back on.
+        // Its copies are all off: "Turn on" turns one back on. A store add-on that is itself off
+        // says the store's own words and offers nothing.
         if (code === "instances_disabled" && !(isStoreId(item.extensionId) && item.enabled === false)) {
-            out.buttonWords = forFixing
-            out.action = "fixingPage"
+            out.buttonWords = turnOnWords
+            out.action = "turnOnCopy"
             return out
         }
         if (primary === "retry_setup") {

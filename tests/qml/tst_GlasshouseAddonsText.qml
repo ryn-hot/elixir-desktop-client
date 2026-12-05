@@ -300,6 +300,9 @@ TestCase {
             { tag: "a connector turned off", said: "This connector is installed but turned off.", plain: "Turned off." },
             { tag: "an add-on turned off", said: "This extension is installed but turned off.", plain: "Turned off." },
             { tag: "copies all off", said: "All instances for this extension are turned off.", plain: "Everything in it is turned off." },
+            { tag: "instances_disabled: the card points to the page", code: "instances_disabled",
+              said: "All instances for this extension are turned off.",
+              plain: "Everything in it is turned off. Turn it back on from its page." },
             { tag: "runtime_status_stale, the engine's reason", code: "runtime_status_stale",
               said: "Docker daemon is unavailable from Elixir. Is the docker daemon running?", plain: "Waiting for the add-on engine." },
             { tag: "runtime_status_stale, the engine unwell", code: "runtime_status_stale",
@@ -433,7 +436,20 @@ TestCase {
             { tag: "reset", kind: "reset", message: "Internal Server Error",
               words: "Could not reset the add-on engine. Something went wrong on the server." },
             { tag: "no reason", kind: "remove", message: "",
-              words: "Could not remove it." }
+              words: "Could not remove it." },
+            { tag: "turn a copy on, a key missing", kind: "turnOnCopy",
+              message: "missing required secrets: instance:7d1c4b2e-0000-4000-8000-000000000001:api_key",
+              words: "Couldn't turn it on. It needs a key first." },
+            { tag: "turn a copy on, the copy gone", kind: "turnOnCopy", message: "instance not found",
+              words: "Couldn't turn it on. Its copy is not there any more." },
+            { tag: "turn a copy on, the server's own reason", kind: "turnOnCopy", message: "database is locked",
+              words: "Couldn't turn it on. The server said: “database is locked”." },
+            { tag: "turn a copy on, not the owner", kind: "turnOnCopy", message: "Only the person who runs this server can do that.",
+              words: "Couldn't turn it on. Only the person who runs this server can do that." },
+            { tag: "turn a copy on, no answer", kind: "turnOnCopy", message: "No answer in time.",
+              words: "Couldn't turn it on. The server did not answer." },
+            { tag: "turn a copy on, no reason", kind: "turnOnCopy", message: "",
+              words: "Couldn't turn it on." }
         ]
     }
     function test_press_failures_join_the_reason(data) {
@@ -690,9 +706,10 @@ TestCase {
         compare(text.pageTitle, "Add-ons")
         compare(text.getMore, "Get more add-ons")
         compare(text.checkAgain, "Check again")
-        compare(text.rarelyNeeded, "Rarely needed")
-        compare(text.forFixing, "For fixing problems")
-        compare(text.forFixingLine, "Tools for when an add-on does not work")
+        // No row at the foot of the list leads to a page of tools any more: its words are gone.
+        verify(text.rarelyNeeded === undefined)
+        verify(text.forFixing === undefined)
+        verify(text.forFixingLine === undefined)
         compare(text.turnOffWords, "Turn off")
         compare(text.turnOnWords, "Turn on")
         compare(text.removeWords, "Remove…")
@@ -754,7 +771,12 @@ TestCase {
               description: "All instances for this extension are turned off.", primaryAction: "finish_setup", primaryActionLabel: "Open" },
               surface: surface([{ id: "open", label: "Open" }]),
               shown: true, tone: "calm", text: "Everything in it is turned off.",
-              line: "Turn it back on from the page for fixing problems.", button: "For fixing problems", action: "fixingPage" },
+              line: "Turn it back on to use it.", button: "Turn on", action: "turnOnCopy" },
+            { tag: "instances_disabled, from the store and itself on", fields: { extensionId: "elx:standinpublisher/torrentio-source",
+              severity: "disabled", statusCode: "instances_disabled", enabled: true,
+              description: "All instances for this extension are turned off.", primaryAction: "finish_setup", primaryActionLabel: "Open" },
+              shown: true, tone: "calm", text: "Everything in it is turned off.",
+              line: "Turn it back on to use it.", button: "Turn on", action: "turnOnCopy" },
             { tag: "instances_disabled, from the store and off", fields: { extensionId: "elx:standinpublisher/torrentio-source",
               severity: "disabled", statusCode: "instances_disabled", enabled: false,
               description: "All instances for this extension are turned off.", primaryAction: "finish_setup", primaryActionLabel: "Open" },
@@ -1447,7 +1469,7 @@ TestCase {
         }
         // a press's failure over every kind and every message
         var pressRows = test_press_failures_join_the_reason_data()
-        var kinds = ["start", "turnOn", "turnOff", "retry", "remove", "reset", "other"]
+        var kinds = ["start", "turnOn", "turnOnCopy", "turnOff", "retry", "remove", "reset", "other"]
         for (var p = 0; p < pressRows.length; ++p) {
             for (var k = 0; k < kinds.length; ++k) {
                 var msg = pressRows[p].message

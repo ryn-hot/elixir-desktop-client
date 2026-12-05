@@ -17,7 +17,7 @@ import ".."
 //                 saved keys ("Replace…", "Remove…")
 //   right         "Right now" (what the server reports), the add-on's own web pages, and for a
 //                 set "About it"
-//   foot          "Details for fixing problems", closed, leading on to today's page of tools
+//   foot          "Details for fixing problems", closed
 // Below a content width of 1100 everything is one column: the left, then the right, then the
 // details.
 //
@@ -43,7 +43,6 @@ Item {
 
     // What the page opens on its stack. A test may put stand-ins here.
     property var addonPage: addonStore.addonPageUrl
-    property var fixingPage: addonStore.expertPageUrl
 
     // ---- the words and the stores ----
     readonly property bool active: visible && apiClient !== null && apiClient !== undefined
@@ -175,11 +174,6 @@ Item {
     function openPart(id) {
         if (partsOpen && stackView && String(id) !== "" && String(id) !== extensionId) {
             stackView.push(addonPage, { stackView: stackView, extensionId: String(id) })
-        }
-    }
-    function openFixing() {
-        if (stackView && extensionId !== "") {
-            stackView.push(fixingPage, { stackView: stackView, focusExtensionId: extensionId })
         }
     }
 
@@ -822,7 +816,6 @@ Item {
                 store: addonStore
                 words: pageWords
                 onOpened: addonStore.openDetails()
-                onFixingAsked: root.openFixing()
                 onRunAsked: function(action, ask) { root.run(ask, action) }
             }
         }

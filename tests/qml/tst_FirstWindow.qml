@@ -218,4 +218,63 @@ TestCase {
         }
         tryVerify(function() { return windowProbe.Window.window === null })
     }
+
+    // The window keeps its own ground and its own colours for the words it shows when the frame
+    // cannot be built, apart from the frame's kit. Both colours of words read on that ground: at
+    // least 4.5 to 1, the contrast normal text needs.
+    function contrast(a, b) {
+        function linear(channel) {
+            return channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4)
+        }
+        function luminance(color) {
+            return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        }
+        var high = Math.max(luminance(a), luminance(b))
+        var low = Math.min(luminance(a), luminance(b))
+        return (high + 0.05) / (low + 0.05)
+    }
+    function named(item, name) {
+        if (item === null || item === undefined) {
+            return null
+        }
+        if (item.objectName === name) {
+            return item
+        }
+        var kids = item.children || []
+        for (var i = 0; i < kids.length; ++i) {
+            var found = named(kids[i], name)
+            if (found !== null) {
+                return found
+            }
+        }
+        return null
+    }
+    function test_the_words_shown_without_a_frame_read_on_the_windows_own_ground() {
+        stand({ baseUrl: home, kept: [home] })
+        var component = Qt.createComponent("qrc:/qml/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var window = component.createObject(null, { footer: windowProbe })
+        verify(window !== null)
+        try {
+            verify(Qt.colorEqual(window.ground, "#151515"))
+            verify(Qt.colorEqual(window.color, window.ground))
+            var words = named(window.contentItem, "frameFaultWords")
+            var detail = named(window.contentItem, "frameFaultDetail")
+            verify(words !== null && detail !== null)
+            verify(Qt.colorEqual(words.color, window.wordsColor))
+            verify(Qt.colorEqual(detail.color, window.quietWordsColor))
+            compare(words.font.family, window.wordsFont)
+            compare(detail.font.family, window.wordsFont)
+            var main = contrast(window.wordsColor, window.ground)
+            var quiet = contrast(window.quietWordsColor, window.ground)
+            verify(main >= 4.5, "the words reach only " + main.toFixed(2) + " to 1")
+            verify(quiet >= 4.5, "the detail reaches only " + quiet.toFixed(2) + " to 1")
+        } finally {
+            window.footer = null
+            windowProbe.parent = null
+            window.close()
+            window.destroy()
+        }
+        tryVerify(function() { return windowProbe.Window.window === null })
+    }
 }

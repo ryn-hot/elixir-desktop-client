@@ -372,9 +372,8 @@ if(BUILD_TESTING)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 60
         LABELS "client;qml")
-    # Three checks of shared things that classic test files held: the keyed list model in a
-    # ListView and a Repeater, the shipped window, frame and page for fixing problems compiled from
-    # the app's resources, and the contrast of the classic colours the window and that page use.
+    # Two checks of shared things that classic test files held: the keyed list model in a
+    # ListView and a Repeater, and the shipped window and frame compiled from the app's resources.
     add_test(
         NAME keyed-list-in-views-qml
         COMMAND elixir-client-qml-tests
@@ -383,29 +382,21 @@ if(BUILD_TESTING)
         NAME shipped-window-compiles-qml
         COMMAND elixir-client-qml-tests
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_ShippedWindowCompiles.qml")
-    add_test(
-        NAME theme-contrast-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_ThemeContrast.qml")
     # The first window's part that reads the kept look and writes it back as the new look only
     # once the frame is built, held alone over settings files of its own.
     add_test(
         NAME kept-look-qml
         COMMAND elixir-client-qml-tests
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_KeptLook.qml")
-    # The small shared button the page for fixing problems uses: pushed in while held, and its
-    # busy and disabled looks.
-    add_test(
-        NAME icon-button-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_IconButton.qml")
     # The test program's settings are its own, never this computer's preferences: what the shipped
-    # first window's part for the kept look needs before a window can be made in a test.
+    # first window's part for the kept look needs before a window can be made in a test. Also the
+    # window's own colours for the words it shows when its frame cannot be built, and their
+    # contrast.
     add_test(
         NAME first-window-qml
         COMMAND elixir-client-qml-tests
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_FirstWindow.qml")
-    set_tests_properties(keyed-list-in-views-qml shipped-window-compiles-qml theme-contrast-qml kept-look-qml icon-button-qml first-window-qml PROPERTIES
+    set_tests_properties(keyed-list-in-views-qml shipped-window-compiles-qml kept-look-qml first-window-qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 30
         LABELS "client;qml")

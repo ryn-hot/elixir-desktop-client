@@ -210,8 +210,6 @@ int runClientApplication(int argc, char *argv[],
   }
 
   qmlRegisterType<MpvItem>("Elixir.Mpv", 1, 0, "MpvItem");
-  qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/qml/Theme.qml")), "Elixir",
-                           1, 0, "Theme");
 
   apiClient.setBaseUrl(sessionManager.baseUrl());
   apiClient.setAuthToken(sessionManager.authToken());

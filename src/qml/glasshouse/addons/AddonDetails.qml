@@ -6,8 +6,7 @@ import ".."
 // the add-on's version beside them. Opened, a quiet group of what someone fixing a problem looks
 // for: the version, the kind, where it came from, the ids of its copies, each section's policy,
 // what the server says about it, and the server's own sections about its inner workings, as sent;
-// their buttons as quiet buttons; and the row "For fixing problems", which leads on to today's
-// page of tools (`fixingAsked`).
+// and their buttons as quiet buttons.
 //
 // The inside is built only once opened, and opening it is when the copies are read (`opened`).
 // Its rows come from a keyed list, so a later answer keeps them in place. A value the server
@@ -24,7 +23,6 @@ Column {
     property Item lineAsk: null
     property string lineActionId: ""           // the action of the button pressed last
     signal opened()
-    signal fixingAsked()
     signal runAsked(var action, Item ask)
 
     AddonsText { id: ownWords }
@@ -265,17 +263,6 @@ Column {
                 text: root.words
                 ask: root.lineAsk
                 doneWords: root.store !== null && root.lineActionId !== "" ? root.store.doneWordsFor(root.lineActionId) : ""
-            }
-            Item { width: 1; height: 10 }
-            ListRow {
-                objectName: "addonFixingProblems"
-                width: Math.min(parent.width, 360)
-                icon: "sliders"
-                tone: Tokens.grey
-                title: root.words.forFixing
-                summary: root.words.forFixingLine
-                chevron: true
-                onClicked: root.fixingAsked()
             }
         }
     }

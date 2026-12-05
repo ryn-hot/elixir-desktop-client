@@ -5288,7 +5288,7 @@ private slots:
         ApiClient client;
         client.setBaseUrl(server.baseUrl());
         client.setAuthToken(QStringLiteral("access-1"));
-        // What the classic page for fixing problems does whenever the copies change.
+        // A caller that reads something else whenever the copies change.
         QObject::connect(&client, &ApiClient::extensionsInstancesChanged, &client,
                          [&client]() { client.fetchDownloaderProfile(); });
         QSignalSpy expired(&client, &ApiClient::authExpired);

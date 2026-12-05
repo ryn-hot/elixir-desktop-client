@@ -8,8 +8,8 @@ import ".."
 //
 // Orange when the add-on needs the person, red when it is not working, a brighter grey when it is
 // only not set up or off. The words are the words file's (whatsWrongOf); with no button the block
-// says its sentence alone. A button that opens the page for finding a fault ("For fixing
-// problems") sends nothing: the page's store opens that page.
+// says its sentence alone. When every copy of the add-on is off, the button is "Turn on", which
+// turns its copy back on right here.
 //
 //     WhatsWrong { tone: wrong.tone; text: wrong.text; line: wrong.line; buttonWords: wrong.buttonWords
 //                  onPressed: page.runWhatsWrong(ask) }

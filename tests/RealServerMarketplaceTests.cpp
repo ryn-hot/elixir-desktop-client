@@ -201,7 +201,6 @@ int main(int argc, char **argv) {
   QFontDatabase::addApplicationFont(":/fonts/OpenSans.ttf");
   QFontDatabase::addApplicationFont(":/fonts/OpenSans-Italic.ttf");
   QGuiApplication::setFont(QFont("Open Sans"));
-  qmlRegisterSingletonType(QUrl("qrc:/qml/Theme.qml"), "Elixir", 1, 0, "Theme");
   int result;
   {
     RealServerMarketplaceTests tests;
