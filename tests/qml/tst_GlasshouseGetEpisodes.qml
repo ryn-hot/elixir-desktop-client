@@ -359,7 +359,7 @@ TestCase {
         compare(adds(), 0)
     }
 
-    // title-n1: the server refuses any episode of season 0, so the Specials are not offered,
+    // The server refuses any episode of season 0, so the Specials are not offered,
     // opened from one of them or for the season, and are named as the title's page names them.
     function test_specials_are_not_offered_and_are_called_specials() {
         var specials = [1, 2, 3].map(function(n) {
@@ -401,7 +401,7 @@ TestCase {
         compare(rig.requested, [])
     }
 
-    // live2-cancel-ring-at-open: opened with nothing to offer, Cancel holds the keyboard so that
+    // Opened with nothing to offer, Cancel holds the keyboard so that
     // Escape and Tab work, but shows no ring until the keyboard is used.
     function test_cancel_shows_no_ring_until_the_keyboard_is_used() {
         var cancel = null

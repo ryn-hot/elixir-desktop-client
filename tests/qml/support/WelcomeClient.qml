@@ -1,9 +1,9 @@
 import QtQuick
 
 // A stand-in for apiClient in the tests of the Welcome page, written from
-// src/backend/ApiClient.cpp and .h (with the calls milestone 10 added: signIn, createAccount,
+// src/backend/ApiClient.cpp and .h (with the calls the Welcome page uses: signIn, createAccount,
 // askPasswordReset, finishPasswordReset, checkServer, signInKeptUnanswered,
-// accountRequestFinished, serverChecked, and its two corrections), its tests in
+// accountRequestFinished, serverChecked, the plain "ok" of a reset and a refused renewal), its tests in
 // tests/AuthTransportTests.cpp, and src/main.cpp. Give it the session: `session: sessionManager`.
 //
 // What it imitates, by the C++ function each part follows:
@@ -44,8 +44,8 @@ import QtQuick
 //     server that gives the code through the person who runs it: resetCode "" in detail), or a
 //     code with its expires_at (then resetCode and expiresAt in detail); a code without its
 //     expiry, or any other answer, is neither.
-//     finishPasswordReset (sendPasswordResetComplete,
-//     correction 1): the server's plain "ok" tells passwordResetCompleted and ok; a JSON object
+//     finishPasswordReset (sendPasswordResetComplete):
+//     the server's plain "ok" tells passwordResetCompleted and ok; a JSON object
 //     or array tells passwordResetCompleted too but ok false and readable false; a web page or
 //     any other bare value fails with invalid_json (passwordResetFailed and the shared signals).
 //   - checkServer: a request of its own, several at once, nothing of the app's touched, never
@@ -74,7 +74,7 @@ import QtQuick
 //     time, refreshInFlight shared. Taken: the token's signals, a session check, then
 //     refreshInFlight false, signInKeptUnanswered false, sessionRestored (for a restore, or
 //     when signInKeptUnanswered was true), then the waiting requests are sent again.
-//   - correction 2 (finishRefreshFailure): refused (400, 401, 403): refreshInFlight false, the
+//   - a renewal that fails (finishRefreshFailure): refused (400, 401, 403): refreshInFlight false, the
 //     sign-in and the keychain's item forgotten, waiting requests failed, sessionRestoreFailed
 //     for a restore, authExpired. Anything else (nothing answered, a 5xx, an answer it cannot
 //     read): refreshInFlight false, signInKeptUnanswered true, the access token, its expiry and
@@ -751,7 +751,7 @@ QtObject {
         }
     }
     function refusal(status) { return status === 400 || status === 401 || status === 403 }
-    // finishRefreshFailure, with correction 2.
+    // finishRefreshFailure: a refusal forgets the sign-in, anything else keeps it.
     function renewalFails(request, message, refused) {
         var detail = String(message || "").trim() === "" ? "This device was signed out." : String(message).trim()
         var restoring = priv.restoring

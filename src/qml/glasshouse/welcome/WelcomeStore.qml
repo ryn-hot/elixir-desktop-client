@@ -41,8 +41,10 @@ import "../settings" as Settings
 //       up; one press at a time. A sign-in pressed while    showing, not for signing in;
 //       a renewal of the kept sign-in is out waits for it.  pressOrHold, renewalEnded, sendHeld
 //   S5  A sign-in that worked: "Signed in" for a moment,    signedIn, signedInMoment, opened
-//       then exactly today's calls (ConnectServerView.qml
-//       onLoginSucceeded, lines 612-617).
+//       then exactly the calls the classic sign-in page
+//       made (views/ConnectServerView.qml,
+//       onLoginSucceeded, lines 612-617 at client commit
+//       9f9c81c).
 //   S6  Empty fields are said, nothing sent; a new          filled, askReset, finishReset,
 //       password under 8 characters is caught first.        onlineSend
 //   S7  The email is written to sessionManager when a       keepEmail (only from a press);
@@ -82,9 +84,10 @@ Item {
     property var controlPlaneClient: null
     property var text: null                     // WelcomeText
     property var stackView: null
-    // Today's screen pushes the first-run page after a sign-in; the frame's pageSources.setup is
-    // the same file.
-    property url setupPage: Qt.resolvedUrl("../../views/InitialHomeView.qml")
+    // A stack with no frame gets the rebuilt first start after a sign-in, the file the frame's
+    // pageSources.setup names. That page needs a stack that knows the library page, so this is
+    // only for stacks made in tests.
+    property url setupPage: Qt.resolvedUrl("../addons/FirstStartPage.qml")
     // The frame's notice. Its text is never shown: only its kind ("signedOut", "online").
     property string notice: ""
     property string noticeKind: ""
@@ -218,8 +221,8 @@ Item {
     property bool openedAlready: false
     property bool frameNoticeGone: false
     // The server has answered a press of the card's own (well or with a refusal): the calm line
-    // that it isn't answering is not said, until a later renewal again ends without an answer
-    // (C2-2). Set in finished; let go at every renewal's end (refreshInFlight false: the client
+    // that it isn't answering is not said, until a later renewal again ends without an answer.
+    // Set in finished; let go at every renewal's end (refreshInFlight false: the client
     // tells it before it marks the sign-in kept unanswered, and signInKeptUnansweredChanged comes
     // only when the flag changes, not for a renewal that ends while it stays true) and when the
     // flag turns true.
@@ -234,10 +237,10 @@ Item {
     property double typedNumber: 0
     property var typedTry: null                 // { first, address, retry }
     // A sign-in or a new account pressed while a renewal of the kept sign-in is out: held, busy as
-    // pressed, until that renewal ends (R-2). { kind, email, password }.
+    // pressed, until that renewal ends. { kind, email, password }.
     property var held: null
     // The face opened from the sign-in face offers the server in use while the person has not
-    // chosen (V-4).
+    // chosen.
     property bool offerInUse: false
 
     function stateOf(kind) { return busy === kind ? "busy" : done === kind ? "done" : "" }
@@ -305,7 +308,7 @@ Item {
             }
         }
     }
-    // The reset is forgotten whenever the card leaves the new-password face, by any road (P-1).
+    // The reset is forgotten whenever the card leaves the new-password face, by any road.
     onFaceChanged: {
         if (face !== "password") forgetReset()
         if (face !== "server") offerInUse = false
@@ -359,7 +362,7 @@ Item {
         problem = ""
         problemAction = ""
         if (lastPress === "restore" && apiClient.refreshInFlight === true) {
-            // The renewal that gave up is still out: its wait again, nothing sent (S-1).
+            // The renewal that gave up is still out: its wait again, nothing sent.
             beginRestore()
             return
         }
@@ -380,7 +383,7 @@ Item {
             signIn()
             wanted = "password"
         }
-        // The line and its link are gone: the keyboard goes where the press belongs (K-2). A
+        // The line and its link are gone: the keyboard goes where the press belongs. A
         // press that did not go has already moved it to the field it needs.
         if (wanted !== "" && busy !== "") {
             focusWanted(wanted, false)
@@ -433,7 +436,7 @@ Item {
         pressOrHold("create", email.trim(), password)
     }
     // A renewal of the kept sign-in is out: the press waits for it, so that two sign-ins never
-    // race (R-2). Otherwise it is sent at once.
+    // race. Otherwise it is sent at once.
     function pressOrHold(kind, mail, secret) {
         beginPress(kind)
         if (apiClient.refreshInFlight === true && apiClient.hasRefreshToken) {
@@ -544,7 +547,7 @@ Item {
                 if (ok === true && (late === "signin" || late === "create")) {
                     signedIn(late)
                 } else if (ok === true && late === "resetComplete" && (busy === "" || busy === "resetComplete")) {
-                    // The password did change (S-3). It wins over a "Try again" that sent the
+                    // The password did change. It wins over a "Try again" that sent the
                     // same code meanwhile: that press's number is let go, so its own answer is
                     // not shown.
                     pressNumber = 0
@@ -597,7 +600,7 @@ Item {
             askForSetupCode(said.words)
         } else if (field === "code") {
             // The kept code was refused: the person starts again from the first step. The faces
-            // empty their new-password and code fields, and the keyboard leaves them (K-1).
+            // empty their new-password and code fields, and the keyboard leaves them.
             forgetReset()
             fieldsCleared()
             problem = said.words
@@ -653,7 +656,7 @@ Item {
             gaveUp = withKey(gaveUp, pressNumber, busy)
             pressNumber = 0
         }
-        // A typed address being checked is not taken under a sign-in just made (S-6).
+        // A typed address being checked is not taken under a sign-in just made.
         dropTypedCheck()
         held = null
         busy = ""
@@ -662,7 +665,8 @@ Item {
         done = kind
         signedInMoment.restart()
     }
-    // What ConnectServerView.qml's onLoginSucceeded does, in its order. The page calls it too
+    // What the classic page's onLoginSucceeded did (views/ConnectServerView.qml at client
+    // commit 9f9c81c), in its order. The page calls it too
     // for a sign-in that appears by itself.
     function opened() {
         if (openedAlready) {
@@ -682,7 +686,7 @@ Item {
         if (stack) {
             stack.clear()                               // 616
             // The frame decides what comes first after a sign-in: the first start for the person
-            // who runs the server, else the library. A stack with no frame gets setupPage.
+            // who runs the server, else the library. A stack with no frame (made in tests) gets setupPage.
             var first = stack.frame && typeof stack.frame.firstPage === "function"
                 ? stack.frame.firstPage("home", stack, true)
                 : { source: setupPage, properties: { stackView: stack } }
@@ -785,10 +789,10 @@ Item {
         focusWanted("address", true)
     }
     // The one place the server's address is written. `serverId` is the online account's id of
-    // the row taken, "" for a row found at home and for a typed address: as today's "Use" wrote
-    // it (ConnectServerView.qml), since the classic look still reads it. The address already
+    // the row taken, "" for a row found at home and for a typed address: as the classic page's
+    // "Use" wrote it (views/ConnectServerView.qml). The address already
     // saved writes nothing, unless the row taken carries an id of the online account that
-    // differs from the saved one: then the id alone (A2-4).
+    // differs from the saved one: then the id alone.
     function takeAddress(address, name, serverId) {
         var tidy = tidyOf(address)
         if (name !== "") {
@@ -800,7 +804,7 @@ Item {
         if (moved) {
             sessionManager.baseUrl = tidy
             forgetSetupCode()
-            // A password typed for one server is not carried to another (P-2).
+            // A password typed for one server is not carried to another.
             password = ""
             fieldsCleared()
         }
@@ -1045,7 +1049,7 @@ Item {
         }
     }
     // A sign-in to the online account that worked, the press's own or a late one: the online
-    // press under way ends, the online account's errors go, and its password goes (P-4).
+    // press under way ends, the online account's errors go, and its password goes.
     function onlineWorked() {
         if (busy === "online") {
             busy = ""
@@ -1091,7 +1095,7 @@ Item {
         if (apiClient.refreshInFlight && apiClient.hasRefreshToken && String(apiClient.authToken || "") === "") {
             beginRestore()
         }
-        // As today's screen at its start: look at home, and ask the online account when signed in to it.
+        // As the classic screen did at its start: look at home, and ask the online account when signed in to it.
         lookHome()
         serverStore.askAccount()
         rebuildRows()

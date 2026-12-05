@@ -12,7 +12,7 @@ import "support" as Support
 // manager's player settings (PlaybackSession). With real clicks, moves and keys in a visible
 // window. What matters:
 //   - the drop-in contract the frame, its tests and the scripted runner count on;
-//   - each thing shows when the specification says, with its words, and each control makes the
+//   - each thing shows when it should, with its words, and each control makes the
 //     one call it stands for;
 //   - the controls hide and the pointer with them, except while something holds them;
 //   - nothing lies over anything else in a narrow window.
@@ -433,7 +433,7 @@ TestCase {
         keyClick(Qt.Key_Space)
         verify(!playerController.paused)
 
-        // L1: a click on the picture pauses at once, and the next plays at once.
+        // A click on the picture pauses at once, and the next plays at once.
         mouseClick(page, page.width / 2, page.height / 2 - 120)
         verify(playerController.paused, "at once")
         compare(page.surface.lastSet("pause"), true)
@@ -445,7 +445,7 @@ TestCase {
         compare(page.surface.lastSet("pause"), false)
     }
 
-    // L1: a double click undoes what its first click did, so the film is as it was, and goes
+    // A double click undoes what its first click did, so the film is as it was, and goes
     // full screen. A click does nothing while busy, ended or failed, and a click that closes the
     // menu does only that.
     function test_a_double_click_leaves_the_film_as_it_was() {
@@ -482,7 +482,7 @@ TestCase {
         verify(!playerController.paused)
         compare(page.surface.sets("pause"), [])
 
-        // page-v4: a double click whose first click closed the menu does nothing more.
+        // A double click whose first click closed the menu does nothing more.
         click(page, "playerTracks")
         verify(page.menuOpen)
         page.surface.clearLog()
@@ -725,7 +725,7 @@ TestCase {
         compare(apiClient.last("seekPlayback").args[1], 8)
         compare(playerController.eventsNamed("segment_skip_requested").length, 1, "sent as the skip it was")
         compare(page.busy, "seeking")
-        // Fix 6 (R2 c): the skip is told to the server once its own seek has worked.
+        // The skip is told to the server once its own seek has worked.
         verify(apiClient.named("reportPlaybackProgress").every(function(call) { return call.args[4] !== "segment_skip" }))
         apiClient.answerSeek()
         compare(apiClient.last("reportPlaybackProgress").args[4], "segment_skip")
@@ -1312,12 +1312,12 @@ TestCase {
     }
 
     // =====================================================================================
-    // The keyboard and the hidden controls (page-1, page-2, page-3, page-4).
+    // The keyboard and the hidden controls.
     // =====================================================================================
 
     function focusOn() { return testWindow.activeFocusItem }
 
-    // page-1: Back, the first Tab stop, hides with the controls; Space must then pause, not leave.
+    // Back, the first Tab stop, hides with the controls; Space must then pause, not leave.
     function test_the_keyboard_leaves_the_top_and_the_bar_when_they_hide() {
         var page = opened(directFilm())
         playing(page, 10)
@@ -1361,7 +1361,7 @@ TestCase {
         verify(!page.fullScreen)
     }
 
-    // page-1: Return on Skip skips, Skip goes, and Space pauses again.
+    // Return on Skip skips, Skip goes, and Space pauses again.
     function test_return_on_skip_then_space_pauses() {
         var page = opened(episode())
         playing(page, 3.5)
@@ -1375,7 +1375,7 @@ TestCase {
         verify(playerController.paused)
     }
 
-    // page-1, page-v2: Skip and the card stay when the controls hide, and so does the keyboard on
+    // Skip and the card stay when the controls hide, and so does the keyboard on
     // them; they give it back to the page when they go.
     function test_skip_and_the_card_keep_the_keyboard_while_shown_and_give_it_back_when_gone() {
         var page = opened(episode())
@@ -1428,7 +1428,7 @@ TestCase {
         compare(apiClient.sent("startEpisodePlayback"), 0)
     }
 
-    // page-2: every key wakes the controls, and Tab then reaches them.
+    // Every key wakes the controls, and Tab then reaches them.
     function test_every_key_wakes_the_controls() {
         var page = opened(directFilm())
         playing(page, 10)
@@ -1457,7 +1457,7 @@ TestCase {
         verify(named(page, "playerBack").activeFocus)
     }
 
-    // page-3: a shown stall holds the controls and wakes them.
+    // A shown stall holds the controls and wakes them.
     function test_a_shown_stall_holds_and_wakes_the_controls() {
         var page = opened(directFilm())
         playing(page, 10)
@@ -1477,7 +1477,7 @@ TestCase {
         verify(!page.controlsVisible)
     }
 
-    // page-4: the keyboard on the bar does not hold the controls.
+    // The keyboard on the bar does not hold the controls.
     function test_the_keyboard_on_the_bar_does_not_hold_the_controls() {
         var page = opened(directFilm())
         playing(page, 10)
@@ -1488,7 +1488,7 @@ TestCase {
         verify(findChild(page, "playerVolumePanel") === null, "and the volume panel with them")
         verify(page.activeFocus)
 
-        // page-v1: Tab from the volume button reaches its slider; the keyboard there holds
+        // Tab from the volume button reaches its slider; the keyboard there holds
         // nothing either, and comes back to the page when the controls hide.
         mouseMove(page, page.width / 2 + 5, page.height / 2 - 120)
         verify(page.controlsVisible)
@@ -1525,10 +1525,10 @@ TestCase {
     }
 
     // =====================================================================================
-    // What lies over what (page-5, page-6, page-7, page-8, visual-5, visual-9, visual-11).
+    // What lies over what.
     // =====================================================================================
 
-    // page-5
+    // The technical panel closes when the playback fails, stops or hangs.
     function test_the_technical_panel_closes_when_the_playback_fails_stops_or_hangs() {
         var kinds = ["failed", "stopped", "noAnswer"]
         for (var i = 0; i < kinds.length; ++i) {
@@ -1550,7 +1550,7 @@ TestCase {
         }
     }
 
-    // page-6, visual-3: the volume panel is clear of Skip and the card, and its slider takes presses.
+    // The volume panel is clear of Skip and the card, and its slider takes presses.
     function test_skip_and_the_card_stand_above_the_open_volume_panel() {
         var page = opened(episode({ segments: [{ id: "c1", segment_type: "credits", start_seconds: 22, end_seconds: 29 }] }))
         playing(page, 22.5)
@@ -1577,7 +1577,7 @@ TestCase {
         compare(apiClient.sent("startEpisodePlayback"), 0)
     }
 
-    // V4: the page takes where the volume panel is, and whether it is open, from the bar's own
+    // The page takes where the volume panel is, and whether it is open, from the bar's own
     // word; it does not look for the control by name or repeat its measures.
     function test_the_page_takes_the_volume_panels_place_from_the_bar() {
         var page = opened(episode({ segments: [{ id: "c1", segment_type: "credits", start_seconds: 22, end_seconds: 29 }] }))
@@ -1604,7 +1604,7 @@ TestCase {
         compare(skip.y + skip.h, page.barY - 16, "and back above the bar once it closes")
     }
 
-    // V5: the open volume panel is drawn above "Technical details", and takes the presses there.
+    // The open volume panel is drawn above "Technical details", and takes the presses there.
     function test_the_open_volume_panel_lies_above_the_technical_panel() {
         // Windows low enough for the panel's rows to reach down beside the volume panel.
         var sizes = [[1440, 720], [1000, 720]]
@@ -1648,7 +1648,7 @@ TestCase {
         }
     }
 
-    // page-v5: while the playback is stopped or ran into the limit, the info button opens the
+    // While the playback is stopped or ran into the limit, the info button opens the
     // technical panel as usual and the state panel stands in the room left of it.
     function test_the_state_panel_stands_clear_of_the_technical_panel() {
         var sizes = [[1000, 720], [1440, 900]]
@@ -1690,7 +1690,7 @@ TestCase {
         }
     }
 
-    // page-7: while the menu is open Skip and the card are not shown; the menu and the
+    // While the menu is open Skip and the card are not shown; the menu and the
     // technical panel take turns.
     function test_the_menu_and_the_technical_panel_take_turns_and_skip_and_the_card_make_way() {
         testWindow.width = 1000
@@ -1726,7 +1726,7 @@ TestCase {
         verify(!page.menuOpen, "opening the panel closes the menu")
     }
 
-    // page-7: when the technical panel has less room than its least height, Skip and the card give way.
+    // When the technical panel has less room than its least height, Skip and the card give way.
     function test_skip_and_the_card_give_way_to_a_technical_panel_short_of_room() {
         testWindow.width = 1000
         testWindow.height = 600
@@ -1753,7 +1753,7 @@ TestCase {
         verify(apart(box(named(page, "playerTech")), box(named(page, "playerNextCard"))))
     }
 
-    // visual-4 (the page's half): the menu takes the room under the top and no more.
+    // The page's half: the menu takes the room under the top and no more.
     function test_the_menu_keeps_under_the_top_with_many_tracks() {
         var sizes = [[1000, 720], [1280, 720]]
         for (var s = 0; s < sizes.length; ++s) {
@@ -1778,7 +1778,7 @@ TestCase {
         }
     }
 
-    // page-8, visual-7: the refused seek's notice goes when the playback ends.
+    // The refused seek's notice goes when the playback ends.
     function test_the_seek_notice_shows_only_while_nothing_has_ended() {
         var page = opened(convertedFilm())
         playing(page, 100)
@@ -1807,7 +1807,7 @@ TestCase {
         page.destroy()
         settle()
 
-        // page-v3: nor does it come back when a retry begins after the failure.
+        // Nor does it come back when a retry begins after the failure.
         var retries = ["playerRetry", "playerRetryFrom"]
         for (var i = 0; i < retries.length; ++i) {
             init()
@@ -1830,7 +1830,7 @@ TestCase {
         }
     }
 
-    // visual-9: the notice stands above the band where the scrubber shows the pointer's time.
+    // The notice stands above the band where the scrubber shows the pointer's time.
     function test_the_seek_notice_stands_above_the_pointers_time() {
         var page = opened(convertedFilm())
         playing(page, 100)
@@ -1846,7 +1846,7 @@ TestCase {
         verify(box(notice).y + notice.height <= page.barY - 44)
     }
 
-    // visual-5: Skip and the card stand above the bar's place, so nothing moves when the
+    // Skip and the card stand above the bar's place, so nothing moves when the
     // pointer wakes the controls; a click aimed at Skip skips.
     function test_skip_and_the_card_do_not_move_when_the_controls_wake() {
         var page = opened(episode())
@@ -1883,7 +1883,7 @@ TestCase {
         compare(JSON.stringify(box(card)), cardBox, "the card stays where it was")
     }
 
-    // visual-11: the failure panel keeps clear of the top, unfolded and long.
+    // The failure panel keeps clear of the top, unfolded and long.
     function test_the_failure_panel_keeps_clear_of_the_top() {
         testWindow.width = 1000
         testWindow.height = 720
@@ -1904,10 +1904,10 @@ TestCase {
     }
 
     // =====================================================================================
-    // K2, K3, K4.
+    // While busy, while the menu is open, and while failed.
     // =====================================================================================
 
-    // K2: nothing plays or pauses while busy; Back, the details, volume and full screen work.
+    // Nothing plays or pauses while busy; Back, the details, volume and full screen work.
     function test_play_and_pause_are_not_offered_while_busy() {
         var page = opened(convertedFilm())
         compare(page.busy, "starting")
@@ -1934,7 +1934,7 @@ TestCase {
         compare(stack.pops, 1, "Back")
     }
 
-    // K3: while the menu is open no key of the page's acts.
+    // While the menu is open no key of the page's acts.
     function test_no_key_of_the_page_acts_while_the_menu_is_open() {
         var page = opened(directFilm())
         playing(page, 10)
@@ -1963,7 +1963,7 @@ TestCase {
         verify(!page.menuOpen, "Escape closes it")
     }
 
-    // K4: while failed, the info button unfolds the failure panel's own details.
+    // While failed, the info button unfolds the failure panel's own details.
     function test_the_info_button_unfolds_the_failures_details() {
         var page = failedStart({ code: "transcode_capacity_exhausted",
                                  message: "This server cannot play this item with the requested settings." })
@@ -1978,10 +1978,10 @@ TestCase {
     }
 
     // =====================================================================================
-    // What the first step changed (lost-1, lost-2, page-9, standins-5).
+    // The six-second reread, the end's details, and a next episode that is not available.
     // =====================================================================================
 
-    // lost-1: the six-second reread does not close the open menu.
+    // The six-second reread does not close the open menu.
     function test_the_menu_stays_open_through_the_tracks_reread() {
         var page = opened(directFilm())
         playing(page, 10)
@@ -1998,7 +1998,7 @@ TestCase {
         verify(!page.menuOpen, "the choice is gone: it closes")
     }
 
-    // lost-2: at "Finished", Technical details still says why the next episode is next.
+    // At "Finished", Technical details still says why the next episode is next.
     function test_why_the_next_episode_is_next_stays_after_the_end() {
         var page = opened(episode({ up_next: rainWeek({ reason: "next_unwatched_episode" }),
                                     playback_preferences: { autoplay_enabled: false } }))
@@ -2013,7 +2013,7 @@ TestCase {
         verify(pasted().indexOf("next_unwatched_episode") >= 0, "and in the copy")
     }
 
-    // page-9: a next episode the server says is not available is not offered at the end.
+    // A next episode the server says is not available is not offered at the end.
     function test_a_kept_next_episode_not_available_is_not_offered() {
         var page = opened(episode({ up_next: rainWeek({ available: false }) }))
         playing(page, 22.5)
@@ -2024,7 +2024,7 @@ TestCase {
         verify(!shown(page, "playerNextCard"), "no card, no \"Play now\"")
     }
 
-    // standins-5: the test's surface takes its delivery from the controller, as PlayerSurface
+    // The test's surface takes its delivery from the controller, as PlayerSurface
     // does, so a converted stream's first track read waits longer.
     function test_a_converted_streams_first_track_read_waits_longer() {
         var page = opened(convertedFilm())
@@ -2050,10 +2050,10 @@ TestCase {
     }
 
     // =====================================================================================
-    // The third fix round (pp-1, pp-2, pp-4, nothing-lost-1, O1, T2, mp-3, mp-5).
+    // The hide timer, a crowded panel, Escape, and the waits for a picture.
     // =====================================================================================
 
-    // pp-1: a hold by the page's state that ends starts the hide timer again, also while the
+    // A hold by the page's state that ends starts the hide timer again, also while the
     // keyboard on the volume button or slider keeps the volume panel open.
     function test_a_hold_by_the_pages_state_that_ends_starts_the_hide_timer_again() {
         // A stall that outlasts the timer, the keyboard on the volume button.
@@ -2137,7 +2137,7 @@ TestCase {
         verify(page.activeFocus)
     }
 
-    // pp-2: whether the technical panel is crowded is worked out from where Skip and the card
+    // Whether the technical panel is crowded is worked out from where Skip and the card
     // stand at rest, so the volume panel's lift does not take them away.
     function test_skip_and_the_card_stay_beside_the_technical_panel_while_the_volume_panel_is_open() {
         var sizes = [[1280, 720], [1000, 720], [1440, 900]]
@@ -2180,7 +2180,7 @@ TestCase {
         }
     }
 
-    // pp-4: Escape folds the failure's details when they are open, before it leaves full screen.
+    // Escape folds the failure's details when they are open, before it leaves full screen.
     function test_escape_folds_the_failures_details_before_it_leaves_full_screen() {
         var page = failedStart({ code: "transcode_capacity_exhausted",
                                  message: "This server cannot play this item with the requested settings." })
@@ -2210,7 +2210,7 @@ TestCase {
         tryVerify(function() { return !page.fullScreen }, 3000, "the next Escape leaves full screen")
     }
 
-    // nothing-lost-1 (the page's half): with no countdown the card's second button is "Hide". It
+    // The page's half: with no countdown the card's second button is "Hide". It
     // puts the card away for the rest of this playback, telling the logic nothing; the card shows
     // again at the end of the episode, from the kept copy, and for a new playback.
     function test_a_card_with_no_countdown_can_be_hidden_for_this_playback() {
@@ -2327,7 +2327,7 @@ TestCase {
         compare(playerController.position, page.surface.getProperty("time-pos"))
     }
 
-    // mp-3: a start whose first read is already the end has its picture, the last one: the disc
+    // A start whose first read is already the end has its picture, the last one: the disc
     // goes and the next episode's countdown runs.
     function test_a_start_that_is_already_the_end_does_not_stay_starting() {
         var page = opened(episode({ logical_start_seconds: 25,
@@ -2348,7 +2348,7 @@ TestCase {
         verify(!page.core.limitTimer.running)
     }
 
-    // mp-5: "Try again" at the limit goes on to the place wanted, once the new picture is there.
+    // "Try again" at the limit goes on to the place wanted, once the new picture is there.
     function test_try_again_at_the_limit_goes_on_to_the_place_wanted() {
         var page = opened(convertedFilm())
         playing(page, 100)

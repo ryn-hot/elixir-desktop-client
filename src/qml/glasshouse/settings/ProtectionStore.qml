@@ -1177,7 +1177,7 @@ Item {
                 followUp(true, false)           // see what the reset left behind
                 return
             }
-            // Downloads were moved to another way while the reset ran (from the classic screen,
+            // Downloads were moved to another way while the reset ran (from another computer,
             // say): switching back would undo it.
             if (way !== "" && way !== "builtin") {
                 repairAsk.fail("Another way of protecting downloads was chosen in the meantime, so Elixir did not switch back to the built-in VPN.")

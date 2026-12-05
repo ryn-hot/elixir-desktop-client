@@ -33,15 +33,15 @@ import QtQuick
 //   - playbackFailed reaches PlayerController before any QML handler: the C++ connects it
 //     directly, before QML loads (PlayerController.cpp:447-451, main.cpp:405). Here the failure
 //     is given to `controller` first, then the signal goes. The same holds for seekCompleted,
-//     seekFailed and (after this milestone's correction) playbackSessionGone, which the
+//     seekFailed and playbackSessionGone, which the
 //     controller hears first through its own connections.
 //   - seekCompleted(sessionId, seconds) carries the target that was asked for (1706-1708);
-//     seekFailed carries (sessionId, error, seconds), as corrected in this milestone.
+//     seekFailed carries (sessionId, error, seconds).
 //   - A poll's answer goes out through sessionPolled; its error is null unless the test gives
 //     one, as the server's is (so it empties sessionError).
 //   - playbackSessionGone(sessionId): the server answered 401 "invalid session" to a heartbeat,
 //     a progress report or a seek of a playback it no longer holds, and a renewed sign-in was
-//     refused again (the correction of this milestone). For a seek, seekFailed comes as well.
+//     refused again. For a seek, seekFailed comes as well.
 //     No authExpired, no sign-out.
 // What it does NOT imitate:
 //   - No request goes anywhere and nothing has a ticket. The requests' bodies are kept only

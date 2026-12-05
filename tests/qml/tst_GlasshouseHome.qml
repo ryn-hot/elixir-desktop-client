@@ -13,6 +13,8 @@ TestCase {
     id: testCase
     name: "GlasshouseHome"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
 
@@ -151,7 +153,7 @@ TestCase {
                 updated_at: "2026-11-20 " + pad(23 - Math.floor(i / 60)) + ":" + pad(59 - (i % 60)) + ":00",
                 runtime_seconds: kind === "movie" ? 7680 : 0, description: "What title " + i + " is about.",
                 genres: ["Drama", "Mystery"], progress: 0,
-                poster_url: "qrc:/icons/play.svg", backdrop_url: "qrc:/icons/play.svg"
+                poster_url: standInPicture, backdrop_url: standInPicture
             }
             items.push(item)
         }
@@ -641,7 +643,7 @@ TestCase {
         compare(child(page, "heroOverview").text, "What title 0 is about.")
         compare(child(page, "heroPlay").text, "Play")
         compare(child(page, "heroMore").text, "More info")
-        compare(page.backdropSource, "qrc:/icons/play.svg")
+        compare(page.backdropSource, standInPicture)
 
         compare(shelf(page, "shelf_continue").title, "Continue watching")
         compare(shelf(page, "shelf_continue").count, 3)
@@ -1339,7 +1341,7 @@ TestCase {
         var items = []
         for (var i = 0; i < 200; ++i) {
             items.push({ id: "film-" + i, type: "movie", title: "Film " + i, year: 2000, updated_at: "2026-11-20 10:00:00",
-                         runtime_seconds: 6000, poster_url: "qrc:/icons/play.svg", backdrop_url: "qrc:/icons/play.svg" })
+                         runtime_seconds: 6000, poster_url: standInPicture, backdrop_url: standInPicture })
         }
         var page = makePage({ sectionFilter: "movies" }, items)
         var grid = child(page, "libraryGrid")
@@ -1393,7 +1395,7 @@ TestCase {
         waitForRendering(frame)
         return frame
     }
-    Component { id: settingsStandIn; Item { objectName: "settingsView"; property StackView stackView: null } }
+    Component { id: settingsStandIn; Item { objectName: "settingsPage"; property StackView stackView: null } }
 
     function test_the_frame_keeps_episode_names_for_a_home_that_is_built_again() {
         var frame = frameWithHome(libraryWithEpisodes())
@@ -1433,7 +1435,7 @@ TestCase {
         apiClient.answerNames("season-2", season2())
         apiClient.answerNames("season-3", [{ id: "ep-31", season: 3, episode: 1, absolute: 0, title: "Arrivals" }])
         frame.open("settings")
-        tryCompare(frame, "topName", "settingsView")
+        tryCompare(frame, "topName", "settingsPage")
         verify(!home.visible)
         var asked = apiClient.nameFetches
         stoppedIn(items[4], "ep-51", "season-5")            // watched on from somewhere else
@@ -1468,7 +1470,7 @@ TestCase {
         verify(frame.navigationStack.seeThrough)
         var backdrop = child(frame, "glasshouseBackdrop")
         verify(backdrop.wanted)
-        compare(backdrop.shown, "qrc:/icons/play.svg")
+        compare(backdrop.shown, standInPicture)
         compare(backdrop.width, frame.width)                // under the sidebar and the toolbar too
         compare(backdrop.y, 0)
         var toolbar = child(frame, "glasshouseToolbar")
@@ -1487,7 +1489,7 @@ TestCase {
         verify(!backdrop.wanted)
         verify(!frame.navigationStack.seeThrough)
         fuzzyCompare(toolbar.tintOpacity, 0.50, 0.001)
-        compare(backdrop.shown, "qrc:/icons/play.svg")      // it fades out where it was, not to nothing at once
+        compare(backdrop.shown, standInPicture)      // it fades out where it was, not to nothing at once
     }
 
     function test_the_frame_asks_the_page_to_refresh_and_titles_see_all() {
@@ -1495,7 +1497,7 @@ TestCase {
         var home = frame.topItem
         var fetches = apiClient.libraryFetches
         frame.open("settings")
-        tryCompare(frame, "topName", "settingsView")
+        tryCompare(frame, "topName", "settingsPage")
         child(home, "libraryScroller").contentY = 220
         frame.open("home")                                  // back: the page asks, inside its own ticket, once
         tryCompare(frame, "topName", "homeView")
@@ -1541,7 +1543,7 @@ TestCase {
         var all = frame.topItem
         var asked = apiClient.libraryFetches
         frame.open("settings")
-        tryCompare(frame, "topName", "settingsView")
+        tryCompare(frame, "topName", "settingsPage")
         compare(apiClient.libraryFetches, asked)
         frame.open("home")
         tryVerify(function() { return frame.topItem === all })

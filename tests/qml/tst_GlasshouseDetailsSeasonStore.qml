@@ -237,7 +237,7 @@ TestCase {
             ["no_results", "search_again", "No results", "quiet", "search-again", "Search again"],
             ["failed", "try_again", "Failed", "attention", "try-again", "Search again"],
             ["missing", "get_episode", "Not in your library yet", "quiet", "get", "Get"],
-            // no action from the server: chosen from the state, as today's page does
+            // no action from the server: chosen from the state, as the classic page did
             ["failed", "", "Failed", "attention", "try-again", "Search again"],
             ["queued", "", "Queued", "quiet", "progress", "See progress"]
         ]

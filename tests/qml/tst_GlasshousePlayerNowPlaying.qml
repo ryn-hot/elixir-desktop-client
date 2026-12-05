@@ -13,6 +13,9 @@ TestCase {
     id: testCase
     name: "GlasshousePlayerNowPlaying"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
+    readonly property string standInPoster: Qt.resolvedUrl("support/stand-in-poster.svg")
 
     LibraryModel { id: libraryModel }
     Support.PlaybackSession { id: sessionManager }
@@ -58,11 +61,11 @@ TestCase {
     function library() {
         return [
             { id: filmId, type: "movie", title: "Quiet Orbit (library)", year: 2022, updated_at: "2026-11-20 20:00:00",
-              poster_url: "qrc:/icons/play.svg", backdrop_url: "" },
+              poster_url: standInPicture, backdrop_url: "" },
             { id: otherFilmId, type: "movie", title: "The Long Tide", year: 0, updated_at: "2026-11-20 19:00:00",
               poster_url: "", backdrop_url: "" },
             { id: seriesId, type: "series", title: "Paper Lanterns", year: 2021, updated_at: "2026-11-20 18:00:00",
-              poster_url: "qrc:/icons/info.svg", backdrop_url: "qrc:/icons/play.svg" }
+              poster_url: standInPoster, backdrop_url: standInPicture }
         ]
     }
     function film(extra) {
@@ -85,7 +88,7 @@ TestCase {
     }
     function seriesNote(change) {
         return Object.assign({ mediaId: seriesId, title: "Paper Lanterns", year: 2021, kind: "series",
-                               art: "qrc:/icons/play.svg", episodeId: "", line: "", lines: {} }, change || {})
+                               art: standInPicture, episodeId: "", line: "", lines: {} }, change || {})
     }
 
     function init() {

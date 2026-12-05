@@ -1,63 +1,73 @@
 import QtQuick 6.5
 import QtQuick.Controls 6.5
-import QtCore
 
 import Elixir 1.0
 
-// The window. It starts the session, remembers which look is chosen and loads that look's
-// frame: ClassicFrame.qml (the look the app has always had) or glasshouse/Frame.qml (the new
-// one). Only one frame exists at a time. Switching looks builds the other frame from nothing.
+// The window. It starts the session and loads the app's frame, glasshouse/Frame.qml. When the
+// frame cannot be built (a part of Qt it needs is missing from this install, say) the window
+// says so in plain words and stays open.
 ApplicationWindow {
     id: root
     objectName: "elixirApplication"
     width: 1280
     height: 720
     visible: true
-    // Under the new look's see-through title bar the name would be drawn across the toolbar.
-    title: unifiedTitleBar ? "" : "Elixir"
+    // Under the see-through title bar the name would be drawn across the toolbar. With no frame
+    // there is no toolbar, so the name shows again.
+    title: unifiedTitleBar && !frameFailed ? "" : "Elixir"
     color: Theme.appBg
 
-    // The chosen look, remembered between runs. On is the new look, and the start with nothing stored.
-    Settings {
-        id: appearance
-        category: "appearance"
-        property bool glasshouse: true
+    // The look an earlier version kept (KeptLook.qml). It is written back as the new look only
+    // once the frame that tells the person has been built, and never when the frame cannot be.
+    // The app's own settings are used, as no location is given.
+    KeptLook {
+        id: keptLook
+        onReady: {
+            root.keptLookRead = true
+            root.startWhenReady()
+        }
     }
-    readonly property bool glasshouseLook: appearance.glasshouse
-    function setGlasshouseLook(on) {
-        if (appearance.glasshouse === on) {
+    // The start waits for two things, whichever comes last: the kept look read, and this window
+    // complete with everything in it. Only then can the frame be built before the session is
+    // started, so that the frame is there to hear how the session starts.
+    property bool keptLookRead: false
+    property bool windowComplete: false
+    property bool started: false
+    Component.onCompleted: {
+        windowComplete = true
+        startWhenReady()
+    }
+    function startWhenReady() {
+        if (started || !keptLookRead || !windowComplete) {
             return
         }
-        announceLook = true
-        // What the frame that is about to go knows and the next one should: which downloads
-        // the person has already seen, so the badge does not count them all again.
-        carriedSeen = frame && frame.seenAcquisitionIds ? frame.seenAcquisitionIds : null
-        // Each look shows the library search in a box of its own, and the classic box cannot be
-        // told what is being searched for. The search ends with the frame that showed it.
-        libraryModel.searchQuery = ""
-        // Later, not now: the request comes from inside the frame that is about to go.
-        Qt.callLater(function() { appearance.glasshouse = on })
+        started = true
+        start()
     }
-    // True once the person has switched looks in this run, so the new frame can say so.
-    property bool announceLook: false
-    property var carriedSeen: null
-    // False until the stored choice of look has been read. A frame loaded before that would be
-    // the classic one whatever was stored, built only to be thrown away.
-    property bool lookKnown: false
-    // How many frames have been built since the app started: one, plus one for every switch.
+    // True when this start found the classic look kept: the frame tells the person it has been
+    // retired.
+    property bool lookRetired: false
+    // False until the kept value has been read. The frame is built after that, so it can be
+    // told; the kept value is written back only once the frame is built.
+    property bool lookRead: false
+    // How many frames have been built since the app started: one.
     property int framesBuilt: 0
+    // True when the frame could not be built, and the window shows why instead.
+    readonly property bool frameFailed: frameLoader.status === Loader.Error
+    // What Qt said about the frame that could not be built.
+    property string frameError: ""
 
-    // On a Mac with a recent Qt, the new look runs under the title bar, as the design has it.
+    // On a Mac with a recent Qt, the frame runs under the title bar, as the design has it.
     // Older Qt versions do not know these two flags; the window then keeps its usual title bar.
-    readonly property bool unifiedTitleBar: glasshouseLook && Qt.platform.os === "osx"
+    readonly property bool unifiedTitleBar: Qt.platform.os === "osx"
                                             && Qt.ExpandedClientAreaHint !== undefined
                                             && Qt.NoTitleBarBackgroundHint !== undefined
     flags: unifiedTitleBar ? (Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint) : Qt.Window
     // Qt keeps a window's content clear of the title bar. This is how far down that puts it;
-    // the new frame is laid over that strip as well and told how tall it is.
+    // the frame is laid over that strip as well and told how tall it is.
     readonly property real titleBarInset: unifiedTitleBar ? contentItem.y : 0
 
-    // The frame in use, and the names that tests, tours and the frames' own pages rely on.
+    // The frame, and the names that tests, tours and the frame's own pages rely on.
     readonly property Item frame: frameLoader.item
     readonly property var navigationStack: frame ? frame.navigationStack : null
     readonly property var stackView: navigationStack
@@ -68,9 +78,15 @@ ApplicationWindow {
     function openAcquisition() { if (frame) frame.openAcquisition() }
     function openInitialHome() { if (frame) frame.openInitialHome() }
 
-    Component.onCompleted: {
+    // Run once, by startWhenReady(). Nothing is written here, so a frame that cannot be built
+    // leaves the kept value as it was, and the person is told at the next start whose frame is
+    // built.
+    function start() {
+        if (keptLook.foundClassic) {
+            lookRetired = true
+        }
         // The frame first, so that it is there to hear how the session starts.
-        lookKnown = true
+        lookRead = true
         if (apiClient.hasRefreshToken) {
             apiClient.restoreSession()
         } else if (apiClient.authToken !== "") {
@@ -81,50 +97,103 @@ ApplicationWindow {
 
     Loader {
         id: frameLoader
+        objectName: "frameLoader"
         y: -root.titleBarInset
         width: parent.width
         height: parent.height + root.titleBarInset
         // The frame is the window's whole content, so key focus goes to it, as it went to
         // the frame's parts when they stood directly in the window.
         focus: true
-        active: root.lookKnown
-        source: root.glasshouseLook ? "glasshouse/Frame.qml" : "ClassicFrame.qml"
+        active: root.lookRead
+        source: "glasshouse/Frame.qml"
         onLoaded: {
             root.framesBuilt += 1
-            console.log("Frame loaded:", root.glasshouseLook ? "new look" : "classic look")
+            console.log("Frame loaded: new look")
             if (item.titleBarInset !== undefined) {
                 item.titleBarInset = Qt.binding(function() { return root.titleBarInset })
             }
-            if (root.carriedSeen) {
-                item.seenAcquisitionIds = root.carriedSeen
-                root.carriedSeen = null
-                item.refreshAcquisitionUnread()
-            }
-            if (item.announceLook !== undefined) {
-                item.announceLook = root.announceLook
+            if (root.lookRetired) {
+                // The sentence first, then the kept value written back as the new look, so
+                // the next start says nothing. Written and stored in the file at once, not
+                // left for the settings to store a moment later.
+                if (item.lookRetired !== undefined) {
+                    item.lookRetired = true
+                }
+                keptLook.frameBuilt(item)
             }
         }
-        // The new look could not be built (a part of Qt it needs is missing from this
-        // install, say). Its own way back is inside it, so go back for the person and do not
-        // leave them an empty window at every start. A classic frame that cannot be built ends
-        // the app with an error, as a broken main.qml always has.
+        // The frame could not be built (a part of Qt it needs is missing from this install,
+        // say). The window shows why in plain words, with what Qt said under them, and stays
+        // open. Nothing is written, so a person who still had the classic look kept is told
+        // at the next start whose frame is built.
         onStatusChanged: {
             if (status !== Loader.Error) {
                 return
             }
-            if (root.glasshouseLook) {
-                console.warn("The new look could not be loaded. Going back to the classic look.")
-                appearance.glasshouse = false
-            } else {
-                console.error("The app's frame could not be loaded.")
-                Qt.exit(-1)
+            // A Loader keeps no text of its error; asking Qt for the same file again gives
+            // the errors it printed.
+            var detail = ""
+            var component = Qt.createComponent(source)
+            if (component && component.status === Component.Error) {
+                detail = component.errorString().trim()
+            }
+            if (detail === "") {
+                detail = "The frame " + source + " could not be made."
+            }
+            root.frameError = detail
+            console.error("The app's frame could not be loaded:", detail)
+        }
+    }
+
+    // The plain words shown when the frame cannot be built. They stand in the window's own
+    // content, which Qt keeps clear of the title bar.
+    Item {
+        objectName: "frameFault"
+        anchors.fill: parent
+        visible: root.frameFailed
+
+        Column {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 64, 560)
+            spacing: 12
+
+            Text {
+                objectName: "frameFaultWords"
+                width: parent.width
+                text: "Elixir can't open its window. Install Elixir again."
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
+                color: Theme.textPrimary
+                font.family: Theme.fontBody
+                font.pixelSize: 20
+                font.weight: Font.DemiBold
+            }
+
+            TextEdit {
+                objectName: "frameFaultDetail"
+                width: parent.width
+                text: root.frameError
+                textFormat: TextEdit.PlainText
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.WordWrap
+                horizontalAlignment: TextEdit.AlignHCenter
+                color: Theme.textSecondary
+                font.family: Theme.fontBody
+                font.pixelSize: 12
             }
         }
     }
 
-    Connections {
-        target: root.frame
-        ignoreUnknownSignals: true
-        function onLookRequested(glasshouse) { root.setGlasshouseLook(glasshouse) }
+    // With no frame there is no strip to move the window by, so the window has its own over
+    // the title bar's height while the words show. Off the Mac it has no height.
+    Item {
+        objectName: "frameFaultDrag"
+        y: -root.titleBarInset
+        width: parent.width
+        height: root.titleBarInset
+        visible: root.frameFailed
+        DragHandler { target: null; onActiveChanged: if (active) root.startSystemMove() }
     }
 }

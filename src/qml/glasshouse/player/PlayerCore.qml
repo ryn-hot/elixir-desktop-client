@@ -1,14 +1,16 @@
 import QtQuick
 
 // The player's logic. Not visual: it reads the context names playerController, apiClient and
-// sessionManager as views/PlayerView.qml does, and takes the surface as `mpv`. It holds no words
+// sessionManager as views/PlayerView.qml did, and takes the surface as `mpv`. It holds no words
 // a person reads: it gives states and numbers, and PlayerText makes the words.
+//
+// views/PlayerView.qml was retired; its line numbers here are of client commit 9f9c81c.
 //
 // Carried over from views/PlayerView.qml function by function, under their own names and with
 // their own bodies, changed only where said here. The two drop-downs are gone: every
 // audioCombo.currentIndex and subtitleCombo.currentIndex of the logic is audioIndex and
 // subtitleIndex, which become -1 when their list is emptied, as a ComboBox's do. The rows carry
-// `words` (and an audio row `channels`) beside today's roles; label stays the key a choice is
+// `words` (and an audio row `channels`) beside the classic player's roles; label stays the key a choice is
 // matched by.
 //
 //   name                            lines in PlayerView.qml   what changed
@@ -29,9 +31,9 @@ import QtQuick
 //   findSubtitleMatch               130-146                   as it was
 //   applySubtitlePreference         148-197                   subtitleIndex for the combo
 //   applySubtitleSid                199-223                   as it was
-//   ensureEnglishDefaultForSession  225-232                   correction 4: only when no choice
+//   ensureEnglishDefaultForSession  225-232                   English only when no choice
 //                                                             was ever made (mode "default" or "")
-//   requestSubtitleReload           234-241                   correction 5: not for a playback
+//   requestSubtitleReload           234-241                   nothing for a playback
 //                                                             the server has ended
 //   clearTracks                     243-246                   the chosen rows go to -1 with the lists;
 //                                                             hasTrackChoice goes false with them
@@ -43,7 +45,7 @@ import QtQuick
 //   readPlaybackPosition            638-650                   as it was
 //   mapValue                        652-657                   as it was
 //   (the words, 659-1054)                                     PlayerText.qml (joinParts and the rest)
-//   loadCurrentStream               1056-1069                 corrections 1 and 2: tells mpv
+//   loadCurrentStream               1056-1069                 for the start and the end: tells mpv
 //                                                             keep-open, keep-open-pause "no" and
 //                                                             where a film sent as it is starts
 //                                                             (the logic's place, or "none" again);
@@ -55,18 +57,18 @@ import QtQuick
 //                                                             reload within the same playback
 //   refreshTracks                   1071-1194                 audioIndex, subtitleIndex; an audio
 //                                                             row keeps its channels; each row gets
-//                                                             its words, made with its whole list
-//                                                             (V1); a list is rewritten only when
+//                                                             its words, made with its whole list;
+//                                                             a list is rewritten only when
 //                                                             its rows differ from those it holds,
-//                                                             every role compared (pw-2), while the
+//                                                             every role compared, while the
 //                                                             chosen rows, the audio preference and
-//                                                             applySubtitlePreference run as today;
+//                                                             applySubtitlePreference run as they did;
 //                                                             hasTrackChoice is set once the rows
 //                                                             are filled
 //   applyHeaders                    1196-1198                 as it was
 //   hideTimer                       1223-1231                 not here: the page's
 //   Back                            1271-1277                 leave(stack): stopHere() and the pop.
-//                                                             stopHere() is today's first two calls
+//                                                             stopHere() is the classic page's first two calls
 //                                                             (the runner's stop), after it marks
 //                                                             leaving, ends any busy state, the
 //                                                             place asked for and noAnswer
@@ -81,9 +83,9 @@ import QtQuick
 //                                                             place wanted, as a skip (O1), and
 //                                                             nothing with no playback held (K-A);
 //                                                             clears
-//                                                             a refused seek's notice (mt-5);
-//                                                             correction 3 (the picture follows the
-//                                                             clock); on a stream the server
+//                                                             a refused seek's notice;
+//                                                             the picture follows the clock; on a
+//                                                             stream the server
 //                                                             restarts it begins "seeking" as
 //                                                             seekTo does, and while a seek is out
 //                                                             it is kept as the place wanted and
@@ -91,13 +93,13 @@ import QtQuick
 //                                                             the limit gives way to it; the
 //                                                             logic's call is wrapped in hadSession
 //                                                             and noteLogicReset (the next episode)
-//   slider release                  1516-1527                 seekTo(seconds): today's two branches,
+//   slider release                  1516-1527                 seekTo(seconds): the classic page's two branches,
 //                                                             nothing for a playback that is over;
 //                                                             while a load's picture is awaited
 //                                                             only kept as the place wanted (O1),
 //                                                             and nothing with no playback held
-//                                                             (K-A); clears a refused seek's notice
-//                                                             (mt-5); on a stream the server
+//                                                             (K-A); clears a refused seek's notice;
+//                                                             on a stream the server
 //                                                             restarts it
 //                                                             marks the start reached and stops the
 //                                                             resume timer, begins "seeking" (the
@@ -108,7 +110,7 @@ import QtQuick
 //                                                             itself it ends the wait for the start,
 //                                                             a place kept at the limit gives way,
 //                                                             the picture follows the logic's own
-//                                                             skip (mp-2), and the place is held for
+//                                                             skip, and the place is held for
 //                                                             the scrubber; then noteLogicReset
 //   Play/Pause onClicked            1536-1540                 togglePause(); does nothing for a
 //                                                             playback that is over, or while the
@@ -122,12 +124,12 @@ import QtQuick
 //                                                             subtitleIndex
 //   Retry, Retry from, Lower        1686, 1703, 1721          tryAgain(), tryAgainFrom(),
 //                                                             tryLowerQuality(): begin a busy state
-//                                                             and clear a refused seek's notice
-//                                                             (page-v3); Lower only when offered
+//                                                             and clear a refused seek's notice;
+//                                                             Lower only when offered
 //   500 ms timer                    1763-1783                 positionTimer, readPlayback(), which
 //                                                             is readSurface(true): a watch and the
 //                                                             feed; also stops once the server ended
-//                                                             the playback (correction 5). The body,
+//                                                             the playback. The body,
 //                                                             as the machine beside it says:
 //                                                             - returns at once without a surface;
 //                                                             - the first read after a load is
@@ -136,7 +138,7 @@ import QtQuick
 //                                                             - the start reached is marked at the
 //                                                               read, by the surface alone;
 //                                                             - the time is fed through
-//                                                               feedPosition (corrections 1 and 3),
+//                                                               feedPosition,
 //                                                               not between a seek's answer and its
 //                                                               new picture moving, and not after
 //                                                               K1 until the picture is back where
@@ -148,15 +150,15 @@ import QtQuick
 //                                                             - eof-reached is read before pause,
 //                                                               and mpv's pause is copied only
 //                                                               when it is a yes or no and the
-//                                                               file is not at its end (2);
+//                                                               file is not at its end;
 //                                                             - an end read during the wait for
 //                                                               the start is the end when the start
 //                                                               is the film's end, else K1 plays the
 //                                                               film from its beginning, once; four
 //                                                               watches after K1 that still show
-//                                                               the end are the end (resume-seek-7);
+//                                                               the end are the end;
 //                                                             - a load whose first usable read is
-//                                                               the end has its picture (mp-3),
+//                                                               the end has its picture,
 //                                                               and after the limit a hung start
 //                                                               with a place kept (K-C);
 //                                                             - an end in an answered seek's reload
@@ -165,7 +167,7 @@ import QtQuick
 //                                                             - the end is told through endIfOver
 //                                                               (not while the countdown can run or
 //                                                               while "seeking"), not by a bare
-//                                                               endSession (2);
+//                                                               endSession;
 //                                                             - the picture is watched (a load's
 //                                                               picture there goes through
 //                                                               pictureThere, O1); each call into
@@ -178,24 +180,24 @@ import QtQuick
 //                                                             positionRead, no stall counted
 //   4 s timer                       1785-1798                 sessionTimer, askServer(): as it was;
 //                                                             stops once the server ended the
-//                                                             playback (correction 5)
+//                                                             playback
 //   upNextCountdownTimer            1800-1808                 countdownTimer (renamed, as the core's
 //                                                             timers are properties): not once the
-//                                                             server ended the playback (5); a next
+//                                                             server ended the playback; a next
 //                                                             episode its tick starts begins "next"
 //   trackRefreshTimer               1810-1815                 its wait is set at the load; nothing
 //                                                             without a surface or once the
 //                                                             playback is no longer active, and it
-//                                                             is stopped then (core-rest-3)
+//                                                             is stopped then
 //   automationActionTimer           1817-1836                 PlayerAutomation.qml
 //   6 s track timer                 1838-1843                 trackRereadTimer; as it was; nothing
 //                                                             without a surface
 //   subtitleVerifyTimer             1845-1864                 as it was; nothing without a surface
 //   subtitleReloadTimer             1866-1880                 begins "subtitles" and clears a refused
 //                                                             seek's notice; a late one starts
-//                                                             nothing once the playback is over
-//                                                             (corrections 2 and 5); marks the
-//                                                             restart so that the choice is kept (4)
+//                                                             nothing once the playback is over;
+//                                                             marks the
+//                                                             restart so that the choice is kept
 //   Component.onCompleted           1882-1889                 startOnce(): also when the surface
 //                                                             comes later, and only once
 //   Component.onDestruction         1891-1893                 not here: the page's (its drop-in
@@ -204,8 +206,8 @@ import QtQuick
 //                                                             surface (startOnce gives the header
 //                                                             when the surface comes)
 //   onSessionPolled                 1900-1902                 as it was
-//   onSessionIdChanged              1907-1916                 correction 4 (the page's own subtitle
-//                                                             restart keeps userSelectedSubtitle);
+//   onSessionIdChanged              1907-1916                 the page's own subtitle
+//                                                             restart keeps userSelectedSubtitle;
 //                                                             the runner's lines (1909-1914) are
 //                                                             PlayerAutomation's; a place kept for
 //                                                             the playback before is dropped (K-A);
@@ -217,11 +219,11 @@ import QtQuick
 //                                                             (afterReset)
 //   onStreamUrlChanged              1917-1924                 nothing before the first load
 //                                                             (startOnce makes it) or for a playback
-//                                                             the server ended (correction 5); the
+//                                                             the server ended; the
 //                                                             load waits one turn: streamUrl is set
 //                                                             before seekOffset and
-//                                                             serverSeekRequired (correction 1)
-//   onActiveChanged                 1925-1930                 correction 2: a finished film is not
+//                                                             serverSeekRequired
+//   onActiveChanged                 1925-1930                 a finished film is not
 //                                                             stopped; nothing without a surface;
 //                                                             also stops the first tracks' read,
 //                                                             the stall and the place asked for;
@@ -237,18 +239,18 @@ import QtQuick
 //                                                             (and drops a place wanted), the stall
 //                                                             and the place asked for, stops the
 //                                                             resume timer, and clears the limit's
-//                                                             give-up (mp-6); at "error" also the
+//                                                             give-up; at "error" also the
 //                                                             subtitle restart's mark and a refused
-//                                                             seek's notice (page-v3)
+//                                                             seek's notice
 //   (new) onSeekCompleted, onSeekFailed, onPlaybackSessionGone: the busy state "seeking", the
-//   place wanted (S1; dropped when it is the place answered, mp-4, or after a refusal when it lies
-//   within half a second of the clock, mt-4), the refused seek, correction 5; a playback found
-//   gone also clears the limit's give-up (mp-6)
-//   (new) limitTimer: the limit; a place wanted is kept through it (mp-5). tryAgainAfterNoAnswer:
+//   place wanted (S1; dropped when it is the place answered, or after a refusal when it lies
+//   within half a second of the clock), the refused seek, a playback the server ended; one found
+//   gone also clears the limit's give-up
+//   (new) limitTimer: the limit; a place wanted is kept through it. tryAgainAfterNoAnswer:
 //   tryAgain's or tryAgainFrom's calls, with that place kept for the new playback's picture;
 //   nothing unless noAnswerRetry (a playback was held at the limit)
 //   (new) nextOffered(map): the one check for "is a next episode offered", for upNext and for the
-//   copy kept at the end; feedPosition, followLogicsPlace (mp-2), playFromBeginning, backReached,
+//   copy kept at the end; feedPosition, followLogicsPlace, playFromBeginning, backReached,
 //   startIsTheEnd, finishFilm, watchPicture, readSurface, watchSurface, opening, pictureThere
 //   (O1), startOnce, loadAfterUrlChange, startFor, waitingForStart, seekPictureAwaited,
 //   beginSeeking, followLogicsTarget, seekOut, keepWanted, sendWanted, seekReload, skipTarget,
@@ -257,7 +259,7 @@ import QtQuick
 //   rowsWithWords, sameRows, plainCopy, sameSeconds; setVolume, setMuted, toggleMute,
 //   playNextAfterEnd: see each
 //
-// Settled after the first build:
+// How some cases are settled:
 //   - A pause by the person while a playback opens: a finite time read then is the picture being
 //     there (it ends "starting", "subtitles", "again", "lower" and "next"), and the limit does not
 //     count while the person has paused. The page's own pause for a seek is not the person's.
@@ -267,27 +269,29 @@ import QtQuick
 //   - Moving the volume while muted unmutes.
 //   - shownTarget: the place a seek asked for, while the clock has not caught up with it.
 //   - A seek the client refuses inside playerController.seek ends "seeking" there and then.
-//   - Play/Pause is not offered while busy (K2). A pause while a playback opens can still come
+//   - Play/Pause is not offered while busy. A pause while a playback opens can still come
 //     from outside the page (mpv's own, the scripted runner), and is handled as above.
-// Settled in the second fix round (the machine of the reads is written beside readPlayback):
+// While a seek is out (the machine of the reads is written beside readPlayback):
 //   - While "seeking", busyTarget and shownTarget are the newest place wanted (S1). The page asks
 //     for a seek, a step and a skip with the same seekTo and skipActiveSegment as ever, and a step
 //     counts from shownTarget; the core decides whether it goes now or waits.
 //   - The reload of an older seek's answer while the place wanted is out keeps the picture paused.
-// Settled in the third fix round:
+// While a load's picture is awaited:
 //   - O1: while a load's picture is awaited, seekTo and skipActiveSegment only keep the place
-//     wanted (the page's calls and its shownTarget stay as they were). Round two's "a seek moves
-//     the start waited for" is gone, and with it k1Done (resumeStart 0 holds "once per load"),
-//     the dead guard of sendWanted and the answer's lastPictureTime = null (watchLoad does it).
+//     wanted (the page's calls and its shownTarget stay as they were). A seek does not move
+//     the start waited for; resumeStart 0 holds "once per load", and watchLoad (not the
+//     answer) empties lastPictureTime.
 //   - T2: the watch every 100 ms while a picture is awaited (watchTimer, watchMs).
-//   - mp-2 also covers K1's seek and the resume timer's: the picture goes where the logic is.
-// Settled in the last pass: the life of a kept place (K-A to K-D, in the machine beside
+//   - K1's seek and the resume timer's are calls into the logic too: the picture goes where
+//     the logic is.
+// The life of a kept place (K-A to K-D, in the machine beside
 // readPlayback): wantedCarried, noAnswerTarget, nearClock, dropWantedOfOtherPlayback (at
 // onSessionIdChanged) and reviveHungSeek (at onSeekCompleted and onSeekFailed); T-A in
 // watchLoad.
-// Settled after it: noAnswerRetry and noAnswerHeld (Try again only beside a playback held); the
-// carry kept through a limit before the retry's playback (limitTimer, watchLoad); mp-3's road
-// for a hung start after the limit (readSurface); finishFilm clears "No answer".
+// Also: noAnswerRetry and noAnswerHeld (Try again only beside a playback held); the
+// carry kept through a limit before the retry's playback (limitTimer, watchLoad); the road of
+// a hung start after the limit whose first usable read is the end (readSurface); finishFilm
+// clears "No answer".
 //
 // The intervals of the timers are properties, so that a test can hold them and move them by
 // hand (each timer is a property too: positionTimer, watchTimer, sessionTimer, countdownTimer,
@@ -332,7 +336,7 @@ Item {
     // for none.
     property double wantedTarget: -1
     // Where the scrubber shows a seek going (-1 for none): busyTarget while "seeking" or while a
-    // place wanted is kept (O1, and after the limit, mp-5); after a seek on a film the player
+    // place wanted is kept (O1, and after the limit); after a seek on a film the player
     // seeks itself, the place asked for until the clock is within 1.5 s of it or shownTargetMs
     // has passed, so that the scrubber does not jump back for a read.
     readonly property double shownTarget: busy === "seeking" || wantedTarget >= 0 ? busyTarget : askedTarget
@@ -343,7 +347,7 @@ Item {
     // none, the start that hung is still out, and a second one would stand beside it. It is set
     // at the limit and kept until the next busy state, so it does not change while the panel goes.
     readonly property bool noAnswerRetry: noAnswerHeld
-    property bool finished: false           // the film ran out (correction 2)
+    property bool finished: false           // the film ran out
     property var nextAtEnd: ({})            // a plain copy of upNext made at the end, before it is emptied
     property var preferencesAtEnd: ({})     // and of playbackPreferences, which the next words read
     // The place the person asked for with a seek the server refused (the logic's own target for
@@ -363,7 +367,7 @@ Item {
     readonly property int volume: sessionManager.playbackVolume !== undefined ? sessionManager.playbackVolume : 100
     readonly property bool muted: sessionManager.playbackMuted === true
 
-    // The page shows the controls when the logic asks (today's showControls).
+    // The page shows the controls when the logic asks (the classic page's showControls).
     signal controlsWanted()
     // A time was read from the surface (where the 500 ms timer ran the runner's observation
     // and its start rule, PlayerView.qml 1771-1772).
@@ -602,7 +606,7 @@ Item {
         subtitleVerifyTimer.restart()
     }
 
-    // Correction 4. Today this wrote English over any choice at every change of playback, and
+    // The classic player wrote English over any choice at every change of playback, and
     // the change a subtitle restart makes comes before the new request is built, so a
     // non-English choice was asked for in English. English is now the default only when no
     // choice was ever made.
@@ -621,7 +625,7 @@ Item {
         if (!playerController.active || !playerController.serverSeekRequired) {
             return
         }
-        // Correction 5: a restart would send a new request for a playback the server ended.
+        // A restart would send a new request for a playback the server ended.
         if (serverDone) {
             return
         }
@@ -683,11 +687,11 @@ Item {
         applyHeaders()
         resetTrackState()
         mpv.setPropertyAsync("vid", "auto")
-        // Correction 2: the last picture stays at the end, and mpv can say it reached it. mpv
+        // The end of a film: the last picture stays there, and mpv can say it reached it. mpv
         // would also pause there, and stay paused after a seek back; that pause is nobody's.
         mpv.setPropertyAsync("keep-open", "yes")
         mpv.setPropertyAsync("keep-open-pause", "no")
-        // Correction 1: a film the player seeks itself starts at the logic's place (startFor). mpv
+        // A film the player seeks itself starts at the logic's place (startFor). mpv
         // keeps "start" for every later file, so it is put back when the next one needs none.
         var start = startFor()
         if (start > 0) {
@@ -803,7 +807,7 @@ Item {
             }
         }
 
-        // The rows as today; a list is rewritten only when they differ from the rows it holds, so
+        // The rows as the classic page made them; a list is rewritten only when they differ from the rows it holds, so
         // that a reread finding the same tracks touches no row (a menu open on them keeps its
         // scroll place, and a press held across the reread).
         var audioRows = rowsWithWords([{ label: "Auto", trackId: "auto" }].concat(nextAudio))
@@ -906,7 +910,7 @@ Item {
         if (!playerController.active || playerController.sessionId === "") {
             return
         }
-        // mt-5: a new request of the person's; the last refusal is not told beside it.
+        // A new request of the person's; the last refusal is not told beside it.
         clearRefusedSeek()
         var hadSession = true
         if (playerController.serverSeekRequired) {
@@ -925,12 +929,12 @@ Item {
         } else {
             resumeReached = true
             resumeTimer.stop()
-            // A place kept at the limit (mp-5) gives way to this one.
+            // A place kept at the limit gives way to this one.
             wantedTarget = -1
             wantedSkip = false
             mpv.setPropertyAsync("time-pos", value)
             playerController.seek(value)
-            // mp-2: a place inside a part skipped by itself moves the logic on; the picture follows.
+            // A place inside a part skipped by itself moves the logic on; the picture follows.
             followLogicsPlace(value)
             // mpv reaches the place a moment later; until then a read would put the clock back.
             askedTarget = playerController.position
@@ -952,7 +956,7 @@ Item {
         noteLogicReset(hadSession)
     }
 
-    // The Skip button (PlayerView.qml 1488-1491). Correction 3: on a stream the player seeks
+    // The Skip button (PlayerView.qml 1488-1491). On a stream the player seeks
     // itself the logic moves only its clock, so the picture is moved to it here. On a stream the
     // server restarts the skip is a seek like any other: the page pauses and waits, as seekTo.
     function skipActiveSegment() {
@@ -973,7 +977,7 @@ Item {
             showControls()
             return
         }
-        // mt-5: a new request of the person's.
+        // A new request of the person's.
         if (target >= 0) {
             clearRefusedSeek()
         }
@@ -997,7 +1001,7 @@ Item {
         if (!playerController.serverSeekRequired && playerController.active
                 && Math.abs(playerController.position - before) > 0.05) {
             mpv.setPropertyAsync("time-pos", playerController.position)
-            // A place kept at the limit (mp-5) gives way to this one.
+            // A place kept at the limit gives way to this one.
             wantedTarget = -1
             wantedSkip = false
         }
@@ -1059,7 +1063,7 @@ Item {
         playerController.retryWithLowerQuality()
     }
     // "Try again" after the limit: a start that hung is asked for again as it was; a seek or
-    // anything later, from where the clock is. mp-5: a place wanted when the limit came is kept
+    // anything later, from where the clock is. A place wanted when the limit came is kept
     // and goes once the new playback's picture is there (O1).
     function tryAgainAfterNoAnswer() {
         if (!noAnswer || !noAnswerRetry) {
@@ -1084,7 +1088,7 @@ Item {
         }
     }
 
-    // Back (PlayerView.qml 1271-1277): today's three calls, whatever the page is busy with.
+    // Back (PlayerView.qml 1271-1277): the classic page's three calls, whatever the page is busy with.
     function leave(stack) {
         stopHere()
         if (stack) {
@@ -1130,7 +1134,7 @@ Item {
     }
 
     // ---- the timers' bodies ----
-    // The machine of the reads, as it stands after the third fix round:
+    // The machine of the reads:
     //  1. A load is a stream address given to mpv (loadCurrentStream). The first read after any
     //     load is thrown away: nothing fed, no end told, no picture counted, as mpv may still
     //     answer for the file it is about to leave.
@@ -1139,11 +1143,11 @@ Item {
     //     the logic or the server. The place is kept as the place wanted (wantedTarget and
     //     wantedSkip; busyTarget and shownTarget show it), as S1 keeps it while a seek is out.
     //     When that wait ends with the picture there (it moves, the person paused it, or the
-    //     first usable read is already the end: mp-3), the place goes by the ordinary road: on a
+    //     first usable read is already the end), the place goes by the ordinary road: on a
     //     film the player seeks itself the seek as if pressed then; on a stream the server
     //     restarts the server's seek, "seeking". When the wait ends any other way (a failure,
     //     the server's end, Back) the place is dropped; at the limit it is kept, and "Try again"
-    //     goes on to it once the new playback's picture is there (mp-5).
+    //     goes on to it once the new playback's picture is there.
     //     The life of a kept place, as one rule:
     //     K-A. It belongs to the playback it was pressed for. While the logic holds no playback
     //          (sessionId "", between the logic's reset and the next answer), a seek or a Skip
@@ -1159,7 +1163,7 @@ Item {
     //     K-C. After the limit it lives only while "No answer came from the server." shows, and
     //          for the carried place, on into its late answer's "starting". If the hung start's
     //          picture comes by itself, it goes by the ordinary road (watchPicture,
-    //          pictureThere), also when the first usable read is the end (mp-3's road: the film
+    //          pictureThere), also when the first usable read is the end (as above: the film
     //          is not told finished); if the hung seek's late answer comes, that is the seek's
     //          answer (reviveHungSeek) and it goes as S1 says. With busy "" and no such panel,
     //          nothing is ever kept.
@@ -1180,26 +1184,26 @@ Item {
     //     K1 sets resumeStart to 0, which ends the wait, and that is what makes it act once per
     //     load. The page is still busy then: nothing is fed, and the picture is not counted as
     //     there, until a read shows it back where K1 sent it. Four watches in a row after K1
-    //     that still show the end are the end (resume-seek-7).
-    //  5. mp-2: after each call the core makes into the logic on a film the player seeks itself
+    //     that still show the end are the end.
+    //  5. After each call the core makes into the logic on a film the player seeks itself
     //     (a seek, K1's seek, the resume timer's seek, a fed time, a skip), the picture is sent
     //     to the logic's place when that lies more than 0.05 s from where the picture was sent:
     //     the logic skipped a part by itself.
     //  6. A change of address within the same playback is a seek's reload, never "starting".
     //  7. On a stream the server restarts one seek is out at a time (S1): a newer place wanted is
     //     kept and shown, and sent at the answer, whether that worked or was refused; but it is
-    //     dropped when it is the place just answered (mp-4), and after a refusal when it lies
-    //     within half a second of the clock put back, with no notice (mt-4).
+    //     dropped when it is the place just answered, and after a refusal when it lies
+    //     within half a second of the clock put back, with no notice.
     //  8. A fed time is the logic's own new seek only when the logic's target changed in it.
     //  9. After an answer and its reload nothing is fed until the new picture moves; that ends
     //     "seeking". An end found there ends "seeking" too, undoes the page's own pause in the
     //     logic, and is told, or held for the countdown, as any end. The old stream's end while
     //     a seek is out is not the film's.
     // 10. A refusal ends "seeking" and tells the place the person asked for (not when a reload to
-    //     that very place follows); the notice goes when a new request of the person's begins
-    //     (mt-5), the playback fails, or a retry begins.
+    //     that very place follows); the notice goes when a new request of the person's begins,
+    //     the playback fails, or a retry begins.
     // 11. The limit starts once per request and per busy state, never at a read. "ended",
-    //     "error" and a playback found gone clear its give-up (mp-6).
+    //     "error" and a playback found gone clear its give-up.
     // T2, what is per watch and what is per read. While pictureAwaited the surface is watched
     // every watchMs (100 ms) by watchTimer; the 500 ms timer reads it as ever. A read is a watch
     // and more. Per watch (either timer): the thrown-away first read after a load (the first
@@ -1207,7 +1211,7 @@ Item {
     // and the picture moving with what that ends. Per read only (the 500 ms timer): the logic
     // fed, positionRead, the place asked for let go, mpv's pause copied into the logic, and the
     // stall counted. So the disc goes within about two watches of the picture moving, and the
-    // logic and the runner hear the surface at most every 500 ms, as today. T-A: a load starts
+    // logic and the runner hear the surface at most every 500 ms, as the classic page did. T-A: a load starts
     // both counts afresh (watchLoad), so the thrown-away first watch comes a watch period after
     // the load, and no deciding read or watch comes sooner than a watch period after that.
     // The 500 ms timer (PlayerView.qml 1767-1782).
@@ -1252,7 +1256,7 @@ Item {
         var eofReached = mpv.getProperty("eof-reached")
         if (fed) {
             var paused = mpv.getProperty("pause")
-            // Correction 2: the pause mpv makes at the end is not the person's. A value that is
+            // The pause mpv makes at the end is not the person's. A value that is
             // not a yes or no is no pause.
             if (typeof paused === "boolean" && eofReached !== true) {
                 var hadSessionPaused = playerController.sessionId !== ""
@@ -1284,7 +1288,7 @@ Item {
         if (beyondEnd) {
             eofReached = false
         }
-        // mp-3: a load whose first usable read is already the end has its picture, the last one.
+        // A load whose first usable read is already the end has its picture, the last one.
         // A place wanted that goes now moves the picture from the end, which is then not told.
         // After the limit a hung start with a place kept is read the same way (K-C).
         var hungStart = busy === "" && noAnswer && noAnswerOf !== "seeking" && wantedTarget >= 0
@@ -1337,7 +1341,7 @@ Item {
         }
     }
 
-    // Corrections 1 and 3: mpv's time is fed less seekOffset on a film the player seeks itself,
+    // mpv's time is fed less seekOffset on a film the player seeks itself,
     // so that playerController.position is the picture's place; when the logic then moved its
     // clock (its own skip), the picture follows it. On a stream the server restarts mpv's own
     // time is fed, and a logic that seeked by itself in that call is waited for as any seek.
@@ -1368,7 +1372,7 @@ Item {
             beginSeeking(playerController.position)
         }
     }
-    // mp-2: after a call into the logic on a film the player seeks itself, the picture goes to
+    // After a call into the logic on a film the player seeks itself, the picture goes to
     // the logic's place when that is not where the picture was sent (the logic's own skip).
     // Returns whether it went.
     function followLogicsPlace(sentTo) {
@@ -1402,7 +1406,7 @@ Item {
         var hadSession = playerController.sessionId !== ""
         playerController.seek(0)
         noteLogicReset(hadSession)
-        // mp-2: a beginning skipped by itself moves the logic on, and the picture with it.
+        // A beginning skipped by itself moves the logic on, and the picture with it.
         backTarget = followLogicsPlace(0) ? playerController.position : 0
     }
     // After K1, a time from a second before the place K1 sent the picture to, to five seconds
@@ -1419,7 +1423,7 @@ Item {
         return length > 0 && Math.abs(resumeStart - length) <= 2
     }
 
-    // Correction 2: the end is told once, with a plain copy of the next episode made first.
+    // The end is told once, with a plain copy of the next episode made first.
     function finishFilm() {
         if (finished) {
             return
@@ -1438,7 +1442,7 @@ Item {
     }
 
     // Whether the picture moves: a finite time that advances between two watches. `counted` is
-    // false for a watch alone, which counts no stall (the stall is per read, as today).
+    // false for a watch alone, which counts no stall (the stall is per read, as the classic page counted it).
     function watchPicture(counted) {
         var now = pictureTime()
         var moving = now !== null && lastPictureTime !== null && now > lastPictureTime
@@ -1870,7 +1874,7 @@ Item {
     // ---- the timers ----
     readonly property Timer positionTimer: Timer {
         interval: root.readMs
-        // Correction 5: a playback the server ended is not read any more.
+        // A playback the server ended is not read any more.
         running: playerController.active && !root.serverDone
         repeat: true
         onTriggered: root.readPlayback()
@@ -1885,7 +1889,7 @@ Item {
     }
     readonly property Timer sessionTimer: Timer {
         interval: root.askMs
-        // Correction 5: nor asked about.
+        // Nor asked about.
         running: playerController.active && !root.serverDone
         repeat: true
         onTriggered: root.askServer()
@@ -1957,7 +1961,7 @@ Item {
             playerController.recordAutomationEvent("subtitle_replan_requested", {
                 position_seconds: playerController.position
             })
-            // Correction 4: this restart keeps the person's choice.
+            // This restart keeps the person's choice.
             root.subtitleRestarting = true
             root.clearRefusedSeek()
             root.beginBusy("subtitles")
@@ -1984,7 +1988,7 @@ Item {
             root.noAnswerHeld = playerController.sessionId !== ""
             root.noAnswer = true
             root.stalled = false
-            // mp-5: the place wanted is kept, for "Try again".
+            // The place wanted is kept, for "Try again".
             if (place >= 0) {
                 root.keepWanted(place, asSkip)
                 // K-A: a carried place whose retry's playback is not held yet stays carried to it.
@@ -1992,7 +1996,7 @@ Item {
             }
         }
     }
-    // Correction 1: when mpv has not reached the start within five seconds it is told once
+    // When mpv has not reached the start within five seconds it is told once
     // more; within five more, the picture's own place is taken for the truth.
     readonly property Timer resumeTimer: Timer {
         interval: root.resumeWaitMs
@@ -2018,7 +2022,7 @@ Item {
             var hadSession = playerController.sessionId !== ""
             playerController.seek(now)
             root.noteLogicReset(hadSession)
-            // mp-2: the picture follows the logic's own skip from there.
+            // The picture follows the logic's own skip from there.
             root.followLogicsPlace(now)
         }
     }
@@ -2057,7 +2061,7 @@ Item {
             root.reviveHungSeek(sessionId, seconds)
             if (root.busy === "seeking" && sessionId === playerController.sessionId
                     && root.sameSeconds(seconds, root.seekTarget)) {
-                // mp-4: a place wanted that is the place just reached would restart for nothing;
+                // A place wanted that is the place just reached would restart for nothing;
                 // K-D: so would one within half a second of the clock.
                 if (root.wantedTarget >= 0
                         && (root.sameSeconds(root.wantedTarget, seconds) || root.nearClock(root.wantedTarget))) {
@@ -2078,12 +2082,12 @@ Item {
             if (root.busy === "seeking" && sessionId === playerController.sessionId
                     && root.sameSeconds(seconds, root.seekTarget)) {
                 if (root.wantedTarget >= 0 && root.sameSeconds(root.wantedTarget, seconds)) {
-                    // mp-4: the place just refused is told, and not asked for again at once.
+                    // The place just refused is told, and not asked for again at once.
                     root.wantedTarget = -1
                     root.wantedSkip = false
                 } else if (root.wantedTarget >= 0
                            && Math.abs(root.wantedTarget - playerController.position) <= 0.5) {
-                    // mt-4: the clock is back where the place wanted is; nothing the person
+                    // The clock is back where the place wanted is; nothing the person
                     // still wants was refused.
                     root.endBusy()
                     return
@@ -2098,13 +2102,13 @@ Item {
                 root.seekNoticeTimer.restart()
             }
         }
-        // Correction 5: the server no longer holds this playback.
+        // The server no longer holds this playback.
         function onPlaybackSessionGone(sessionId) {
             if (sessionId !== "" && sessionId === playerController.sessionId) {
                 root.endBusy()
                 root.clearRefusedSeek()
                 root.stalled = false
-                // mp-6: the server answered; its end is told, not "no answer".
+                // The server answered; its end is told, not "no answer".
                 root.noAnswer = false
                 root.noAnswerOf = ""
             }
@@ -2114,7 +2118,7 @@ Item {
     Connections {
         target: playerController
         function onSessionIdChanged() {
-            // Correction 4: the page's own subtitle restart keeps the person's choice.
+            // The page's own subtitle restart keeps the person's choice.
             if (!root.subtitleRestarting) {
                 root.userSelectedSubtitle = false
             }
@@ -2134,7 +2138,7 @@ Item {
             if (playerController.streamUrl === "") {
                 return
             }
-            // Correction 5: an older seek's address, given back after a refusal, is not loaded
+            // An older seek's address, given back after a refusal, is not loaded
             // for a playback the server has already said ended or failed.
             if (root.serverDone) {
                 return
@@ -2145,7 +2149,7 @@ Item {
         }
         function onActiveChanged() {
             if (!playerController.active) {
-                // Correction 2: the last picture of a finished film stays.
+                // The last picture of a finished film stays.
                 if (!root.finished && root.mpv) {
                     root.mpv.commandAsync(["stop"])
                 }
@@ -2173,7 +2177,7 @@ Item {
                 root.stalled = false
                 root.resumeTimer.stop()
                 root.clearAskedTarget()
-                // mp-6: the server's own word replaces "no answer", for "ended" as for "error".
+                // The server's own word replaces "no answer", for "ended" as for "error".
                 root.noAnswer = false
                 root.noAnswerOf = ""
                 if (playerController.sessionState === "error") {

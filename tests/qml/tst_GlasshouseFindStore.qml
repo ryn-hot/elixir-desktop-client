@@ -81,7 +81,7 @@ TestCase {
         addResultSpy.clear(); addResultSpy.target = client
     }
 
-    // ---- the shapes: the server's own (S14, S15) ----
+    // ---- the shapes: the server's own ----
 
     function provider(id, name, code) {
         return { providerId: id, extensionId: code, instanceId: id + "-i", instanceName: name, capability: "search",
@@ -724,7 +724,7 @@ TestCase {
         compare(store.whereWords, "Elixir chooses where new TV shows come from.")
     }
 
-    function test_an_add_through_elixirs_own_sources_sends_what_today_sends() {
+    function test_an_add_through_elixirs_own_sources_sends_the_chosen_source_and_route() {
         loadFind(preferences())
         tvShown()
         var key = runAdd(askA, "Lantern Bay")
@@ -763,7 +763,7 @@ TestCase {
         compare(addedSpy.signalArguments[0][2], "Lantern Bay")
     }
 
-    function test_an_add_through_a_manager_sends_what_today_sends() {
+    function test_an_add_through_a_manager_sends_the_item_to_that_manager() {
         loadFind(preferences("m-sonarr"))
         tvShown()
         runAdd(askA, "Lantern Bay")

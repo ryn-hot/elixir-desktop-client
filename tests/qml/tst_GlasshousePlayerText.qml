@@ -4,7 +4,7 @@ import "../../src/qml/glasshouse/player" as Player
 
 // The player's words (glasshouse/player/PlayerText.qml). What matters: the helpers carried over
 // from the classic player give what they gave, from data shaped as the server's answers are and
-// handed out as the C++ hands them out; the new words are the ones drawn and ruled; no line a
+// handed out as the C++ hands them out; the new words are the ones drawn and chosen; no line a
 // person sees outside "Technical details" holds a word of the server's; and "Technical details"
 // drops nothing the classic player showed.
 TestCase {
@@ -112,7 +112,7 @@ TestCase {
 
     Component { id: textComponent; Player.PlayerText {} }
 
-    // ---- data shaped as the sample server's answers (docs/client-contract/standin/fixtures/S13) ----
+    // ---- data shaped as the sample server's answers ----
 
     // The Long Tide: the play answer's whole plan (planSummary before the first poll).
     readonly property var longTidePlan: ({
@@ -518,7 +518,7 @@ TestCase {
         playerController.give("lastStructuredError", {})
         playerController.sessionError = "ffmpeg exited with status 1"
         compare(words.failureSentence(), "Something went wrong while starting this.")
-        // W5: a failure with state "error" and no structured error is the poll's answer: the
+        // A failure with state "error" and no structured error is the poll's answer: the
         // server did answer, whatever its text says.
         playerController.sessionError = "Connection refused"
         compare(words.failureSentence(), "Something went wrong while starting this.")
@@ -565,9 +565,9 @@ TestCase {
         compare(words.nextWords(), "Autoplay is off")
     }
 
-    // ---- the rulings of the second wave ----
+    // ---- the card, the states, a lost playback and the technical rows ----
 
-    // Ruling 1: the card's words from a map that is given, and from the logic with no arguments.
+    // The card's words from a map that is given, and from the logic with no arguments.
     function test_next_title_and_line_from_the_logic() {
         var words = make()
         compare(words.nextTitle(), "")
@@ -640,7 +640,7 @@ TestCase {
         compare(words.nextWords(next, prefs, true, -1, false), "Autoplay is paused")
     }
 
-    // Ruling 2: the words of the states, the failure panel and the clock, in one place.
+    // The words of the states, the failure panel and the clock, in one place.
     function test_state_words() {
         var words = make()
         compare(words.stateWords("finished"), { title: "Finished", sentence: "", again: "", back: "Back" })
@@ -681,7 +681,7 @@ TestCase {
         compare(words.clockWords(1100, -1), "18:20")
     }
 
-    // Ruling 3: an "invalid session" in the player is the playback, not the sign-in.
+    // An "invalid session" in the player is the playback, not the sign-in.
     function test_invalid_session_is_the_playback_not_the_sign_in() {
         var words = make()
         playerController.sessionState = "error"
@@ -703,7 +703,7 @@ TestCase {
         compare(words.failureSentence(), "This playback was stopped from another device.")
     }
 
-    // Ruling 4: the rows keep their four parts, and "Copy" is the one text of them.
+    // The rows keep their four parts, and "Copy" is the one text of them.
     function test_technical_rows_keep_value_and_code_apart() {
         var words = make()
         playLongTide()
@@ -753,8 +753,8 @@ TestCase {
         for (var i = 0; i < rows.length; i++) {
             compare(rows[i].group, "", rows[i].label)
         }
-        // While nothing went wrong the server's checks are not among the rows, as today's notice
-        // does not show; the plan does carry them.
+        // While nothing went wrong the server's checks are not among the rows, as the old notice
+        // did not show; the plan does carry them.
         verify(words.feasibilityDiagnosticsText() !== "")
         compare(row(rows, "The server's checks"), null)
     }
@@ -784,7 +784,7 @@ TestCase {
         compare(row(rows, "Server log").group, "What went wrong")
         compare(row(rows, "The server's answer").code, words.structuredErrorSummary())
 
-        // Everything today's notice showed is in the text "Copy" gives.
+        // Everything the old notice showed is in the text "Copy" gives.
         var copied = words.technicalText()
         var sections = words.errorDetailsText().split("\n\n")
         compare(sections.length, 4)
@@ -880,9 +880,9 @@ TestCase {
         }
     }
 
-    // ---- the first fix round ----
+    // ---- more of the player's words ----
 
-    // K5: whatever reads as signed out is, in the player, the playback the server ended.
+    // Whatever reads as signed out is, in the player, the playback the server ended.
     function test_k5_the_player_never_says_signed_out() {
         var words = make()
         playerController.sessionState = "error"
@@ -913,7 +913,7 @@ TestCase {
         }
     }
 
-    // words-1: two tracks that today's player told apart are told apart.
+    // Two tracks that the old player told apart are told apart.
     function test_words1_regions_scripts_and_norwegian_are_kept() {
         var words = make()
         compare(words.trackWords({ label: "PT-BR", trackId: "3", lang: "pt-BR", title: "" }), "Portuguese (Brazil)")
@@ -978,7 +978,7 @@ TestCase {
         compare(words.trackWords(trackRows.get(1)), "English")
     }
 
-    // words-2: the language is not said twice.
+    // The language is not said twice.
     function test_words2_the_language_is_not_said_twice() {
         var words = make()
         compare(words.trackWords({ label: "ENG • English Commentary", trackId: "2", lang: "eng",
@@ -997,7 +997,7 @@ TestCase {
                                    title: "Commentary (Director)" }), "English · Commentary (Director)")
     }
 
-    // words-3: a playback that fails part-way through did not fail to start.
+    // A playback that fails part-way through did not fail to start.
     function test_words3_a_failure_part_way_through() {
         var words = make()
         playerController.sessionState = "error"
@@ -1016,7 +1016,7 @@ TestCase {
         compare(words.failureSentence(), "Something went wrong while starting this.")
     }
 
-    // words-4: the server's tool names are not the main line either.
+    // The server's tool names are not the main line either.
     function test_words4_tool_names_are_not_the_main_line() {
         var words = make()
         playerController.sessionState = "error"
@@ -1034,7 +1034,7 @@ TestCase {
         verify(words.readableSentence("This file is not on the server any more."))
     }
 
-    // lost-2: after the end, the kept next episode still says why it is next.
+    // After the end, the kept next episode still says why it is next.
     function test_lost2_why_the_next_episode_is_next_after_the_end() {
         var words = make()
         playLongTide()
@@ -1055,9 +1055,9 @@ TestCase {
         compare(row(words.technicalRows(null), "Why this episode is next"), null)
     }
 
-    // ---- the second fix round ----
+    // ---- the track names, row by row, and more of the words ----
 
-    // pw-4 and words-2: every row of the readers' matrix, as a person should read it. Columns:
+    // Every row of the matrix, as a person should read it. Columns:
     // the code, the title, then the words with no channel count (and with 0 or 3, which have no
     // everyday name), with 1, 2, 6 and 8 channels.
     function test_pw4_every_row_of_the_matrix_data() {
@@ -1139,7 +1139,7 @@ TestCase {
         compare(words.rowWords(row, 8), data.eight, "8")
     }
 
-    // pw-4: what is dropped is dropped whole, and only where it is certainly a repeat.
+    // What is dropped is dropped whole, and only where it is certainly a repeat.
     function test_pw4_only_whole_runs_are_dropped_data() {
         return [
             { tag: "a region's whole name", lang: "en-GB", title: "English (United Kingdom) SDH", words: "English (United Kingdom) · SDH" },
@@ -1159,7 +1159,7 @@ TestCase {
             { tag: "a bracket around a dropped word goes with it", lang: "eng", title: "Commentary (English) Director", words: "English · Commentary Director" },
             { tag: "a dash left alone goes", lang: "eng", title: "Commentary - English - Director", words: "English · Commentary - Director" },
             { tag: "und with a title that says more", lang: "UND", title: "Director", words: "Director" },
-            // W3: a title that is only a code is read as a code, also beside "und" or no language.
+            // A title that is only a code is read as a code, also beside "und" or no language.
             { tag: "und with the code as its title", lang: "und", title: "und", words: "Unknown" },
             { tag: "und with the code in capitals as its title", lang: "und", title: "UND", words: "Unknown" },
             { tag: "und with a language's code as its title", lang: "und", title: "eng", words: "English" },
@@ -1168,7 +1168,7 @@ TestCase {
             { tag: "no language with a code and region as its title", lang: "", title: "EN-US", words: "English (United States)" },
             { tag: "a code joined to a region", lang: "eng", title: "EN-US", words: "English · US" },
             { tag: "the name joined to a region", lang: "en", title: "English-US", words: "English · US" },
-            // W4: a negation or a joining mark keeps the title whole; what is left begins with a
+            // A negation or a joining mark keeps the title whole; what is left begins with a
             // capital; a full stop at the end is not part of the word; no word is said twice.
             { tag: "a negation", lang: "eng", title: "Not English", words: "English · Not English" },
             { tag: "a negation, no", lang: "eng", title: "No English", words: "English · No English" },
@@ -1194,7 +1194,7 @@ TestCase {
         compare(words.trackWords({ label: "L", trackId: "1", lang: data.lang, title: data.title }), data.words)
     }
 
-    // pw-4 and V1: the readers' pairs of rows, alone and in their whole list (with the list's own
+    // Pairs of rows, alone and in their whole list (with the list's own
     // "Automatic" and "Off" rows), where no two rows may read the same.
     function test_pw4_pairs_of_rows_data() {
         var pairs = [
@@ -1234,7 +1234,7 @@ TestCase {
         verify(data.listedA.toLowerCase() !== data.listedB.toLowerCase())
     }
 
-    // pw-5, pw-6 and K5: every failure of the readers' matrix, at the start and an hour in.
+    // Every failure of the matrix, at the start and an hour in.
     // Columns: the structured error, the error text, the main line at 0:00 and at 1:00:00.
     function test_pw5_every_failure_of_the_matrix_data() {
         var starting = "Something went wrong while starting this."
@@ -1281,7 +1281,7 @@ TestCase {
             ["Request failed", { message: "Request failed." }, "Request failed.", starting, playing],
             ["upstream", { message: "The upstream provider is not answering." }, "The upstream provider is not answering.",
              "The upstream provider is not answering.", "The upstream provider is not answering."],
-            // W7: a text that names an HTTP status is not a sentence for people.
+            // A text that names an HTTP status is not a sentence for people.
             ["HTTP code sentence", { message: "Upstream returned HTTP 502" }, "Upstream returned HTTP 502", starting, playing],
             ["HTTP status with its version", { message: "The provider answered HTTP/1.1 503 here" },
              "The provider answered HTTP/1.1 503 here", starting, playing],
@@ -1295,12 +1295,12 @@ TestCase {
              "The app couldn't confirm your sign-in. Try again.", "The app couldn't confirm your sign-in. Try again."],
             ["forbidden", { status: 403, code: "forbidden", message: "Forbidden" }, "Forbidden",
              "You are not allowed to do this.", "You are not allowed to do this."],
-            // More of pw-5: a wait that ran out on the server's side is not "no answer".
+            // Also: a wait that ran out on the server's side is not "no answer".
             ["gateway time-out", { status: 504, message: "Error transferring http://10.0.0.5/api/v1/play - server replied: Gateway Time-out" },
              "Error transferring http://10.0.0.5/api/v1/play - server replied: Gateway Time-out", server, server],
             ["a code with timed out", { code: "startup_timeout", message: "startup timed out" }, "startup timed out", starting, playing],
             ["a status with timed out", { status: 500, message: "upstream timed out" }, "upstream timed out", starting, playing],
-            // W5: state "error" with no structured error is the poll's answer: the server answered.
+            // State "error" with no structured error is the poll's answer: the server answered.
             ["a poll's time-out", {}, "Timed out waiting for the first segment", starting, playing],
             ["a poll's network words", {}, "Connection refused", starting, playing],
             ["a poll's host words", {}, "Host 10.0.0.5 not found", starting, playing],
@@ -1312,7 +1312,7 @@ TestCase {
              "Timed out waiting for the first segment", "The server did not answer.", "The server did not answer."],
             ["Qt's own timeout", { endpoint: "/api/v1/play", message: "Operation canceled" }, "Operation canceled",
              "The server did not answer.", "The server did not answer."],
-            // More of K5: the advice is checked as the server's message is.
+            // Also: the advice is checked as the server's message is.
             ["advice: session expired", { status: 401, details: { remediation: { user_message: "Your session has expired. Sign in again." } } }, "Playback failed.", ended, ended],
             ["advice in the plan: signed out", { details: { plan_summary: { mode: "video_transcode",
                 feasibility_remediation: { user_message: "You are signed out." } } } }, "Playback failed.", ended, ended]
@@ -1336,9 +1336,9 @@ TestCase {
         verify(words.failureSentence().indexOf("signed out") < 0)
     }
 
-    // W1: the plan of the playback that was running does not speak for a failure. The server's
-    // poll answer carries plan_summary.feasibility_remediation even for a plan that plays (S13's
-    // polls), so the failure's main line reads only the failure's own advice, or a plan's that
+    // The plan of the playback that was running does not speak for a failure. The server's
+    // poll answer carries plan_summary.feasibility_remediation even for a plan that plays, so
+    // the failure's main line reads only the failure's own advice, or a plan's that
     // says it cannot play. Columns: the structured error, the error text, the main line at 0:00
     // and an hour in, under a polled plan of a film played as it is and of one the server converts.
     function test_w1_a_polled_plan_under_each_failure_data() {
@@ -1396,7 +1396,7 @@ TestCase {
         compare(words.failureSentence(), data.atStart, "at 0:00")
         playerController.position = 3600
         compare(words.failureSentence(), data.anHourIn, "at 1:00:00")
-        // Today's notice still reads the carried helper as it was: the running plan's advice
+        // As the old notice did, the carried helper is read as it was: the running plan's advice
         // when the failure has none of its own.
         if (data.error.details === undefined) {
             compare(words.preferredRemediation().user_message,
@@ -1404,7 +1404,7 @@ TestCase {
         }
     }
 
-    // W1: a plan that says it cannot play still gives its advice to the main line.
+    // A plan that says it cannot play still gives its advice to the main line.
     function test_w1_a_plan_that_cannot_play_gives_its_advice() {
         var words = make()
         var advice = "This server cannot play this item with the requested settings."
@@ -1427,7 +1427,7 @@ TestCase {
         compare(words.failureSentence(), "4K files can't be played away from home.")
     }
 
-    // pw-6: what is a sentence for a person, and what is a code.
+    // What is a sentence for a person, and what is a code.
     function test_pw6_a_sentence_and_a_code_data() {
         return [
             { tag: "a leading digit", text: "4K files can't be played away from home.", sentence: true },
@@ -1447,7 +1447,7 @@ TestCase {
             { tag: "a rule's word as a verb", text: "The file could not be transcoded.", sentence: false },
             { tag: "a lower-case start", text: "invalid range requested", sentence: false },
             { tag: "one word", text: "Forbidden", sentence: false },
-            // W7: a text naming an HTTP status.
+            // A text naming an HTTP status.
             { tag: "an HTTP status", text: "Upstream returned HTTP 502", sentence: false },
             { tag: "an HTTP status with a stop", text: "The provider returned HTTP 404.", sentence: false },
             { tag: "an HTTP status with its version", text: "The provider answered HTTP/1.1 503 here", sentence: false },

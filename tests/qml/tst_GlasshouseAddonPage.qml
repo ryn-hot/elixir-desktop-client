@@ -33,7 +33,7 @@ TestCase {
     }
 
     // A fresh client and a real stack holding a stand-in for the list of add-ons. The page and the
-    // stand-ins for the classic pages are made here so that they find the client.
+    // stand-ins for the other pages it opens are made here so that they find the client.
     Component {
         id: rigMaker
         Item {

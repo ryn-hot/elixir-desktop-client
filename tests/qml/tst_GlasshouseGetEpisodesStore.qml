@@ -9,7 +9,7 @@ import "support" as Support
 // The store behind "Get episodes" on a title's page, alone, on the stand-in client: which
 // episodes can be asked for and why, the choices, the ticks and the run, what can download
 // (asked for once when the sheet opens, under the store's own ticket), exactly what is sent for
-// each choice (what the kept classic dialog sent), and the words after sending, read from the
+// each choice (what the classic dialog sent), and the words after sending, read from the
 // server's answer. The client is used the way the real one behaves: ends come a turn later,
 // the same answer twice says nothing, another add's answer can land in the same turn, and a
 // sign-out cuts requests off.
@@ -42,8 +42,8 @@ TestCase {
     SignalSpy { id: preferencesSpy; target: apiClient; signalName: "mediaManagerPreferencesChanged" }
     SignalSpy { id: addResultSpy; target: apiClient; signalName: "mediaAddResultChanged" }
 
-    // A page's slot that fetches something from inside an add's answer, as a classic Find & Add
-    // page kept alive does: it joins the press's ticket as a follow-up.
+    // A page's slot that fetches something from inside an add's answer, as the classic Find & Add
+    // page did while it was kept alive: it joins the press's ticket as a follow-up.
     property bool slotFetches: false
     Connections {
         target: apiClient
@@ -493,7 +493,7 @@ TestCase {
         verify(!none.canSend)
     }
 
-    // title-n1: the server refuses a target whose season or episode number is below 1
+    // The server refuses a target whose season or episode number is below 1
     // (subscriptions.rs, validate_target_input), so an episode of the Specials (season 0) is
     // never offered and nothing of them is ever sent, the stand-in refusing what the server does.
     // The server's list offers each missing special as get_episode.
@@ -650,7 +650,7 @@ TestCase {
         compare(store.summaryTone, "")
         compare(store.buttonWords, "Look for 3 episodes")
         store.setRun("E8", "s02e03")                                    // reversed, either spelling
-        compare(store.runWords, "Only 4 of episodes 3 to 8 can be asked for.")      // get-episodes-6
+        compare(store.runWords, "Only 4 of episodes 3 to 8 can be asked for.")      // some of the run cannot be asked for
         compare(store.summaryWords, "4 episodes of Season 2: E5 to E8.")
         store.setRun("S01E3", "8")                                      // another season's episode
         compare(store.summaryWords, "Type a first and last episode, like 3 and 8.")
@@ -669,7 +669,7 @@ TestCase {
         compare(store.rangeTo, "7")
     }
 
-    // add-sheet-5, store side: which field of the run cannot be read.
+    // The store's side: which field of the run cannot be read.
     function test_the_run_says_which_field_cannot_be_read() {
         var store = loadedStore()
         store.choose("range")
@@ -687,7 +687,7 @@ TestCase {
         compare(store.summaryWords, "2 episodes of Season 2: E7 and E8.")
     }
 
-    // get-episodes-7: an anime season whose episodes carry only their number in the show.
+    // An anime season whose episodes carry only their number in the show.
     function test_a_run_falls_back_to_the_number_in_the_show() {
         var list = []
         for (var n = 13; n <= 18; ++n) {
@@ -710,7 +710,7 @@ TestCase {
                                                  absoluteEpisodeNumber: 15 })
     }
 
-    // nothing-lost-5: with exactly one add-on that can download, it is named.
+    // With exactly one add-on that can download, it is named.
     function test_the_one_add_on_that_downloads_is_named() {
         var two = loadedStore()
         compare(two.singleSourceWords, "")                              // the choice names them
@@ -724,7 +724,7 @@ TestCase {
         compare(one.singleSourceWords, "")
     }
 
-    // Fact (d): what the page handed in may be a window onto the client's property, which reads
+    // What the page handed in may be a window onto the client's property, which reads
     // the client's next answer. What was handed in is what is shown and sent until it is handed
     // in again.
     property var heldDetails: ({})
@@ -794,7 +794,7 @@ TestCase {
             sourceProviderId: "src-a", routePolicy: "debrid_first", requestMode: "one_shot", requestScope: "episode",
             metadataPolicy: "initial_only", completionPolicy: "terminal_selected_targets", monitorPolicy: "selected_targets",
             idempotencyKey: "one-shot:media-1:episode:season-2:1:S02E07:S02E07:" + fingerprint(keys) + ":src-a",
-            // get-new-1: the key goes once, in `targets`. A key or numbers in `target` would
+            // The key goes once, in `targets`. A key or numbers in `target` would
             // each be expanded into the same key again, and the server refuses repeated keys.
             target: { kind: "episode", title: "What the River Took", metadata: { mediaItemId: "media-1", libraryEpisodeId: "ep-207" } },
             targets: [target(7)],
@@ -808,7 +808,7 @@ TestCase {
         compare(finishedSpy.signalArguments[0][1], "Looking for this episode.")
     }
 
-    // get-new-1: the server joins `targets` with what `target` expands to (its targetKey, each of
+    // The server joins `targets` with what `target` expands to (its targetKey, each of
     // its targetKeys, season with episode, the absolute number, the ranges) and refuses a body
     // whose keys repeat. No kind of press repeats one: for a series, for an anime counted from
     // the start of the show too, for an episode known only by its id, and for a list that holds
@@ -939,7 +939,7 @@ TestCase {
         compare(store.gettableCount, 0)                                 // just asked for: not offered again
     }
 
-    // get-episodes-1, -2: "Get" on E7, then on E8: both are one episode of the same title with
+    // "Get" on E7, then on E8: both are one episode of the same title with
     // the same scope, so the server folds E8 into E7's record and answers for the two.
     function test_a_press_folded_into_an_older_record_is_told_of_alone() {
         var store = loadedStore()
@@ -1009,7 +1009,7 @@ TestCase {
         compare(finishedSpy.signalArguments[0][1], "Looking for 2 episodes.")
     }
 
-    // get-episodes-5: an episode with no numbers is asked for by its id, which the server
+    // An episode with no numbers is asked for by its id, which the server
     // upper-cases.
     function test_keys_are_compared_without_regard_to_case() {
         var list = seasonTwo()
@@ -1152,7 +1152,7 @@ TestCase {
         compare(store.gettableCount, 2)
     }
 
-    // get-episodes-4: a search that ended at once leaves the episode offered in every list: it
+    // A search that ended at once leaves the episode offered in every list: it
     // is offered again by the second list after the answer (the first may have been asked for
     // before the press).
     function test_episodes_just_asked_for_come_back_at_the_second_list() {
@@ -1171,7 +1171,7 @@ TestCase {
         compare(store.scope, "episode")
     }
 
-    // get-new-2: only lists that came from the server count towards the two. The page hands
+    // Only lists that came from the server count towards the two. The page hands
     // the list it holds in again each time the sheet opens; that is not a new list. The page
     // may give the list's number before or after the list.
     function test_only_lists_from_the_server_count_towards_the_two() {
@@ -1198,7 +1198,7 @@ TestCase {
         compare(store.noteWords, "")
     }
 
-    // get-new-3: the note never says the opposite of what the sheet offers.
+    // The note never says the opposite of what the sheet offers.
     function test_the_note_follows_what_is_offered_while_the_sheet_is_open() {
         var store = loadedStore()
         send(store)
@@ -1232,7 +1232,7 @@ TestCase {
         compare(store.noteWords, "")
     }
 
-    // Known N2: the words of a press that did nothing go once the person changes the choice,
+    // Known: the words of a press that did nothing go once the person changes the choice,
     // and when the sheet opens.
     function test_a_refusal_is_forgotten_when_the_choice_changes() {
         var changes = [

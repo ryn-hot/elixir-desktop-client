@@ -3,7 +3,7 @@ import QtTest
 import "../../src/qml/glasshouse/live" as Live
 
 // The Live player's words (glasshouse/live/LivePlayerText.qml). What matters: every heading,
-// line and button of the player's states is the one drawn and ruled; a failure's sentence comes
+// line and button of the player's states is the one drawn and chosen; a failure's sentence comes
 // from LiveText.reasonOf with "play"; the server's own sentence is told apart from the
 // controller's fallback; a track reads as the film player's menu reads it; and no word a person
 // sees holds a word of the server's.

@@ -4,7 +4,7 @@ import QtQuick
 // src/backend/PlayerController.h/.cpp line by line, AS CORRECTED for the rebuilt player (the
 // C++ corrections: playbackSessionGone, seekFailed with its target, the clock
 // put back after a refused newest seek, an older seek's success kept with its address, a
-// playback found gone ending its seeks; fix 6's three passes). Give it the client: `client: apiClient`.
+// playback found gone ending its seeks; the skips of parts that skip by themselves). Give it the client: `client: apiClient`.
 //
 // What it imitates, by the C++ function each part follows:
 //   - The 33 properties, read-only to a page (a write from outside fails, as on the C++ face).
@@ -232,7 +232,7 @@ Item {
         property string restoreStreamUrl: ""     // the address loaded with that clock; "" for the one open
         property var seeksOut: []                // { seconds, streamUrl } of the run
         property var skippedSegmentIds: ({})
-        // Fix 6: a part that skips by itself waits for the next fed time (after a start or a
+        // A part that skips by itself waits for the next fed time (after a start or a
         // refusal); the parts whose skip was refused (changed in place, so that only the C++'s
         // own tellings read the label again); the runs of skips out.
         property bool autoSkipWaitsForFedTime: false
@@ -648,24 +648,24 @@ Item {
             tellActiveSkipSegment()
         }
         updateUpNextState()
-        // cpp-n6: the reason of a playback already told as failed stays.
+        // The reason of a playback already told as failed stays.
         if (String(error || "") !== "" && d.sessionState !== "error") setSessionError(String(error))
         appendAutomationEvent("seek_failed", { session_id: sessionId, message: String(error || "") })
-        // cpp-n7: no report once the server has said the playback ended or failed.
+        // No report once the server has said the playback ended or failed.
         if (!serverIsDoneWithPlayback()) maybeReportProgress("", true)
     }
     function handlePlaybackSessionGone(sessionId) {
         if (sessionId === "" || sessionId !== d.sessionId) return
-        // C1: the seek out never reached the picture, so the clock goes back where the picture
+        // The seek out never reached the picture, so the clock goes back where the picture
         // is before the run ends (its seekFailed comes after this and finds no run).
         if (d.seekInFlight) {
             setSeekOffsetInternal(d.restoreSeekOffset)
             setLocalPositionInternal(d.restoreLocalPosition)
         }
-        // cpp-2: a failed playback stays failed, so that it can still be tried again.
+        // A failed playback stays failed, so that it can still be tried again.
         if (d.sessionState !== "error") setSessionState("ended")
         setActive(false)
-        // cpp-n3: the run of seeks ends; a later answer for this playback changes nothing.
+        // The run of seeks ends; a later answer for this playback changes nothing.
         d.seekInFlight = false
         d.pendingSeekSeconds = 0
         d.pendingStreamUrl = ""

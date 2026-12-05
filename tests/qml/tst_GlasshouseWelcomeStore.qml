@@ -6,8 +6,8 @@ import "support" as Support
 // The Welcome card's logic (glasshouse/welcome/WelcomeStore.qml) on the four stand-ins written
 // from the app's C++, driven by hand as the real connection would behave: the two new signals
 // come queued (client.deliver()), the lists are read as the C++ hands them out, and nothing
-// answers until a test says so. One group per rule S1 to S11 of the specification, then what the
-// last milestones found by being wrong. No password or reset code is ever printed: the stand-ins
+// answers until a test says so. One group per rule S1 to S11 of the store's own header, then the
+// cases found later by being wrong. No password or reset code is ever printed: the stand-ins
 // record only their length, and a test that holds a code checks it with verify() and its own
 // words, never with compare().
 TestCase {
@@ -497,7 +497,7 @@ TestCase {
         compare(timer("accountAuthGiveUp").running, false)
     }
     // "Try again" while the renewal that gave up is still out: the wait again, no new request,
-    // never a sign-in by hand (S-1).
+    // never a sign-in by hand.
     function test_s3_try_again_while_the_restore_is_still_out() {
         make({ baseUrl: home, email: sam, kept: [studio] })
         store.typePassword("typed before")
@@ -520,7 +520,7 @@ TestCase {
         compare(store.busy, "")
         compare(client.called("signIn"), 0)
     }
-    // While a kept sign-in is brought back the line of welcome says only "Welcome back." (V-3).
+    // While a kept sign-in is brought back the line of welcome says only "Welcome back."
     function test_s3_the_line_while_a_kept_sign_in_is_brought_back() {
         make({ baseUrl: home, email: sam, kept: [studio] })
         continueToStudio()
@@ -703,14 +703,14 @@ TestCase {
         }
     }
 
-    // ---- S5. A sign-in that worked does what today's screen does ----
+    // ---- S5. A sign-in that worked does what the classic screen did ----
 
-    // ConnectServerView.qml, onLoginSucceeded:
+    // The classic page's onLoginSucceeded (views/ConnectServerView.qml at client commit 9f9c81c):
     //   612  root.endAccountAuth()          the press ends (no call outside the page)
     //   613  statusText = "Login successful…"  the button says "Signed in"
     //   614  apiClient.fetchLibrary()
     //   616  root.stackView.clear()
-    //   617  root.stackView.push(Qt.resolvedUrl("InitialHomeView.qml"), { stackView: root.stackView })
+    //   617  the first-run page pushed, { stackView: root.stackView } (now FirstStartPage.qml for a stack without a frame)
     function test_s5_after_a_sign_in_the_calls_of_today_in_order() {
         make()
         signInFilled()
@@ -727,7 +727,7 @@ TestCase {
         var after = journal.slice(journal.map(function(one) { return one.name }).indexOf("signIn") + 1)
         compare(after.map(function(one) { return one.who + "." + one.name }),
                 ["apiClient.fetchLibrary", "stackView.clear", "stackView.push"])
-        compare(after[2].args[0], String(Qt.resolvedUrl("../../src/qml/views/InitialHomeView.qml")))
+        compare(after[2].args[0], String(Qt.resolvedUrl("../../src/qml/glasshouse/addons/FirstStartPage.qml")))
         compare(after[2].args[1], true, "the page is handed the stack")
     }
     function test_s5_opened_only_once() {
@@ -1099,7 +1099,7 @@ TestCase {
         store.signIn()
         compare(store.noticeShown, "")
     }
-    // A2-8. The same note handed in again, as the frame hands it (cleared first, then set), is
+    // The same note handed in again, as the frame hands it (cleared first, then set), is
     // said again after a press put it away.
     function test_s10_the_same_note_handed_in_again_is_said_again() {
         make(null, { notice: "Control plane session expired.", noticeKind: "online" })
@@ -1117,7 +1117,7 @@ TestCase {
         compare(store.noticeShown, "online")
         compare(store.noticeWords, words.noticeWords("online"))
     }
-    // C2-2. The calm line goes once the server has answered a press of the card's own, well or
+    // The calm line goes once the server has answered a press of the card's own, well or
     // with a refusal, and comes back when a later renewal again ends without an answer.
     function calmLine() {
         make({ baseUrl: home, email: sam, kept: [home] }, {}, function() { client.restoreSession() })
@@ -1275,7 +1275,7 @@ TestCase {
     }
     // ---- what the readers of the first cut found ----
 
-    // R-2. A press made while a renewal of the kept sign-in is under way is held, busy as
+    // A press made while a renewal of the kept sign-in is under way is held, busy as
     // pressed, and sent when that renewal ends without a sign-in; if the renewal signs the person
     // in, the press is dropped. No two sign-ins race. The kept sign-in got no answer first, so
     // the card shows its fields and the frame's half-minute check renews it.
@@ -1316,7 +1316,7 @@ TestCase {
         compare(client.called("signIn"), 0, "no second sign-in")
         compare(stack.log.length, 0, "the card does not open the app itself")
     }
-    // A-2-1. The renewal gets its key, then its session check gets no answer: the key is let go
+    // The renewal gets its key, then its session check gets no answer: the key is let go
     // just after refreshInFlight drops, the sign-in is still kept, and the press is sent, once.
     function test_r2_the_renewal_s_key_then_its_check_unanswered_sends_the_press() {
         holdAPress("signin")
@@ -1337,7 +1337,7 @@ TestCase {
         compare(store.passwordError, words.wrongPassword)
         compare(store.busy, "")
     }
-    // A-2-2. The renewal is refused (also after its key, at its session check): the sign-in is
+    // The renewal is refused (also after its key, at its session check): the sign-in is
     // no longer kept and the frame builds the sign-in page again with its signed-out note. The
     // held press is dropped and never sent: not a turn later, not after a new press.
     function test_r2_a_press_held_and_dropped_when_the_renewal_is_refused_data() {
@@ -1379,7 +1379,7 @@ TestCase {
         wait(0)
         compare(client.called("signIn"), 0)
     }
-    // A-2-5. A held press that gave up is emptied, and so at every new press: a renewal that
+    // A held press that gave up is emptied, and so at every new press: a renewal that
     // begins and ends while a later press is out sends nothing more.
     function test_r2_a_held_press_that_gave_up_is_not_sent_under_a_later_press() {
         holdAPress("signin")
@@ -1434,7 +1434,7 @@ TestCase {
         compare(store.problem, words.gaveUp("", home).words)
     }
 
-    // S-2, ruled again (A2-3). The online account's answers carry no numbers and are not
+    // The online account's answers carry no numbers and are not
     // counted: a refusal is shown for the press under way, a success always ends it. A press that
     // is never answered spoils nothing after it.
     function test_s9_a_press_never_answered_spoils_nothing_after_it() {
@@ -1494,7 +1494,7 @@ TestCase {
         compare(store.onlineSignedIn, true)
         compare(store.onlinePasswordError, "")
     }
-    // P-4. The online account's password goes when its sign-in works, late or not; a late one
+    // The online account's password goes when its sign-in works, late or not; a late one
     // also takes the "isn't answering" line away.
     function test_s9_a_late_online_sign_in_empties_its_password() {
         make()
@@ -1512,7 +1512,7 @@ TestCase {
         compare(store.busy, "")
     }
 
-    // S-3. A reset's completion that worked after its give-up is told; also when "Try again" has
+    // A reset's completion that worked after its give-up is told; also when "Try again" has
     // sent the same code again meanwhile, whose answer is then not shown.
     function resetToStepTwo() {
         store.showFace("password")
@@ -1563,7 +1563,7 @@ TestCase {
         compare(store.face, "signin")
     }
 
-    // S-6. A sign-in that appears while a typed address is checked drops that check.
+    // A sign-in that appears while a typed address is checked drops that check.
     function test_s4_a_late_sign_in_drops_a_typed_check() {
         make()
         signInFilled()
@@ -1588,7 +1588,7 @@ TestCase {
         compare(client.called("fetchLibrary"), 1)
     }
 
-    // T-2. The store's own limit for a typed address's check.
+    // The store's own limit for a typed address's check.
     function test_s1_a_check_that_never_answers_gives_up() {
         make()
         store.showFace("server")
@@ -1611,7 +1611,7 @@ TestCase {
         compare(store.addressError, "Nothing answered at 192.0.2.10:8080.")
     }
 
-    // K-2. After "Try again" the keyboard goes where the press belongs.
+    // After "Try again" the keyboard goes where the press belongs.
     function test_try_again_asks_for_the_keyboard_where_the_press_belongs_data() {
         return [
             { tag: "sign in", kind: "signIn", field: "password" },
@@ -1647,7 +1647,7 @@ TestCase {
         compare(focusLog, [data.field])
     }
 
-    // P-1. The reset is forgotten whenever the card leaves the new-password face, by any road.
+    // The reset is forgotten whenever the card leaves the new-password face, by any road.
     function test_s11_the_reset_is_forgotten_by_a_different_server() {
         make()
         resetToStepTwo()
@@ -1680,7 +1680,7 @@ TestCase {
         compare(store.newPassword, "")
         verify(store.resetCodeNotForShowing === "", "the code is forgotten")
     }
-    // K-1. The kept code refused: back to step one, the faces' fields emptied, the keyboard to Email.
+    // The kept code refused: back to step one, the faces' fields emptied, the keyboard to Email.
     function test_s11_a_kept_code_refused_empties_the_fields_and_asks_for_the_email() {
         make()
         resetToStepTwo()
@@ -1697,7 +1697,7 @@ TestCase {
         compare(focusLog, ["email"])
     }
 
-    // P-2. A password typed for one server is not carried to another; the email stays.
+    // A password typed for one server is not carried to another; the email stays.
     function test_s7_a_password_is_not_carried_to_another_server() {
         make()
         signInFilled()
@@ -1722,7 +1722,7 @@ TestCase {
         compare(store.email, sam)
     }
 
-    // F-1. The online account's list says the card's own words where Settings' send the person away.
+    // The online account's list says the card's own words where Settings' send the person away.
     function test_s8_the_online_list_s_lines_on_the_card() {
         make({ baseUrl: home, email: sam, registryUrl: "https://account.example.test", controlPlaneToken: "token" })
         verify(discovery.registryFails("{\"code\":\"unauthorized\",\"message\":\"invalid or expired token\"}", ""))
@@ -1732,7 +1732,7 @@ TestCase {
         verify(store.accountWords.indexOf("Connect screen") < 0 && store.accountWords.indexOf("Advanced") < 0)
     }
 
-    // F-3. Continue writes the chosen server's id as today's "Use" did: the row's id for a row of
+    // Continue writes the chosen server's id as the classic "Use" did: the row's id for a row of
     // the online account, empty otherwise; only when it differs.
     function test_s1_continue_writes_the_chosen_server_s_id() {
         make({ baseUrl: home, email: sam, registryUrl: "https://account.example.test", controlPlaneToken: "token", selectedServerId: "old" })
@@ -1767,7 +1767,7 @@ TestCase {
         compare(savedOf("networkType").length, 0, "how to reach the server has its own control")
     }
 
-    // A2-4. A row of the online account at the address already saved writes its id alone, and
+    // A row of the online account at the address already saved writes its id alone, and
     // only when it differs from the saved one.
     function test_s1_the_saved_address_on_an_account_row_writes_its_id_alone() {
         make({ baseUrl: home, email: sam, registryUrl: "https://account.example.test", controlPlaneToken: "token", selectedServerId: "s1" })
@@ -1791,7 +1791,7 @@ TestCase {
         compare(session.saved.length, written + 1)
     }
 
-    // V-4. Opened from the sign-in face, the server face offers the server in use as chosen when
+    // Opened from the sign-in face, the server face offers the server in use as chosen when
     // it can be chosen; Continue keeps it. A choice the person made is never replaced.
     function test_s2_the_server_in_use_is_offered_when_the_face_opens() {
         make({ baseUrl: home, email: sam, registryUrl: "https://account.example.test", selectedServerId: "s1" })
@@ -1861,7 +1861,7 @@ TestCase {
         compare(store.chosenKey, "")
     }
 
-    // W-1. A server whose name is known is not called "not an Elixir server" by the line.
+    // A server whose name is known is not called "not an Elixir server" by the line.
     function test_a_named_server_s_unreadable_answer() {
         make()
         client.checkFindsElixir(checkOut(home), "Living Room Server")

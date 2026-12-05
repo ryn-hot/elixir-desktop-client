@@ -81,7 +81,7 @@ TestCase {
     // Fixed "now" for the time words: 2026-11-20 18:00 UTC.
     readonly property double now: Date.parse("2026-11-20T18:00:00Z")
 
-    // The source in the stand-in's find/preferences answer (fixtures S15/preferences.json).
+    // The source in the stand-in's find/preferences answer.
     function torrentio(change) {
         return Object.assign({
             providerId: "5e52fad5-8e15-533d-941c-b93f880adb32",

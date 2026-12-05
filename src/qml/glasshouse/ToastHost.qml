@@ -3,6 +3,7 @@ import QtQuick
 // Where toasts appear: one at a time, rising at the bottom edge of the window and leaving on
 // their own. A screen calls show("Saved") or show("Removed", "The Long Tide", { action: "Undo",
 // onAction: function() { ... } }).
+// options.stay: how long it stays, in milliseconds; without it four seconds, seven with an action.
 Item {
     id: root
     property Item source: null
@@ -28,12 +29,12 @@ Item {
         toast.action = String(o.action || "")
         toast.actionHandler = o.onAction || null
         toast.shown = toast.text !== ""
-        leave.interval = toast.action !== "" ? 7000 : 4000
+        leave.interval = o.stay > 0 ? o.stay : (toast.action !== "" ? 7000 : 4000)
         leave.restart()
     }
     function dismiss() { toast.shown = false; leave.stop() }
 
-    Timer { id: leave; interval: 4000; onTriggered: toast.shown = false }
+    Timer { id: leave; objectName: "toastLeave"; interval: 4000; onTriggered: toast.shown = false }
 
     Toast {
         id: toast

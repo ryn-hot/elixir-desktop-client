@@ -6,7 +6,7 @@ import "support" as Support
 // The scripted test runner of the Glasshouse player (glasshouse/player/PlayerAutomation.qml).
 // scripts/playback_client_automation.py starts the app with a list of actions and reads the
 // events the runner writes; a name that went missing would fail with no error at build time.
-// So the names are written out here by hand, from views/PlayerView.qml 256-630, 1817-1836 and
+// So the names are written out here by hand, from views/PlayerView.qml (at client commit 9f9c81c) 256-630, 1817-1836 and
 // 1909-1914, and the runner is held to them with the real PlayerCore and PlayerText and the
 // stand-ins of the controller, the client, the surface and the session manager.
 //
@@ -43,7 +43,7 @@ TestCase {
     readonly property int hour: 3600000
 
     // =====================================================================================
-    // The names, written out by hand from views/PlayerView.qml.
+    // The names, written out by hand from views/PlayerView.qml (at client commit 9f9c81c).
     // =====================================================================================
 
     // Every event the runner itself writes through recordAutomationEvent, with its fields
@@ -573,9 +573,9 @@ TestCase {
             .filter(function(name) { return name !== "player_observation" && name !== "position" })
     }
 
-    // title-runner-4: on a stream the server restarts the runner's skip is a seek like the
+    // On a stream the server restarts the runner's skip is a seek like the
     // button's. The core pauses the picture and the logic first (the logic writes "paused" and
-    // sends a forced "pause" report, which today's runner did not), the page is "seeking", and
+    // sends a forced "pause" report, which the old player's runner did not), the page is "seeking", and
     // the logic writes "resumed" once the new picture moves.
     function test_a_skip_on_a_stream_the_server_restarts_pauses_and_waits() {
         var page = opened(convertedEpisode(), "skip_segment,pause,resume")
@@ -659,7 +659,7 @@ TestCase {
     }
 
     // The same, all three before the answer: the kept skip has not moved the logic's clock, so
-    // seek_forward goes four seconds on from 10.5, where today's runner, whose skip the C++ took
+    // seek_forward goes four seconds on from 10.5, where the old player's runner, whose skip the C++ took
     // at once, went from 20. The newest place wanted replaces the kept skip.
     function test_a_step_after_a_kept_skip_counts_from_the_logics_clock() {
         var page = opened(convertedEpisode({ segments: [{ id: "i1", segment_type: "intro", start_seconds: 10, end_seconds: 20 }] }),
@@ -680,7 +680,7 @@ TestCase {
         compare(apiClient.last("seekPlayback").args, ["s1", 14.5])
     }
 
-    // W8, S1: two seeks 0.9 s apart on a stream the server restarts. The second writes only
+    // S1: two seeks 0.9 s apart on a stream the server restarts. The second writes only
     // automation_action while the first is out; its target counts from the logic's clock, and its
     // seek_requested comes when the first is answered.
     function test_a_second_seek_while_one_is_out_waits_for_its_answer() {
@@ -702,7 +702,7 @@ TestCase {
         compare(apiClient.last("seekPlayback").args, ["s1", 12])
     }
 
-    // W8, O1: while the film opens (the page "starting"), the runner's seek asks nothing of mpv,
+    // O1: while the film opens (the page "starting"), the runner's seek asks nothing of mpv,
     // the logic or the server. The place is kept, and the newest replaces it; it goes as an
     // ordinary seek once the picture moves, so one seek_applied stands for both actions.
     function test_a_seek_while_the_film_opens_goes_when_the_picture_moves() {
@@ -796,7 +796,7 @@ TestCase {
         compare(apiClient.last("reportPlaybackProgress").args[4], "autoplay_cancelled")
     }
 
-    // K6: today's two calls, and the page stays open (the harness ends the app itself).
+    // The old player's two calls, and the page stays open (the harness ends the app itself).
     function test_stop_is_todays_two_calls() {
         var page = opened(directFilm(), "stop,pause")
         playTo(page, 10)
@@ -813,7 +813,7 @@ TestCase {
         compare(runnerNamed("automation_action").length, 1, "pause is never run")
     }
 
-    // hooks-2: the logic's reset empties sessionId before it clears upNext. Without the core
+    // The logic's reset empties sessionId before it clears upNext. Without the core
     // told that the page asked to stop, that reset reads as the next episode starting.
     function test_stop_of_an_episode_with_a_next_one_starts_nothing() {
         var page = opened(episode(), "stop")
@@ -830,7 +830,7 @@ TestCase {
         compare(apiClient.sent("startEpisodePlayback"), 0, "nothing new is asked for")
     }
 
-    // hooks-3: seeks and skips go through the core's guards, so after a poll said "ended"
+    // Seeks and skips go through the core's guards, so after a poll said "ended"
     // (active stays true) they reach the logic no more; only the runner's own events are written.
     function test_after_the_server_ended_the_playback_a_seek_or_skip_reaches_nothing() {
         var page = opened(convertedFilm({ segments: [{ id: "i1", segment_type: "intro", start_seconds: 3, end_seconds: 40 }] }),
@@ -1100,7 +1100,7 @@ TestCase {
         page.auto.automationActionTimer.stop()
     }
 
-    // core-rest-4: as the app writes it while a film opens. mpv answers its options with no file
+    // As the app writes it while a film opens. mpv answers its options with no file
     // (aid, sid and vid "auto", sub-visibility true) and an empty track list; only what it cannot
     // say without a file (video-params here) is MpvQt's error value, which is no picture.
     function test_the_observation_says_what_mpv_lacks() {

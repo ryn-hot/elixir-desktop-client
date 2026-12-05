@@ -6,7 +6,7 @@ import Elixir 1.0
 // (sectionFilter "all": a featured title, Continue watching and a row per kind) and Movies,
 // TV Shows and Anime (a grid of that kind). A search shows its matches as a grid on all four.
 //
-// It reads the same library model as the classic page and sends the same requests. What is
+// It reads the same library model as the classic page did and sends the same requests. What is
 // different is how it behaves:
 //
 //   Rows and grids are fed by the model directly, so a refetch changes only the cards that

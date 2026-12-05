@@ -392,7 +392,7 @@ Item {
         }
     }
 
-    // The one thing a row not in the library offers, as today's page chooses it: the server's
+    // The one thing a row not in the library offers, as the classic page chose it: the server's
     // action first, else what its state calls for. Getting is never offered for a hidden one.
     function actionOf(acquisitionAction, acquisitionState, hidden, canRestore) {
         if (hidden) {

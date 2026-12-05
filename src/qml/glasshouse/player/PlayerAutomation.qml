@@ -6,9 +6,11 @@ import QtQuick
 // value, the frame-capture file name, the 0.9 s default and the start rule are kept as they are.
 //
 // It reads the context names playerController, sessionManager, playbackAutomationActions and
-// playbackAutomationCaptureDir as views/PlayerView.qml does (with the same typeof guards), and
+// playbackAutomationCaptureDir as views/PlayerView.qml did (with the same typeof guards), and
 // takes the page's PlayerCore as `core`, the surface as `mpv` and the page's `stackView` (kept for
 // the page; stop no longer pops it).
+//
+// views/PlayerView.qml was retired; its line numbers here are of client commit 9f9c81c.
 //
 // Carried over from views/PlayerView.qml under their own names and with their own bodies,
 // changed only where said here. The two drop-downs are gone: the runner reads and sets the
@@ -33,7 +35,7 @@ import QtQuick
 //   automationSeekTarget            454-467                   as it was
 //   requestSeek                     469-478                   the core's seekTo, so that the page's
 //                                                             busy state follows a server seek; its
-//                                                             guards follow correction 5: once a poll
+//                                                             guards follow the core's: once a poll
 //                                                             said "ended" (active stays true),
 //                                                             seek_forward and seek_backward write
 //                                                             only automation_action, with no
@@ -78,7 +80,7 @@ import QtQuick
 //     skip_active_segment           583-587                   core.skipActiveSegment, so that the
 //                                                             picture moves as it does for the button;
 //                                                             on a stream the server restarts that is
-//                                                             a seek, which today's skip was not: the
+//                                                             a seek, which the classic skip was not: the
 //                                                             core pauses mpv and the logic first (the
 //                                                             logic writes "paused" and sends a forced
 //                                                             "pause" report, then "resumed" once the
@@ -91,8 +93,8 @@ import QtQuick
 //                                                             segment_skip_requested comes then;
 //                                                             after a poll said "ended" it writes only
 //                                                             automation_skip_active_segment, with no
-//                                                             segment_skip_requested (correction 5)
-//     stop                          618-623                   core.stopHere(): today's two calls
+//                                                             segment_skip_requested
+//     stop                          618-623                   core.stopHere(): the classic page's two calls
 //                                                             (endSession, stop the surface), no pop;
 //                                                             the core is told the page asked to stop,
 //                                                             so the reset is not the next episode
@@ -101,7 +103,7 @@ import QtQuick
 //                                                             sends it where a time was read, after
 //                                                             the time was given to the logic; it
 //                                                             reads nothing once the server ended
-//                                                             the playback (the core's correction 5)
+//                                                             the playback
 //   onSessionIdChanged's lines      1909-1914                 as they were
 Item {
     id: root
@@ -329,7 +331,7 @@ Item {
         return Math.min(Math.max(0, duration - 1.0), current + 4.0)
     }
 
-    // The core's seekTo holds today's two branches (pause before a server seek) and makes the
+    // The core's seekTo holds the classic page's two branches (pause before a server seek) and makes the
     // page busy while a server seek is out.
     function requestSeek(target) {
         core.seekTo(target)
@@ -372,7 +374,7 @@ Item {
                 nextAudioIndex = 0
             }
             var audioEntry = core.audioTracks.get(nextAudioIndex)
-            // The same effect as today's lines after the index was set: the chosen row,
+            // The same effect as the classic page's lines after the index was set: the chosen row,
             // preferredAudioLabel and mpv's aid.
             core.chooseAudio(nextAudioIndex)
             playerController.recordAutomationEvent("audio_track_switch_requested", {
@@ -471,7 +473,7 @@ Item {
         }
         if (actionName === "stop") {
             playerController.recordAutomationEvent("stop_requested", {})
-            // Today's two calls, endSession and stop the surface, with no pop. Through the core,
+            // The classic page's two calls, endSession and stop the surface, with no pop. Through the core,
             // so that the logic's reset is not taken for the next episode starting.
             core.stopHere()
             return

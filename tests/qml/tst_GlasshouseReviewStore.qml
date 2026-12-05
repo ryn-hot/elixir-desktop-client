@@ -39,7 +39,7 @@ TestCase {
     readonly property string thawTarget: "5b1a7c33-90de-5d0f-8c2e-6a51b0f0c0e9"
     readonly property string thawFile: "c3f1e2a4-1b6d-5f3e-9a77-0c2d4e6f8a10"
 
-    // ---- the sample server's shapes (S07), cut to what the store reads ----
+    // ---- the sample server's shapes, cut to what the store reads ----
 
     function ironSource() {
         return {
@@ -962,7 +962,7 @@ TestCase {
         ])
     }
 
-    // With no way to go through, "Look inside" sends nothing, as today's screen.
+    // With no way to go through, "Look inside" sends nothing, as on the classic screen.
     function test_look_inside_needs_a_way() {
         var detail = almanacDetail()
         detail.release.selectedRouteLogicalId = null
@@ -1007,7 +1007,7 @@ TestCase {
         compare(technicalOf(store, "Downloader says"), ["Stalled"])
         compare(technicalOf(store, "Progress"), ["37% · 2.2 of 5.9 GB"])
         compare(technicalOf(store, "Noted"), ["The download stalled", "Nobody to download from for 40 minutes"])
-        // A key the server sends as null makes no line (today's empty box).
+        // A key the server sends as null makes no line (the classic screen's empty box).
         compare(technicalOf(store, "Planned with"), [])
         compare(technicalOf(store, "Debrid service"), [])
 

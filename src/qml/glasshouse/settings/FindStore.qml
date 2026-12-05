@@ -116,7 +116,7 @@ Item {
         animeDual: { rule: "anime", list: "profiles", value: "dual_audio" },
         animeDubbed: { rule: "anime", list: "profiles", value: "en_audio" }
     })
-    // An empty list is shown as it is: unticked. (Today's screen draws it ticked.)
+    // An empty list is shown as it is: unticked. (The classic screen drew it ticked.)
     property var ticks: ({ movieEnglish: false, tvEnglish: false, animeSubtitled: false, animeDual: false, animeDubbed: false })
     property int tickCount: 0
     // While either "Prefer" choice is in use, at least one box stays ticked: the one left is
@@ -245,7 +245,7 @@ Item {
                     options.push({ value: "manager:" + id, label: nameOf(offers[m]) })
                 }
             }
-            // The same order of reading as today's screen: a saved source that is offered
+            // The same order of reading as the classic screen's: a saved source that is offered
             // first, then a saved add-on, then nothing saved.
             var source = savedSource(kind), manager = savedManager(kind), current = "auto"
             if (source !== "" && find(sources(kind), source) !== null) {
@@ -400,7 +400,7 @@ Item {
         return true
     }
 
-    // What is sent for each choice is what today's screen sends: Elixir's own sources clears the
+    // What is sent for each choice is what the classic screen sent: Elixir's own sources clears the
     // add-on and names the source that is saved, or else the first one on offer; an add-on
     // clears the source; letting Elixir choose clears both. Picking the choice in use, or the
     // kept one, sends nothing. Returns whether it was sent.
@@ -424,7 +424,7 @@ Item {
     }
     // The language object goes back whole, as last given, with the one change. Holding back
     // downloads of unknown language is the server's unknownLanguage field: set with that choice,
-    // and put back to the server's usual value when leaving it, as today's screen does.
+    // and put back to the server's usual value when leaving it, as the classic screen did.
     function setLanguageMode(mode) {
         var wanted = String(mode)
         if (wanted === languageMode || !canChooseMode(wanted)) {

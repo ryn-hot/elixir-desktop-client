@@ -328,7 +328,7 @@ TestCase {
         compare(client.sent("fetchExtensionsCatalog"), 1)
     }
 
-    // find-page-6: a record that did not come is asked for again when the page comes back, and
+    // A record that did not come is asked for again when the page comes back, and
     // the line shows once it is in.
     function test_a_record_that_did_not_come_is_asked_for_again_when_shown() {
         page = rig.open()
@@ -346,7 +346,7 @@ TestCase {
         compare(part("whereWords").text, "New movies come through Elixir's own sources.")
     }
 
-    // find-page-5: the keyboard goes to the field on the first showing only; coming back, the
+    // The keyboard goes to the field on the first showing only; coming back, the
     // control that had it gets it back.
     function test_coming_back_gives_the_keyboard_back_to_the_control_that_had_it() {
         tvResults([lanternBay(), lanternWatch()])
@@ -366,7 +366,7 @@ TestCase {
         verify(!part("findInput").activeFocus)
     }
 
-    // find-page-7: Escape in the field empties it when it holds words.
+    // Escape in the field empties it when it holds words.
     function test_escape_in_the_field_empties_it() {
         opened()
         var input = part("findInput")
@@ -380,7 +380,7 @@ TestCase {
         verify(input.activeFocus)
     }
 
-    // live-5: the spinner shows whenever the count line says "Searching", the typing pause too.
+    // The spinner shows whenever the count line says "Searching", the typing pause too.
     function test_the_spinner_shows_in_the_typing_pause() {
         opened()
         page.typingPause = 5000
@@ -393,7 +393,7 @@ TestCase {
         verify(!shown("findSpinner"))
     }
 
-    // find-page-3: the downloads the client already holds when the page is made are used at once,
+    // The downloads the client already holds when the page is made are used at once,
     // once the frame has heard a list in this sign-in.
     function test_downloads_held_before_the_page_opened_are_used() {
         standInFrame.downloadsHeard = true
@@ -407,7 +407,7 @@ TestCase {
         compare(client.sent("fetchMediaAcquisition"), 0)
     }
 
-    // find-page-3: a list that came while the page was hidden (told before the page was made
+    // A list that came while the page was hidden (told before the page was made
     // here, as a page kept out of sight) is taken when it is shown.
     function test_downloads_are_taken_again_when_the_page_is_shown() {
         standInFrame.downloadsHeard = true
@@ -462,7 +462,7 @@ TestCase {
         tryVerify(function() { return hasButton("Lantern Bay", "downloads") })
     }
 
-    // find-new-2: the client keeps its last list across a sign-out. Until the frame has heard a
+    // The client keeps its last list across a sign-out. Until the frame has heard a
     // list in this sign-in, what the client holds is the last session's: the page takes nothing,
     // when made, when made out of sight or when shown again, and waits for the list's own news.
     function test_a_list_held_from_before_a_sign_out_is_not_taken() {
@@ -496,7 +496,7 @@ TestCase {
         verify(!hasButton("Lantern Bay", "add"))
     }
 
-    // find-page-4: every answer is built ten a frame, and the neighbours are worked out once a
+    // Every answer is built ten a frame, and the neighbours are worked out once a
     // frame, not once a row.
     function test_every_answer_is_built_ten_a_frame() {
         var first = [], second = []
@@ -729,7 +729,7 @@ TestCase {
         verify(!shown("findNoteRetry"))                      // results came: nothing to try again
     }
 
-    // search-store-3: nothing found while an add-on could not search: no spelling line, the
+    // Nothing found while an add-on could not search: no spelling line, the
     // orange note, and "Try again" on it searches again, once.
     function test_nothing_found_while_an_add_on_could_not_search_offers_try_again() {
         tvResults([lanternBay()])
@@ -750,7 +750,7 @@ TestCase {
         compare(finds(), 5)
     }
 
-    // find-new-4 and live2-note-reappears: the note is about the words and kind it came with.
+    // The note is about the words and kind it came with.
     // While a search for other words is out it is not shown, so it never seems to be about the
     // search not yet answered; the note's own search again shows it, with "Try again" busy.
     function test_the_note_s_try_again_is_only_for_its_own_words() {
@@ -782,7 +782,7 @@ TestCase {
         verify(part("findNoteRetry").busy)
     }
 
-    // live2-note-reappears: every add-on failed (the red failure, which names them). New words
+    // Every add-on failed (the red failure, which names them). New words
     // go out: the orange note about the old answer does not come up above their search.
     function test_after_every_add_on_failed_new_words_raise_no_old_note() {
         tvResults([lanternBay()])
@@ -809,7 +809,7 @@ TestCase {
         compare(part("findNoteWords").text, "Sonarr 4K could not search. The results below come from the others.")
     }
 
-    // find-page-1: in a narrow page "Search in" sits on the count line, and stays there after
+    // In a narrow page "Search in" sits on the count line, and stays there after
     // "Nothing found" and after a failure, so a pick that found nothing can be undone.
     function test_search_in_stays_reachable_in_a_narrow_page_after_nothing_or_a_failure() {
         testWindow.width = 1000
@@ -970,7 +970,7 @@ TestCase {
         compare(part("whereWords").text, "New TV shows come through Sonarr. “Add show” hands the show to Sonarr, and cannot be taken back from here.")
     }
 
-    // find-page-2: while the Settings store would turn a save away (another kind's save is out),
+    // While the Settings store would turn a save away (another kind's save is out),
     // the line is busy and offers nothing to pick: no pick is dropped without a word.
     function test_the_line_is_busy_while_another_kinds_save_is_out() {
         opened()
@@ -1059,7 +1059,7 @@ TestCase {
         compare(standInFrame.opened, ["extensions"])
     }
 
-    // find-new-3: the record of where titles come from failed to load and nothing is out. The
+    // The record of where titles come from failed to load and nothing is out. The
     // line waits for nothing, so it is not busy; "Open Add-ons" works; "Choose…" asks for the
     // record again, is busy while that load is out, and offers the choice once it is in.
     function test_a_record_that_failed_holds_nothing_and_choose_asks_for_it_again() {
@@ -1231,7 +1231,7 @@ TestCase {
         stack.pop(StackView.Immediate)
     }
 
-    // live-3: "See in Downloads" on a row just added, before the list holds it, tells Downloads
+    // "See in Downloads" on a row just added, before the list holds it, tells Downloads
     // so, at the add's own id.
     function test_see_in_downloads_just_after_an_add_says_it_was_just_asked_for() {
         tvResults()
@@ -1247,7 +1247,7 @@ TestCase {
         stack.pop(StackView.Immediate)
     }
 
-    // find-page-8: an add whose answer could not be tied to the row keeps no id: Downloads opens
+    // An add whose answer could not be tied to the row keeps no id: Downloads opens
     // with no download named.
     function test_see_in_downloads_with_no_id_names_no_download() {
         tvResults()
@@ -1343,7 +1343,7 @@ TestCase {
         var searchIn = part("findSearchIn")
         var count = part("findCount")
         verify(Math.abs(searchIn.mapToItem(page, 0, searchIn.height / 2).y - count.mapToItem(page, 0, count.height / 2).y) < 4)
-        // live-4: it ends where the rows end, not past them.
+        // It ends where the rows end, not past them.
         var group = part("findRows")
         verify(searchIn.mapToItem(page, searchIn.width, 0).x <= group.mapToItem(page, group.width, 0).x,
                searchIn.mapToItem(page, searchIn.width, 0).x + " past " + group.mapToItem(page, group.width, 0).x)

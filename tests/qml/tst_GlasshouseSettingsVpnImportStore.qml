@@ -101,7 +101,7 @@ TestCase {
         }
     }
 
-    // The shapes of standin/fixtures/S04 (provider-presets.json, import/*.json, switch/*.json).
+    // The server's own shapes: its provider presets, and its answers to an import and to a switch.
     function preset(id, name, provider, methods, forwarding) {
         return { id: id, name: name, provider: provider, profileKinds: [], gatewayRuntimes: [], importMethods: methods, portForwarding: forwarding, notes: ["A server note."] }
     }

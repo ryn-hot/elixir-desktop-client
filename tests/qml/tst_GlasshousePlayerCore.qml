@@ -7,11 +7,12 @@ import "support" as Support
 // stand-ins written from the real C++: the controller (PlayerDouble), the client
 // (PlaybackClient), the surface (MpvDouble) and the session manager's player settings
 // (PlaybackSession). What matters:
-//   - each carried function decides as today's views/PlayerView.qml does;
-//   - each of the five corrections does what the specification says, with a test that fails
-//     on today's behaviour;
-//   - the core does not fall for any of the connection's ways (the specification's lesson);
-//   - each busy state begins, ends and gives up as the specification says, and Back works
+//   - each carried function decides as views/PlayerView.qml did at client commit 9f9c81c;
+//   - each of the five things it does unlike the classic player (the start place, the end of a
+//     film, the picture following the clock, the subtitle choice kept, a playback the server
+//     ended left alone) holds, with a test that fails on the classic player's behaviour;
+//   - the core does not fall for any of the connection's ways;
+//   - each busy state begins, ends and gives up as the core's header says, and Back works
 //     during it.
 // Every timer of the core is held (its interval an hour) and moved by hand: a test emits its
 // `triggered`. mpv's clock is moved by hand too.
@@ -34,7 +35,7 @@ TestCase {
             return "W:" + row.label + (channels ? ":" + channels : "")
         }
     }
-    // The real words, for V1.
+    // The real words, so that a row's words are made with its whole list.
     Component { id: textComponent; Player.PlayerText {} }
 
     Window {
@@ -564,7 +565,7 @@ TestCase {
     }
 
     // =====================================================================================
-    // Correction 1: a film sent as it is resumes at the saved place.
+    // The start: a film sent as it is resumes at the saved place.
     // =====================================================================================
 
     function test_mpv_is_told_where_a_resumed_film_starts() {
@@ -701,7 +702,7 @@ TestCase {
     }
 
     // =====================================================================================
-    // Correction 2: the end of a film.
+    // The end of a film.
     // =====================================================================================
 
     function test_the_surface_keeps_the_last_picture_open() {
@@ -819,7 +820,7 @@ TestCase {
     }
 
     // =====================================================================================
-    // Correction 3: the picture follows the clock when the logic moves it.
+    // The picture follows the clock when the logic moves it.
     // =====================================================================================
 
     function test_skip_moves_the_picture_on_a_film_the_player_seeks() {
@@ -865,7 +866,7 @@ TestCase {
     }
 
     // =====================================================================================
-    // Correction 4: the subtitle choice is kept.
+    // The subtitle choice is kept.
     // =====================================================================================
 
     function test_another_language_is_kept_through_the_restart() {
@@ -930,7 +931,7 @@ TestCase {
     }
 
     // =====================================================================================
-    // Correction 5: a playback the server has ended is asked about no more.
+    // A playback the server has ended is asked about no more.
     // =====================================================================================
 
     function test_a_poll_that_says_ended_stops_the_asking() {
@@ -1454,7 +1455,7 @@ TestCase {
         verify(asked > 0, "a pause shows the controls")
     }
 
-    // K10: the next-episode prompt and its countdown no longer wake the controls; the card stands
+    // The next-episode prompt and its countdown no longer wake the controls; the card stands
     // by itself.
     function test_the_controls_stay_hidden_through_a_countdown() {
         var core = opened(episode({ playback_preferences: { autoplay_countdown_seconds: 5 } }))
@@ -1482,10 +1483,10 @@ TestCase {
     }
 
     // =====================================================================================
-    // Settled after the first build (the overseer's rulings).
+    // How some cases are settled, as the core's header lists them.
     // =====================================================================================
 
-    // Ruling 1: a pause by the person while the film opens.
+    // A pause by the person while the film opens.
     function test_a_pause_as_the_film_opens_ends_starting() {
         var core = opened(directFilm())
         compare(core.busy, "starting")
@@ -1568,7 +1569,7 @@ TestCase {
         compare(core.noAnswerOf, "seeking")
     }
 
-    // Ruling 2: the end of an episode while the next episode's countdown runs.
+    // The end of an episode while the next episode's countdown runs.
     function test_an_episode_that_ends_during_the_countdown_plays_the_next() {
         var core = opened(episode({ playback_preferences: { autoplay_countdown_seconds: 5 } }))
         playing(core, 28)
@@ -1663,7 +1664,7 @@ TestCase {
         verify(!core.finished)
     }
 
-    // Ruling 3: moving the volume while muted unmutes.
+    // Moving the volume while muted unmutes.
     function test_moving_the_volume_while_muted_unmutes() {
         var core = opened(directFilm())
         core.setMuted(true)
@@ -1676,7 +1677,7 @@ TestCase {
         compare(core.mpv.lastSet("volume"), 60)
     }
 
-    // Ruling 4: the place the scrubber shows after a seek.
+    // The place the scrubber shows after a seek.
     function test_the_scrubber_holds_the_place_a_seek_on_a_film_asked_for() {
         var core = opened(directFilm())
         playing(core, 100)
@@ -1720,7 +1721,7 @@ TestCase {
         compare(core.shownTarget, -1)
     }
 
-    // Ruling 6: a seek the client refuses before it is sent.
+    // A seek the client refuses before it is sent.
     function test_a_seek_refused_before_it_is_sent() {
         var core = opened(convertedFilm())
         playing(core, 100)
@@ -1744,10 +1745,10 @@ TestCase {
     }
 
     // =====================================================================================
-    // Fix round 1 (the rulings on the review of the first cut).
+    // Parts skipped by themselves, the end, skips, busy states and the kept next episode.
     // =====================================================================================
 
-    // logic-1: beginPlayback skips a part skipped by itself before the page loads (the stand-in
+    // beginPlayback skips a part skipped by itself before the page loads (the stand-in
     // does it in the C++'s order: setActive, updateActiveSkipSegment, skipActiveSegment, seek).
     function autoIntroFilm(extra) {
         return directFilm(Object.assign({ logical_start_seconds: 300,
@@ -1895,7 +1896,7 @@ TestCase {
         compare(apiClient.last("endSession").args[3], "ended")
     }
 
-    // carry-1 and logic-3: the end of a restarted stream while "seeking".
+    // The end of a restarted stream while "seeking".
     function test_the_end_right_after_a_seek_with_a_time() {
         var core = opened(convertedFilm())
         playing(core, 100)
@@ -1941,7 +1942,7 @@ TestCase {
         compare(playerController.endSessionCalls, 0)
     }
 
-    // standins-1: between a seek's answer and the newly loaded picture nothing is fed.
+    // Between a seek's answer and the newly loaded picture nothing is fed.
     function test_the_old_time_after_a_seek_answer_is_not_fed() {
         playerController.nowMs = 1000000
         var core = opened(convertedFilm())
@@ -1971,7 +1972,7 @@ TestCase {
         compare(playerController.position, 3540.5)
     }
 
-    // carry-2 and logic-5: mpv holds the last picture without pausing.
+    // mpv holds the last picture without pausing.
     function test_the_surface_is_told_not_to_pause_at_the_end() {
         var core = opened(directFilm())
         compare(core.mpv.sets("keep-open-pause"), ["no"])
@@ -1996,7 +1997,7 @@ TestCase {
         compare(core.mpv.getProperty("pause"), false)
     }
 
-    // logic-2: a skip on a stream the server restarts is a seek like any other.
+    // A skip on a stream the server restarts is a seek like any other.
     function test_skip_on_a_stream_the_server_restarts_is_a_seek() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
         playing(core, 3.5)
@@ -2104,7 +2105,7 @@ TestCase {
         compare(playerController.position, 8.5)
     }
 
-    // K11: a skip pressed one second before the part's end moves the picture, and the clock stays.
+    // A skip pressed one second before the part's end moves the picture, and the clock stays.
     function test_a_skip_a_second_before_the_end_of_the_part() {
         var core = opened(directFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
         playing(core, 6.5)
@@ -2118,7 +2119,7 @@ TestCase {
         compare(core.busy, "")
     }
 
-    // K2, the core's half: Play/Pause is not offered while the page is busy with anything.
+    // The core's half: Play/Pause is not offered while the page is busy with anything.
     function test_toggle_pause_does_nothing_while_busy() {
         var core = opened(directFilm())
         compare(core.busy, "starting")
@@ -2155,7 +2156,7 @@ TestCase {
         compare(core.mpv.sets("pause"), [], "subtitles")
     }
 
-    // hooks-2: the runner's stop is leave() without the pop.
+    // The runner's stop is leave() without the pop.
     function test_stop_here_ends_the_playback_and_is_not_the_next_episode() {
         var core = opened(episode())
         playing(core, 22.5)
@@ -2176,7 +2177,7 @@ TestCase {
         compare(stack.pops, 1, "leave still pops")
     }
 
-    // lost-1: a reread never says "no choice" for a moment.
+    // A reread never says "no choice" for a moment.
     function test_a_reread_keeps_the_track_choice() {
         var core = opened(convertedFilm())
         playing(core, 100)
@@ -2203,7 +2204,7 @@ TestCase {
         verify(!core.hasTrackChoice, "the playback ending takes the tracks away")
     }
 
-    // page-9: one check for "is a next episode offered".
+    // One check for "is a next episode offered".
     function test_one_check_for_a_next_episode_offered() {
         var core = opened(episode())
         verify(core.nextOffered({ available: true, media_item_id: "show1", episode_id: "e5" }))
@@ -2235,7 +2236,7 @@ TestCase {
         compare(core.ended, "finished")
     }
 
-    // standins-3: the seek's busy state ignores an answer for another playback.
+    // The seek's busy state ignores an answer for another playback.
     function test_a_seek_answer_for_an_older_playback_while_seeking() {
         var core = opened(convertedFilm())
         playing(core, 100)
@@ -2265,7 +2266,7 @@ TestCase {
         compare(core.busy, "")
     }
 
-    // standins-4: every new busy state gets a full minute.
+    // Every new busy state gets a full minute.
     function test_a_new_busy_state_gets_the_whole_limit() {
         var core = opened(convertedFilm(), { limitMs: 1000 })
         compare(core.busy, "starting")
@@ -2283,7 +2284,7 @@ TestCase {
         compare(core.noAnswerOf, "subtitles")
     }
 
-    // standins-5: the surface takes its delivery from the controller, as PlayerSurface does.
+    // The surface takes its delivery from the controller, as PlayerSurface does.
     function test_a_converted_stream_reads_its_first_tracks_later() {
         var core = opened(convertedFilm(), { firstTracksMs: hour - 2, firstTracksHlsMs: hour - 1 })
         verify(core.mpv.hlsDelivery)
@@ -2304,7 +2305,7 @@ TestCase {
         compare(core.trackRefreshTimer.interval, hour - 1, "the load used the new playback's delivery")
     }
 
-    // standins-6 and core-rest-4: while a file opens mpv answers its error value for its time and
+    // While a file opens mpv answers its error value for its time and
     // its end, an empty track list, and its options; the core takes the error for nothing.
     function test_the_error_value_of_a_file_opening_is_no_value() {
         var core = opened(directFilm())
@@ -2326,11 +2327,11 @@ TestCase {
     }
 
     // =====================================================================================
-    // Fix round 2 (the rulings on the verification of round 1). Each is a named case of the
+    // The machine of the reads. Each is a named case of the
     // machine written beside the core's readPlayback.
     // =====================================================================================
 
-    // ---- the first read after any load is thrown away (resume-seek-3, V3, cpp-n4) ----
+    // ---- the first read after any load is thrown away ----
 
     function test_the_first_read_after_a_seeks_reload_is_thrown_away() {
         // An episode whose end is held by the countdown; the person seeks back to watch again.
@@ -2426,7 +2427,7 @@ TestCase {
         compare(playerController.position, 3541)
     }
 
-    // ---- O1: nothing of the person's moves a film while it opens (resume-seek-2, mt-2) ----
+    // ---- O1: nothing of the person's moves a film while it opens ----
 
     function test_a_seek_while_a_resumed_film_opens_is_kept_and_applied_once_the_picture_is_there() {
         var core = opened(directFilm({ logical_start_seconds: 300 }))
@@ -2449,7 +2450,7 @@ TestCase {
         compare(playerController.position, 300)
         core.resumeTimer.triggered()
         compare(core.mpv.sets("time-pos"), [300], "told the start the load was given, not the place wanted")
-        playTo(core, 300)                            // real mpv opens where "start" said (zz14)
+        playTo(core, 300)                            // real mpv opens where "start" said
         compare(core.busy, "", "the picture is there")
         compare(core.mpv.lastSet("time-pos"), 290, "the place wanted goes as a seek pressed now")
         compare(playerController.position, 290)
@@ -2553,7 +2554,7 @@ TestCase {
         compare(playerController.position, 200)
     }
 
-    // m1 (mp-1, resume-seek-6): after K1 the page still waits for the picture.
+    // After K1 the page still waits for the picture.
     function test_a_seek_after_k1_waits_for_the_picture_back_at_the_beginning() {
         var core = opened(directFilm({ duration_seconds: 7080, logical_start_seconds: 4318 }))
         core.mpv.play(29.97)
@@ -2581,7 +2582,7 @@ TestCase {
         compare(apiClient.last("endSession").args[1], 600, "the saved place after ten minutes watched")
     }
 
-    // zz13 (mt-1): a seek while a film beyond its file opens does not defeat K1.
+    // A seek while a film beyond its file opens does not defeat K1.
     function test_a_seek_while_a_film_beyond_its_file_opens_does_not_defeat_k1() {
         var core = opened(directFilm({ logical_start_seconds: 4318, duration_seconds: 30 }))
         core.seekTo(10)
@@ -2603,7 +2604,7 @@ TestCase {
         verify(!core.finished)
     }
 
-    // ---- K1 against an end that is simply the end (resume-seek-5, -6, -7) ----
+    // ---- K1 against an end that is simply the end ----
 
     function test_a_resume_inside_credits_skipped_past_the_file_is_the_end() {
         var core = opened(episode({ logical_start_seconds: 25,
@@ -2696,7 +2697,7 @@ TestCase {
 
     // ---- "seeking" on a stream the server restarts ----
 
-    // resume-seek-1 and core-rest-1: reads while a seek is out never start its limit again.
+    // Reads while a seek is out never start its limit again.
     function test_a_hung_seek_reaches_the_limit_while_reads_go_on() {
         var core = opened(convertedFilm(), { limitMs: 800 })
         playing(core, 100)
@@ -2798,7 +2799,7 @@ TestCase {
         compare(reports("segment_skip").length, 0)
         apiClient.answerSeek()
         compare(apiClient.last("seekPlayback").args, ["s1", 3650])
-        // Fix 6 (R2 c): the skip is told only once its own seek has worked.
+        // The skip is told only once its own seek has worked.
         compare(reports("segment_skip").length, 0, "not before the skip's own answer")
         compare(playerController.eventsNamed("segment_skip_requested").length, 1)
         compare(core.busyTarget, 3650)
@@ -2846,7 +2847,7 @@ TestCase {
         verify(core.noAnswer, "keeping a place does not start the limit again")
     }
 
-    // resume-seek-4: the end found in the reloaded stream of an answered seek.
+    // The end found in the reloaded stream of an answered seek.
     function test_a_seek_to_the_end_during_the_countdown_lets_the_countdown_run() {
         var core = opened(convertedEpisode())
         playing(core, 25)
@@ -2868,7 +2869,7 @@ TestCase {
         verify(!core.noAnswer)
     }
 
-    // resume-seek-8 and cpp-n4: a refusal that loads an older seek's address, with mpv slow.
+    // A refusal that loads an older seek's address, with mpv slow.
     function autoIntroConverted() {
         return convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 300, end_seconds: 340 }],
                                playback_preferences: { skip_intro_behavior: "auto" } })
@@ -2901,7 +2902,7 @@ TestCase {
         verify(seen.indexOf("starting") < 0, "never Starting: " + JSON.stringify(seen))
     }
 
-    // Correction 5 with resume-seek-8: an older seek's address is not loaded for a playback the
+    // An older seek's address is not loaded for a playback the
     // server has already said failed, and the failure stays shown.
     function test_no_seeks_reload_for_a_playback_the_server_ended() {
         var core = opened(autoIntroConverted())
@@ -2934,7 +2935,7 @@ TestCase {
         compare(playerController.position, 100.5)
     }
 
-    // page-v3: the refused seek's notice goes when the playback fails and when a retry begins.
+    // The refused seek's notice goes when the playback fails and when a retry begins.
     function test_a_refused_seeks_notice_goes_when_the_playback_fails() {
         var core = opened(convertedFilm())
         playing(core, 100)
@@ -2980,7 +2981,7 @@ TestCase {
 
     // ---- the rest ----
 
-    // core-rest-2: a new playback clears "the page asked to stop".
+    // A new playback clears "the page asked to stop".
     function test_a_later_playback_after_stop_here_still_shows_the_next_episode() {
         var core = opened(episode())
         playing(core, 10)
@@ -3005,7 +3006,7 @@ TestCase {
         verify(core.limitTimer.running, "and its minute runs")
     }
 
-    // core-rest-3: the first-tracks read stops with the playback.
+    // The first-tracks read stops with the playback.
     function test_the_first_tracks_read_stops_with_the_playback() {
         var core = opened(convertedFilm(), { firstTracksHlsMs: hour })
         playing(core, 100)
@@ -3026,7 +3027,7 @@ TestCase {
         compare(core.audioTracks.count, 0)
     }
 
-    // core-rest-4: the surface answers as mpv does with no file.
+    // The surface answers as mpv does with no file.
     function test_the_surface_answers_as_mpv_does_without_a_file() {
         var mpv = createTemporaryObject(mpvComponent, host)
         compare(mpv.getProperty("pause"), false, "an option: mpv always says it")
@@ -3050,7 +3051,7 @@ TestCase {
         compare(mpv.getProperty("pause"), false)
     }
 
-    // pw-2 and pw-7: a reread that finds the same tracks touches no row.
+    // A reread that finds the same tracks touches no row.
     function test_a_reread_that_finds_the_same_tracks_touches_no_row() {
         var core = opened(directFilm(), { playerText: fakeText })
         core.mpv.set("track-list", filmTracks)
@@ -3090,7 +3091,7 @@ TestCase {
         compare(core.audioTracks.get(2).label, "ENG • Director")
     }
 
-    // V1: the words of a row are made with its whole list.
+    // The words of a row are made with its whole list.
     function test_a_rows_words_are_made_with_its_whole_list() {
         var core = opened(directFilm(), { playerText: fakeText })
         fakeText.given = []
@@ -3120,7 +3121,7 @@ TestCase {
                "two tracks never read the same: " + core.audioTracks.get(1).words)
     }
 
-    // ---- V2: the stand-in follows the C++ as it now is ----
+    // ---- The stand-in follows the C++ as it now is ----
 
     function test_double_goes_back_to_an_older_seeks_success_with_its_address() {
         begin(convertedFilm())
@@ -3184,7 +3185,7 @@ TestCase {
         compare(playerController.eventsNamed("session_gone").length, 1)
     }
 
-    // V2's last step (C1): a playback found gone while a seek is out puts the clock back.
+    // The stand-in's last step: a playback found gone while a seek is out puts the clock back.
     function test_double_puts_the_clock_back_when_the_playback_is_found_gone_during_a_seek() {
         begin(convertedFilm())
         playerController.updateLocalPosition(100)
@@ -3227,14 +3228,14 @@ TestCase {
         compare(apiClient.last("endSession").args, ["s1", 100.5, 7080, "ended"])
     }
 
-    // ---- mp-5: at the limit the place wanted is kept for "Try again" ----
+    // ---- At the limit the place wanted is kept for "Try again" ----
 
     function test_at_the_limit_the_place_wanted_is_kept_for_try_again() {
         var core = opened(convertedFilm())
         playing(core, 100)
         core.seekTo(3540)
         core.seekTo(4200)
-        core.limitTimer.triggered()                  // 3540 never answers (m7)
+        core.limitTimer.triggered()                  // 3540 never answers
         verify(core.noAnswer)
         compare(core.noAnswerOf, "seeking")
         compare(core.busy, "")
@@ -3273,7 +3274,7 @@ TestCase {
         compare(playerController.position, 500)
     }
 
-    // ---- mp-6: the server's own end is told after the limit ----
+    // ---- The server's own end is told after the limit ----
 
     function test_the_server_ending_the_playback_after_the_limit_is_told_as_stopped() {
         var core = opened(convertedFilm())
@@ -3302,14 +3303,14 @@ TestCase {
         compare(core.ended, "stopped")
     }
 
-    // ---- mp-4, mt-3, mt-4: a place wanted that goes nowhere new is not sent ----
+    // ---- A place wanted that goes nowhere new is not sent ----
 
     function test_a_place_wanted_that_is_the_place_answered_is_not_asked_for_again() {
         var core = opened(convertedFilm())
         playing(core, 100)
         core.seekTo(3540)
         core.seekTo(core.shownTarget + 10)           // Right: 3550 kept
-        core.seekTo(core.shownTarget - 10)           // Left: 3540, the seek out (zz1, m4)
+        core.seekTo(core.shownTarget - 10)           // Left: 3540, the seek out
         compare(core.wantedTarget, 3540)
         apiClient.answerSeek()
         compare(apiClient.sent("seekPlayback"), 1, "no second restart for the place just reached")
@@ -3344,7 +3345,7 @@ TestCase {
         var core = opened(convertedFilm())
         playing(core, 100)
         core.seekTo(3540)
-        core.seekTo(100.5)                           // back to where the picture is (zz2)
+        core.seekTo(100.5)                           // back to where the picture is
         apiClient.failSeek("No.")
         compare(playerController.position, 100.5)
         compare(apiClient.sent("seekPlayback"), 1, "no restart to where the stream already plays")
@@ -3366,7 +3367,7 @@ TestCase {
         compare(core.busy, "seeking")
     }
 
-    // ---- mt-5: a new request of the person's clears the last refusal's notice ----
+    // ---- A new request of the person's clears the last refusal's notice ----
 
     function test_a_new_request_clears_the_last_refusals_notice() {
         var core = opened(convertedFilm({ segments: [{ id: "intro9", segment_type: "intro", start_seconds: 3600, end_seconds: 3650 }] }))
@@ -3374,7 +3375,7 @@ TestCase {
         core.seekTo(3540)
         apiClient.failSeek("No.")
         compare(core.refusedSeekTarget, 3540)
-        core.seekTo(4200)                            // zz3
+        core.seekTo(4200)                            // a new request, elsewhere
         compare(core.busy, "seeking")
         compare(core.ended, "")
         compare(core.refusedSeekTarget, -1, "not told beside the new move")
@@ -3391,7 +3392,7 @@ TestCase {
         compare(core.refusedSeekTarget, -1, "a Skip is a new request too")
     }
 
-    // ---- mt-6: a Skip kept while a seek is out, whose seek is refused (zz12) ----
+    // ---- A Skip kept while a seek is out, whose seek is refused ----
 
     function test_a_kept_skip_whose_seek_out_is_refused_goes_to_the_parts_end() {
         var core = opened(convertedFilm({ segments: [{ id: "intro9", segment_type: "intro", start_seconds: 3600, end_seconds: 3650 }] }))
@@ -3413,7 +3414,7 @@ TestCase {
         compare(playerController.position, 3650.5)
     }
 
-    // zz8: the answer of the seek out, and the place wanted refused inside the call.
+    // The answer of the seek out, and the place wanted refused inside the call.
     function test_the_place_wanted_refused_inside_the_call_after_the_answer() {
         var core = opened(convertedFilm())
         playing(core, 100)
@@ -3434,7 +3435,7 @@ TestCase {
         compare(core.refusedSeekTarget, 4200, "the reload is no new request of the person's")
     }
 
-    // ---- mp-2: the picture follows the logic's place after every call into it ----
+    // ---- The picture follows the logic's place after every call into it ----
 
     function test_a_seek_into_a_part_skipped_by_itself_moves_the_picture_to_its_end() {
         var core = opened(directFilm({ segments: [{ id: "i1", segment_type: "intro", start_seconds: 60, end_seconds: 90 }],
@@ -3442,7 +3443,7 @@ TestCase {
         playing(core, 10)
         core.mpv.clearLog()
         apiClient.clearCalls()
-        core.seekTo(70)                              // the scrubber, inside the intro (m6)
+        core.seekTo(70)                              // the scrubber, inside the intro
         compare(playerController.position, 90, "the logic skipped on by itself")
         compare(core.mpv.sets("time-pos"), [70, 90], "and the picture follows it")
         compare(reports("segment_skip").length, 1)
@@ -3455,7 +3456,7 @@ TestCase {
         var core = opened(directFilm({ duration_seconds: 7080, logical_start_seconds: 4318,
                                        segments: [{ id: "i0", segment_type: "intro", start_seconds: 0, end_seconds: 60 }],
                                        playback_preferences: { skip_intro_behavior: "auto" } }))
-        core.mpv.play(119.97)                        // a file of two minutes, at its end (m5)
+        core.mpv.play(119.97)                        // a file of two minutes, at its end
         core.mpv.reachEnd()
         tick(core)
         compare(playerController.position, 60, "the logic skipped its intro")
@@ -3481,7 +3482,7 @@ TestCase {
         compare(core.mpv.sets("time-pos"), [60])
     }
 
-    // ---- mp-3: a start whose first read is the end ----
+    // ---- A start whose first read is the end ----
 
     function test_a_start_whose_first_read_is_the_end_is_no_longer_starting() {
         var core = opened(episode({ logical_start_seconds: 25,
@@ -3489,7 +3490,7 @@ TestCase {
                                     playback_preferences: { skip_credits_behavior: "auto" } }))
         core.mpv.play(29.97)
         core.mpv.reachEnd()
-        tick(core)                                   // m3
+        tick(core)                                   // the first usable read is the end
         compare(core.busy, "", "the last picture is there")
         verify(!core.limitTimer.running)
         verify(core.countdownTimer.running, "the end is held for the countdown")
@@ -3499,7 +3500,7 @@ TestCase {
         compare(core.busy, "")
     }
 
-    // ---- resume-seek-7: a file under one read, replayed between reads (m2) ----
+    // ---- A file under one read, replayed between reads ----
 
     function test_after_k1_four_watches_that_still_show_the_end_are_the_end() {
         var core = opened(directFilm({ duration_seconds: 7080, logical_start_seconds: 4318 }))
@@ -3519,11 +3520,11 @@ TestCase {
         compare(core.mpv.sets("time-pos"), [0])
     }
 
-    // ---- mt-7: rules no test held ----
+    // ---- Rules no test held ----
 
     function test_a_start_some_seconds_short_of_the_length_with_an_end_read_is_k1() {
         var core = opened(directFilm({ duration_seconds: 30, logical_start_seconds: 25 }))
-        core.mpv.play(19.97)                         // a file of 20 s (M12)
+        core.mpv.play(19.97)                         // a file of 20 s
         core.mpv.reachEnd()
         tick(core)
         verify(!core.finished)
@@ -3533,7 +3534,7 @@ TestCase {
 
     function test_after_k1_the_end_time_of_a_short_file_is_not_fed() {
         var core = opened(directFilm({ duration_seconds: 7080, logical_start_seconds: 4318 }))
-        core.mpv.play(3)                             // K1 on a 3 s file (M15)
+        core.mpv.play(3)                             // K1 on a 3 s file
         core.mpv.reachEnd()
         tick(core)
         core.mpv.set("eof-reached", false)
@@ -3547,7 +3548,7 @@ TestCase {
         begin(directFilm())
         var core = make()
         settle()
-        core.mpv.set("pause", true)                  // the file mpv is leaving (M63)
+        core.mpv.set("pause", true)                  // the file mpv is leaving
         core.mpv.play(10)
         firstRead(core)
         verify(!playerController.paused)
@@ -3566,7 +3567,7 @@ TestCase {
         core.loadCurrentStream("again")
         core.mpv.play(0)
         firstRead(core)
-        compare(count, 1, "a time on the thrown read is told (M03)")
+        compare(count, 1, "a time on the thrown read is told")
         compare(playerController.position, 0)
     }
 
@@ -3629,7 +3630,7 @@ TestCase {
         compare(core.positionTimer.interval, 500)
     }
 
-    // ---- mt-2's note: mpv refuses a seek while it holds no file ----
+    // ---- mpv refuses a seek while it holds no file ----
 
     function test_the_surface_refuses_a_seek_while_it_holds_no_file() {
         var mpv = createTemporaryObject(mpvComponent, host)
@@ -3653,7 +3654,7 @@ TestCase {
 
     // ---- K-A: a kept place belongs to the playback it was pressed for ----
 
-    // rest-1: while the next episode starts the logic holds no playback, so a seek counts from
+    // While the next episode starts the logic holds no playback, so a seek counts from
     // nothing and is not kept.
     function test_a_seek_while_the_next_episode_starts_with_no_playback_is_not_kept() {
         var core = opened(episode())
@@ -3794,7 +3795,7 @@ TestCase {
         compare(core.wantedTarget, -1)
     }
 
-    // A27: a seek kept during "next" is a new request of the person's.
+    // A seek kept during "next" is a new request of the person's.
     function test_a_seek_kept_while_the_next_episode_opens_clears_a_refusals_notice() {
         var core = opened(episode())
         playing(core, 22.5)
@@ -3813,7 +3814,7 @@ TestCase {
 
     // ---- K-B: while a place is kept on a stream the server restarts, the logic is fed nothing ----
 
-    // Fix 6, third pass ((m) again): after the limit of a hung start with a place kept, reads of a
+    // After the limit of a hung start with a place kept, reads of a
     // still picture inside a part that skips by itself ask nothing, and the place goes first.
     function test_a_place_kept_at_a_hung_starts_limit_goes_before_the_logics_own_skip() {
         var info = { segments: [{ id: "i1", segment_type: "intro", start_seconds: 1, end_seconds: 60 }],
@@ -3879,7 +3880,7 @@ TestCase {
 
     // ---- K-C: after the limit a place is kept only while "No answer" shows ----
 
-    // mt3-1 (x1, y3): the hung start's picture comes by itself.
+    // The hung start's picture comes by itself.
     function test_a_place_kept_at_the_limit_goes_when_the_hung_start_comes_by_itself() {
         var core = opened(directFilm())
         core.seekTo(500)
@@ -3916,7 +3917,7 @@ TestCase {
         compare(playerController.position, 3540.5)
     }
 
-    // mt3-2 (x2): the late answer of a hung seek is that seek's answer.
+    // The late answer of a hung seek is that seek's answer.
     function test_the_late_answer_of_a_hung_seek_sends_the_place_kept() {
         var core = opened(convertedFilm())
         playing(core, 100)
@@ -3958,7 +3959,7 @@ TestCase {
         compare(core.refusedSeekTarget, -1, "a place no longer wanted is not told as refused")
     }
 
-    // ---- K-D: a kept place where the clock already is goes nowhere (x5) ----
+    // ---- K-D: a kept place where the clock already is goes nowhere ----
 
     function test_a_kept_place_where_the_clock_already_is_is_not_sent() {
         var core = opened(convertedFilm({ logical_start_seconds: 3540 }))
@@ -3969,7 +3970,7 @@ TestCase {
         compare(apiClient.sent("seekPlayback"), 0, "no restart of the stream for nothing")
         compare(core.wantedTarget, -1)
         compare(core.shownTarget, -1)
-        // Fix 6 (m): the read that found the picture there fed nothing, as a place was kept.
+        // The read that found the picture there fed nothing, as a place was kept.
         compare(playerController.position, 3540)
         playTo(core, 1)
         compare(playerController.position, 3541)
@@ -3987,7 +3988,8 @@ TestCase {
         compare(playerController.position, 300.4)
     }
 
-    // ---- mp-2's threshold (A29) and the watch of an answered seek's picture (A18) ----
+    // ---- How far the logic's place lies before the picture follows it, and the watch of an
+    // answered seek's picture ----
 
     function test_a_seek_a_second_before_a_parts_end_skipped_by_itself_moves_the_picture() {
         var core = opened(directFilm({ segments: [{ id: "i1", segment_type: "intro", start_seconds: 60, end_seconds: 90 }],
@@ -4016,7 +4018,7 @@ TestCase {
         compare(core.busy, "", "and the busy state goes at a watch")
     }
 
-    // ---- T-A: both timers count afresh from a load (mt3-4, x4, x15) ----
+    // ---- T-A: both timers count afresh from a load ----
 
     function test_after_a_load_the_first_watch_and_read_wait_their_periods() {
         begin(directFilm())
@@ -4043,7 +4045,7 @@ TestCase {
         }
     }
 
-    // x15: mpv carries out the reload's commands a moment after the thrown-away read.
+    // mpv carries out the reload's commands a moment after the thrown-away read.
     function test_an_old_streams_end_just_after_the_thrown_read_is_not_the_films() {
         var core = opened(convertedEpisode({ up_next: {} }))
         playing(core, 10)
@@ -4236,7 +4238,7 @@ TestCase {
         compare(core.ended, "finished", "never No answer over a film that has ended")
     }
 
-    // ---- The rules no test held (N09, N10, N12, N16, N17, N18, N21, N22) ----
+    // ---- More rules no test held ----
 
     function test_only_the_newest_seeks_late_answer_of_a_hung_run_sends_the_place_kept() {
         var core = opened(convertedFilm({ segments: [{ id: "c1", segment_type: "credits", start_seconds: 3500, end_seconds: 3600 }],
@@ -4327,14 +4329,14 @@ TestCase {
         apiClient.answerSeek()
         compare(apiClient.last("seekPlayback").args, ["s1", 3600])
         compare(playerController.eventsNamed("segment_skip_requested").length, 1, "sent as a skip")
-        // Fix 6 (R2 c): told once the skip's own seek has worked.
+        // Told once the skip's own seek has worked.
         compare(reports("segment_skip").length, 0)
         apiClient.answerSeek()
         compare(reports("segment_skip").length, 1)
         core.destroy()
         settle()
 
-        // Fix 6, third pass ((m) again): the recap is skipped by the person while the film opens
+        // The recap is skipped by the person while the film opens
         // and the start hangs; after the limit, reads of a still picture inside the intro (which
         // skips by itself) ask nothing, and the Skip goes first, as a skip, when the picture comes.
         init()
@@ -4368,8 +4370,8 @@ TestCase {
     }
 
     // =====================================================================================
-    // Fix 6 (R1 and R2): a part skipped by itself on a stream the server restarts, and a skip
-    // the server refuses.
+    // A part skipped by itself on a stream the server restarts (R1), and a skip the server
+    // refuses (R2).
     // =====================================================================================
 
     function seekPlaces() { return apiClient.named("seekPlayback").map(function(call) { return call.args[1] }) }
@@ -4432,7 +4434,7 @@ TestCase {
         compare(playerController.position, 8.5)
     }
 
-    // R2 (a, c): "Skip intro" refused on a converted film, then pressed again.
+    // R2: "Skip intro" refused on a converted film, then pressed again.
     function test_r2_a_refused_skip_is_offered_again_and_told_only_when_it_happens() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
         playing(core, 3.5)
@@ -4462,7 +4464,7 @@ TestCase {
         compare(playerController.position, 8.5)
     }
 
-    // R2 (a, b): a part skipped by itself at a fed time and refused is offered, never asked again.
+    // R2: a part skipped by itself at a fed time and refused is offered, never asked again.
     function test_r2_a_part_skipped_by_itself_and_refused_is_not_asked_again() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
                                           playback_preferences: { skip_intro_behavior: "auto" } }))
@@ -4485,7 +4487,7 @@ TestCase {
         compare(core.busy, "")
     }
 
-    // R2 (b, c): refused inside the call itself, the logic's own skip does not loop and is not told.
+    // R2: refused inside the call itself, the logic's own skip does not loop and is not told.
     function test_r2_a_part_skipped_by_itself_refused_inside_the_call() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }],
                                           playback_preferences: { skip_intro_behavior: "auto" } }))
@@ -4502,7 +4504,7 @@ TestCase {
         compare(seekPlaces(), [8], "not asked again at the next fed time")
     }
 
-    // R1 and R2 (c): a film the player seeks itself is unchanged; this passed before the change too.
+    // R1 and R2: a film the player seeks itself is unchanged.
     function test_r1_a_film_the_player_seeks_itself_still_skips_inside_the_start() {
         begin(autoIntroFilm())
         compare(playerController.position, 340, "the skip inside the start moves the start")
@@ -4514,7 +4516,7 @@ TestCase {
         compare(core.mpv.sets("start"), ["340"])
     }
 
-    // R2 (d): a skip overtaken by another seek is no longer waited for.
+    // R2: a skip overtaken by another seek is no longer waited for.
     function test_r2_a_skip_overtaken_by_another_seek_is_not_told() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
         playing(core, 3.5)
@@ -4540,7 +4542,8 @@ TestCase {
     }
 
     // =====================================================================================
-    // Fix 6, second pass: (g) to (n).
+    // A place kept while a converted start waits, refusals of the logic's own skip, and runs of
+    // parts that skip by themselves.
     // =====================================================================================
 
     // A converted film started at 4, inside an intro from 3 to 8 that skips by itself.
@@ -4554,7 +4557,7 @@ TestCase {
                                playback_preferences: { skip_intro_behavior: "auto" } })
     }
 
-    // (m): a place scrubbed during "Starting…" goes first, and the logic's own skip never goes.
+    // A place scrubbed during "Starting…" goes first, and the logic's own skip never goes.
     function test_m_a_place_kept_while_a_converted_start_waits_goes_before_the_logics_own_skip() {
         begin(autoIntroStart())
         var core = make()
@@ -4582,7 +4585,7 @@ TestCase {
         compare(playerController.eventsNamed("segment_skip_requested").length, 0)
     }
 
-    // (m) and R1: a place kept inside the part goes, and the logic skips on from it at once.
+    // R1: a place kept inside the part goes, and the logic skips on from it at once.
     function test_m_a_place_kept_inside_the_part_seeks_there_and_on_to_its_end() {
         begin(autoIntroStart())
         var core = make()
@@ -4611,7 +4614,7 @@ TestCase {
         compare(playerController.position, 8.5)
     }
 
-    // (m): Skip pressed during "Starting…" goes when the picture is there, with one seek.
+    // Skip pressed during "Starting…" goes when the picture is there, with one seek.
     function test_m_skip_pressed_while_a_converted_start_waits_sends_one_seek() {
         begin(autoIntroStart())
         var core = make()
@@ -4638,7 +4641,7 @@ TestCase {
         compare(seekPlaces(), [8])
     }
 
-    // (m): with nothing kept, the logic skips at the first fed read, as before.
+    // With nothing kept, the logic skips at the first fed read, as before.
     function test_m_with_nothing_kept_the_logic_skips_at_the_first_fed_read() {
         begin(autoIntroStart())
         var core = make()
@@ -4651,7 +4654,7 @@ TestCase {
         compare(core.busyTarget, 8)
     }
 
-    // (n), group 3 as strict as the page: the logic's own skip refused at a fed time.
+    // As strict as the page: the logic's own skip refused at a fed time.
     function test_n_a_part_skipped_by_itself_and_refused_stays_paused_and_offers_its_button() {
         var core = opened(autoIntroFilm38())
         playing(core, 2)
@@ -4691,7 +4694,7 @@ TestCase {
         compare(reports("segment_skip")[0].args[5].segmentType, "intro")
     }
 
-    // (k): refused inside the call, the button shows at once, though the active part is the same.
+    // Refused inside the call, the button shows at once, though the active part is the same.
     function test_k_a_skip_refused_inside_the_call_shows_its_button() {
         var core = opened(autoIntroFilm38())
         playing(core, 2)
@@ -4703,7 +4706,7 @@ TestCase {
         compare(playerController.activeSkipLabel, "Skip Intro")
     }
 
-    // (g), (i): two parts in a row that skip by themselves go with one seek, reported after it.
+    // Two parts in a row that skip by themselves go with one seek, reported after it.
     function test_g_two_parts_in_a_row_skipped_by_themselves_go_with_one_seek() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 },
                                                      { id: "recap1", segment_type: "recap", start_seconds: 8, end_seconds: 15 }],
@@ -4738,7 +4741,7 @@ TestCase {
         compare(seekPlaces(), [15])
     }
 
-    // (l): "Try again" gives the server a fresh try at a skip it refused.
+    // "Try again" gives the server a fresh try at a skip it refused.
     function test_l_try_again_tries_a_refused_skip_again() {
         var core = opened(autoIntroFilm38())
         playing(core, 2)
@@ -4766,7 +4769,7 @@ TestCase {
         compare(core.busy, "seeking")
     }
 
-    // (h), group 5 remade: skip to 8, a seek to 20, a seek to 8 again, success at 8: no report.
+    // Skip to 8, a seek to 20, a seek to 8 again, success at 8: no report.
     // Two seeks of the person's are out at once on the page only after the limit.
     function test_h_a_skip_overtaken_by_a_seek_to_its_own_place_is_not_told() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
@@ -4790,10 +4793,11 @@ TestCase {
     }
 
     // =====================================================================================
-    // Fix 6, third pass: (j) again, (o), (q), and how a run stops.
+    // Skips whose own seek never succeeded or was overtaken, refusals at a start, "Try again"
+    // during a skip's seek, and how a run stops.
     // =====================================================================================
 
-    // (j) again: back into a part that skips by itself from further on; the seek there and the
+    // Back into a part that skips by itself from further on; the seek there and the
     // logic's skip on from it are both refused.
     function test_j_a_skip_whose_own_seek_never_succeeded_is_not_told_wherever_the_clock_is() {
         var core = opened(autoIntroFilm38())
@@ -4823,7 +4827,7 @@ TestCase {
         compare(reports("segment_skip").length, 0)
     }
 
-    // (j) again: Skip, then the person's seeks to 20 and 30 (three seeks out at once, which the
+    // Skip, then the person's seeks to 20 and 30 (three seeks out at once, which the
     // page allows only after limits); 20 succeeds as an older seek, 30 is refused.
     function test_j_a_skip_is_not_told_when_another_older_seek_succeeded() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))
@@ -4849,7 +4853,7 @@ TestCase {
         compare(playerController.activeSkipLabel, "Skip Intro")
     }
 
-    // (j) again: an overtaken skip whose own seek succeeded as an older one happened, though the
+    // An overtaken skip whose own seek succeeded as an older one happened, though the
     // newer seek is refused. Its part stays marked; the person's seek overtook it, so it is not
     // told, as it would not be had the newer seek succeeded.
     function test_j_an_overtaken_skip_whose_own_seek_succeeded_stays_marked_and_is_not_told() {
@@ -4877,7 +4881,7 @@ TestCase {
         compare(reports("segment_skip").length, 0)
     }
 
-    // (g): a run stops before the next part when that part is offered as a button.
+    // A run stops before the next part when that part is offered as a button.
     function test_g_a_run_stops_before_a_part_offered_as_a_button() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 },
                                                      { id: "recap1", segment_type: "recap", start_seconds: 8, end_seconds: 15 }],
@@ -4902,7 +4906,7 @@ TestCase {
         compare(seekPlaces(), [8])
     }
 
-    // (g): a run stops before a part whose skip was refused.
+    // A run stops before a part whose skip was refused.
     function test_g_a_run_stops_before_a_refused_part() {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 },
                                                      { id: "recap1", segment_type: "recap", start_seconds: 8, end_seconds: 15 }],
@@ -4935,7 +4939,7 @@ TestCase {
         compare(playerController.activeSkipLabel, "Skip Recap")
     }
 
-    // (o): a place kept on a converted start inside a part that skips by itself goes, and is
+    // A place kept on a converted start inside a part that skips by itself goes, and is
     // refused: nothing is asked inside the refusal, and the part skips at the next fed time.
     function test_o_a_refusal_on_a_start_inside_a_part_skipped_by_itself_asks_nothing_inside_it() {
         begin(autoIntroStart())
@@ -4964,7 +4968,7 @@ TestCase {
         compare(reports("segment_skip")[0].args[1], 8)
     }
 
-    // (q): "Try again" during a skip's seek; the new playback, started inside the part, skips it.
+    // "Try again" during a skip's seek; the new playback, started inside the part, skips it.
     function test_q_try_again_during_a_skips_seek_lets_the_new_playback_skip_the_part() {
         var core = opened(autoIntroFilm38())
         playing(core, 2)
@@ -4992,7 +4996,7 @@ TestCase {
         compare(core.busy, "seeking")
     }
 
-    // (q), F3: the same "Try again", and then the new playback's skip succeeds. The old run went
+    // The same "Try again", and then the new playback's skip succeeds. The old run went
     // with the old playback, so only the new one is told: exactly one report.
     function test_q_try_again_during_a_skips_seek_then_the_new_skip_is_told_once() {
         var core = opened(autoIntroFilm38())
@@ -5015,7 +5019,7 @@ TestCase {
         compare(reports("segment_skip")[0].args[0], "s2")
     }
 
-    // (p), F4: the poll says the playback ended, or failed, while a skip's seek is out; then the
+    // The poll says the playback ended, or failed, while a skip's seek is out; then the
     // answer comes. The server is done with the playback, so no "segment_skip" report goes.
     function skipAnsweredAfterThePollSays(state) {
         var core = opened(convertedFilm({ segments: [{ id: "intro1", segment_type: "intro", start_seconds: 3, end_seconds: 8 }] }))

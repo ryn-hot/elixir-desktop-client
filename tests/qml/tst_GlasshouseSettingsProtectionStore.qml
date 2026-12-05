@@ -675,7 +675,7 @@ TestCase {
         var store = loadedStore()
         var torrentCode = "torrent_reachability_no_forwarded_port"
         function torrent() { return store.checks.get(store.checks.indexOfKey(torrentCode)) }
-        // the built-in VPN: the server warns that it gives no port (fixtures S04 warp.json)
+        // the built-in VPN: the server warns that it gives no port
         apiClient.take({ status: warp("protected") })
         compare(torrent().title, "Incoming connections for torrents")
         compare(torrent().resultWords, "No port")
@@ -1303,7 +1303,7 @@ TestCase {
     function test_a_switch_reads_only_the_answer_about_its_own_vpn() {
         var store = loadedStore({ status: wireguard("protected") })
         verify(store.useVpn(ovpnId))
-        // another switch's answer (the classic screen's, say) lands meanwhile
+        // another switch's answer (one asked for elsewhere, say) lands meanwhile
         apiClient.serverSays({ switchResult: applied("cloudflare-warp") })
         verify(!store.switching.done)
         compare(store.switching.error, "The VPN was not changed.")

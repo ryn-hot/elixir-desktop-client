@@ -21,6 +21,8 @@ TestCase {
     id: testCase
     name: "GlasshouseDetails"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
     Support.DetailsClient {
@@ -83,10 +85,10 @@ TestCase {
         Item {
             property StackView stackView: null
             readonly property var detailsPage: stackView ? stackView.detailsPage : undefined
-            // What a classic page such as AcquisitionView opens for a title: the stack's details
-            // page when it has one, else the classic page beside it.
+            // What a page such as Downloads opens for a title: the stack's details page when it
+            // has one, else the rebuilt page, as Downloads and Find & Add fall back to it.
             readonly property var opens: stackView.detailsPage !== undefined
-                                         ? stackView.detailsPage : Qt.resolvedUrl("../../src/qml/views/DetailsView.qml")
+                                         ? stackView.detailsPage : Qt.resolvedUrl("../../src/qml/glasshouse/details/DetailsPage.qml")
         }
     }
     // Stand-ins for the pages a row opens.
@@ -113,7 +115,7 @@ TestCase {
         return {
             id: filmId, title: "Quiet Orbit", type: "movie", year: 2022, runtime_seconds: 7080,
             description: "A lone engineer keeps a station turning.", genres: ["Drama", "Science fiction"],
-            poster_url: "", banner_url: null, backdrop_url: "qrc:/icons/play.svg",
+            poster_url: "", banner_url: null, backdrop_url: standInPicture,
             lifecycle: { trackedByManager: false, canStopTracking: false, blockedEpisodeCount: 0, canRestoreBlockedEpisodes: false },
             files: [{ id: "file-1", path: "/srv/media/Movies/Quiet Orbit (2022)/Quiet Orbit (2022).mkv",
                       container: "mkv", video_codec: "h264", audio_codec: "eac3", tracks: [] }]
@@ -123,7 +125,7 @@ TestCase {
         return {
             id: seriesId, title: "Paper Lanterns", type: "series", year: 2021, runtime_seconds: null,
             description: "Three siblings inherit a failing lantern workshop.", genres: ["Drama", "Family"],
-            poster_url: "", banner_url: null, backdrop_url: "qrc:/icons/play.svg",
+            poster_url: "", banner_url: null, backdrop_url: standInPicture,
             lifecycle: { trackedByManager: false, canStopTracking: false, blockedEpisodeCount: 0, canRestoreBlockedEpisodes: false },
             files: []
         }
@@ -314,7 +316,7 @@ TestCase {
         var page = openSeries()
         compare(page.objectName, "detailsView")
         compare(page.seeThrough, true)
-        compare(page.backdropSource, "qrc:/icons/play.svg")
+        compare(page.backdropSource, standInPicture)
         compare(page.toolbarTint, 0.22)
         verify(page.frame === standInFrame)
         compare(page.backdropShift, 0)
@@ -696,8 +698,7 @@ TestCase {
         compare(apiClient.last("fetchMediaDetails").args, [filmId])
     }
 
-    // AcquisitionView opens a title on its own stack, so on the new look's stacks it opens this
-    // page, and on the classic frame's plain stack still the classic one.
+    // A page opens a title on its own stack: on a place's stack that is the rebuilt page.
     function test_17_a_page_in_a_destination_stack_opens_the_new_page() {
         var stack = createTemporaryObject(destinationComponent, host, { destination: "movies" })
         verify(stack !== null)
@@ -710,15 +711,6 @@ TestCase {
         compare(page.objectName, "detailsView")
         compare(page.mediaId, filmId)
         compare(apiClient.last("fetchMediaDetails").args, [filmId])
-    }
-
-    function test_17b_a_page_on_a_plain_stack_opens_the_classic_page() {
-        var stack = createTemporaryObject(stackComponent, host)
-        verify(stack !== null)
-        var reader = stack.push(readerComponent, { stackView: stack }, StackView.Immediate)
-        verify(reader !== null)
-        verify(reader.detailsPage === undefined)
-        verify(String(reader.opens).endsWith("/src/qml/views/DetailsView.qml"))
     }
 
     // ---- the seasons ----

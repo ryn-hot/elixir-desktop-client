@@ -440,7 +440,7 @@ TestCase {
         verify(findAll(reached, "keyboardRing").some(function(one) { return one.visible }), "a Tab press shows it")
     }
 
-    // find-v2-3: a list with no rows has nothing to show the keyboard, so Tab passes it by. One
+    // A list with no rows has nothing to show the keyboard, so Tab passes it by. One
     // that loses its rows while it holds the keyboard keeps it, without a warning, until it goes.
     function test_a_list_with_no_rows_is_not_a_tab_stop() {
         failOnWarning(/activeFocusOnTab/)

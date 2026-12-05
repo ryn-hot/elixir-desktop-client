@@ -9,7 +9,7 @@ import "support" as Support
 // objects by their context names, as in the app: here they are this test's own properties of the
 // same names. The two new signals of the client come queued (client.deliver()). What is held:
 // the page takes what the frame hands it; whole roads from the first key to the app opening, by
-// mouse and by keyboard; the same requests as today's screen (ConnectServerView.qml) for the same
+// mouse and by keyboard; the same requests as the classic screen made (ConnectServerView.qml, now gone) for the same
 // actions; a sign-in that appears by itself opens the app, once; a kept sign-in that got no
 // answer is kept; the page going leaves nothing secret and no timer running; the hills run under
 // the window's buttons while the card keeps clear of them. No QML warning of any kind is allowed.
@@ -65,7 +65,7 @@ TestCase {
     readonly property string home: "http://192.0.2.10:44301"
     readonly property string studio: "http://198.51.100.7:44301"
     readonly property string sam: "sam@example.test"
-    readonly property string setupUrl: String(Qt.resolvedUrl("../../src/qml/views/InitialHomeView.qml"))
+    readonly property string setupUrl: String(Qt.resolvedUrl("../../src/qml/glasshouse/addons/FirstStartPage.qml"))
     property var client: null
     property var session: null
     property var discovery: null
@@ -223,7 +223,7 @@ TestCase {
     function opensTheApp(from) {
         compare(after(from), ["apiClient.fetchLibrary", "stackView.clear", "stackView.push"])
         var push = stack.log[stack.log.length - 1]
-        compare(push.args[0], setupUrl, "the first-run page, as today")
+        compare(push.args[0], setupUrl, "the rebuilt first start, for a stack without a frame")
         compare(push.args[1], true, "handed the stack")
     }
     // Every visible text in the page.
@@ -709,7 +709,7 @@ TestCase {
         compare(client.called("fetchLibrary"), 1, "opened once")
     }
     // A press that gave up takes its own road: its key alone, before the session check, does not
-    // open the app (the page's guard, T-3).
+    // open the app (the page's guard).
     function test_a_press_that_gave_up_opens_nothing_on_its_key_alone() {
         make()
         typeInto("connectAccountPassword", "lanterns")
@@ -760,7 +760,7 @@ TestCase {
     }
 
     // A press made while the frame's renewal of the kept sign-in is out is held; the renewal
-    // signs the person in, the press is dropped and the frame opens the app (R-2).
+    // signs the person in, the press is dropped and the frame opens the app.
     function test_a_press_under_a_renewal_that_signs_in_is_dropped() {
         make({ baseUrl: home, email: sam, kept: [home] }, function() { client.restoreSession() })
         verify(client.restoreUnanswered())
@@ -823,16 +823,16 @@ TestCase {
         wait(0)
     }
 
-    // ---- the same requests as today's screen ----
+    // ---- the same requests as the classic screen made ----
 
-    // What views/ConnectServerView.qml calls, and what the page calls for the same action:
+    // What views/ConnectServerView.qml called, and what the page calls for the same action:
     //   sign in          43  apiClient.login(sessionManager.email, password)        signIn(email, password): the same request
     //                    312 sessionManager.email written at every key             written once, when sent (S7)
     //   create account   49  apiClient.signup(sessionManager.email, password)       createAccount(email, password): the same request
     //   reset, step one  751 apiClient.startPasswordReset(email)                    askPasswordReset(email): the same request
     //   reset, step two  769 apiClient.completePasswordReset(token, newPassword)    finishPasswordReset(code, newPassword): the same
     //                        (the token filled into a field)                       (the code kept out of sight, S11)
-    //   signed in        614 fetchLibrary, 616 stackView.clear, 617 push InitialHomeView    the same, in that order (S5)
+    //   signed in        614 fetchLibrary, 616 stackView.clear, 617 push the first start (FirstStartPage.qml for a stack without a frame)    the same, in that order (S5)
     //   change server    252 sessionManager.baseUrl at every key                   baseUrl once, at Continue, after a
     //                        (+ selectedServerId "")                               GET /health of it (S1); a row is
     //                    537/576 a row's "Use": baseUrl, selectedServerId,          taken as it is; selectedServerId as
@@ -912,7 +912,7 @@ TestCase {
         compare(savedOf("selectedServerId").length, 0)
         compare(savedOf("networkType").length, 0)
         compare(client.called("restoreSession"), 0, "no sign-in kept for that server: nothing more")
-        // signed in: today's three calls, in order
+        // signed in: the classic screen's three calls, in order
         settle()
         typeInto("connectAccountPassword", "lanterns")
         keyClick(Qt.Key_Return)

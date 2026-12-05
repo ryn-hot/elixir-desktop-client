@@ -88,7 +88,7 @@ TestCase {
                 { id: "2", label: "FR", language: "fr", title: "", selected: false }]
     }
 
-    // (a) to (d): lists and maps come out as the C++ hands them out.
+    // Lists and maps come out as the C++ hands them out.
     function test_lists_are_the_cpp_kind() {
         make()
         playing({ trackPreferences: { audio: { trackId: "1", language: "en", title: "Main" } } })

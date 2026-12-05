@@ -7,7 +7,7 @@ import "../Plain.js" as Plain
 // much of the show to get, and the plain sender of the add.
 //
 // The page calls open() with the result's kind, the result itself, the add-on that downloads
-// and the add-ons offered, as the classic page opens its dialog. The store keeps copies of what
+// and the add-ons offered, as the classic page opened its dialog. The store keeps copies of what
 // it is handed: a value from a client's property reads the client's next answer. The list of
 // seasons and episodes is asked for then, under the store's own ticket, and again only through
 // reload() ("Try again") or setSource() ("Downloads through"), one at a time: while a list is
@@ -26,7 +26,7 @@ import "../Plain.js" as Plain
 // The add is plain: the page runs it inside the blue button's Ask, and hands the Ask's end back.
 //     Glasshouse.Ask { id: adding; failWords: store.addFailWords; onFinished: function(ok, result) { store.addEnded(ok, result) } }
 //     adding.run(function() { store.add() })
-// It sends exactly what the classic dialog sends for the same choice. When it worked the store
+// It sends exactly what the classic dialog sent for the same choice. When it worked the store
 // says `added(rowKey, intentId, words)` and closes the sheet.
 //
 // Nothing is asked while `active` is false; what was asked meanwhile is owed until it is true.
@@ -472,7 +472,7 @@ Item {
         }
         return count
     }
-    // The season an anime's name points to, as the classic dialog reads it.
+    // The season an anime's name points to, as the classic dialog read it.
     function seasonInName() {
         if (kindKey(kind) !== "anime") {
             return 0
@@ -495,7 +495,7 @@ Item {
         }
         return 0
     }
-    // An anime's season as today; else the first numbered season, as the list starts with the
+    // An anime's season as the classic dialog chose it; else the first numbered season, as the list starts with the
     // specials where it has them.
     function defaultSeason(list) {
         if (list.length === 0) {
@@ -517,7 +517,7 @@ Item {
         }
         return list[0].number
     }
-    // One season first when there is more than one, as the classic dialog chooses; else the
+    // One season first when there is more than one, as the classic dialog chose; else the
     // whole show.
     function defaultHow(list, allowed) {
         if (allowed.indexOf("season") >= 0) {
@@ -714,7 +714,7 @@ Item {
         return true
     }
 
-    // ---- a run of episodes, read as the classic dialog reads it ----
+    // ---- a run of episodes, read as the classic dialog read it ----
 
     function parseEpisode(value) {
         var given = text(value).trim().toUpperCase()
@@ -826,7 +826,7 @@ Item {
         return out
     }
 
-    // The scope the add sends for the choice now, as the classic dialog builds it. The server
+    // The scope the add sends for the choice now, as the classic dialog built it. The server
     // takes a run's episodes by their keys, but writes what Downloads says was asked for
     // ("S02E03-S02E06 requested") from its season and bounds: so a run sends the season it is in
     // and the lowest and highest episodes found, never the numbers typed or the season shown. A

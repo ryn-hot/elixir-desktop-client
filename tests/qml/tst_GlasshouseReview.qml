@@ -48,7 +48,7 @@ TestCase {
     Component { id: pageComponent; Downloads.ReviewPage { askLimit: 3000; loadLimit: 3000 } }
     Component { id: overComponent; Item { objectName: "overPage" } }
 
-    // ---- the sample server's shapes (S07), as the store's own test has them ----
+    // ---- the sample server's shapes, as the store's own test has them ----
 
     readonly property string ironId: "e47370d8-16b8-5542-ab99-b0d8d6deb07f"
     readonly property string almanacId: "9089b3ea-c5bb-5c45-9666-adabb6df8ca9"
@@ -780,7 +780,7 @@ TestCase {
         var sheet = thePane.confirmSheet
         tryCompare(sheet, "opened", true)
         compare(sheet.title, "Keep waiting for Iron Meadow?")
-        // Approve lets the other waiting copies go: the question says so (V9).
+        // Approve lets the other waiting copies go: the question says so.
         compare(sheet.message, "The download stays as it is and Elixir goes on with it. Other copies that wait for the same film are let go. This cannot be undone.")
         compare(sheet.cancelText, "Not yet")
         compare(sheet.confirmText, "Keep waiting")
@@ -1238,7 +1238,7 @@ TestCase {
         tryVerify(function() { return shown(page, "reviewWayPicker") }, 1000)
     }
 
-    // ---- a question belongs to its download (V6) ----
+    // ---- a question belongs to its download ----
 
     function test_33_a_question_closes_when_another_download_is_chosen() {
         var page = openAlmanac()
@@ -1294,7 +1294,7 @@ TestCase {
         compare(apiClient.last("rejectAcquisitionRelease").args[0], ironId)
     }
 
-    // ---- the keyboard in a narrow window (V7) ----
+    // ---- the keyboard in a narrow window ----
 
     function test_34_up_and_down_in_a_narrow_window_only_move_the_lit_row() {
         var page = makePage()
@@ -1327,7 +1327,7 @@ TestCase {
         tryVerify(function() { return waitRow(page, ironId).activeFocus }, 1000)
     }
 
-    // ---- a detail that no longer waits (V8, V53) ----
+    // ---- a detail that no longer waits ----
 
     function test_35_a_detail_that_says_it_no_longer_waits() {
         var page = openPage()
@@ -1362,7 +1362,7 @@ TestCase {
         tryVerify(function() { return find(page, "reviewListScroll").visible }, 1000)
     }
 
-    // ---- "Check again" locks the decisions (V10) ----
+    // ---- "Check again" locks the decisions ----
 
     function test_36_check_again_locks_the_decisions_until_it_answers() {
         var page = openAlmanac()
@@ -1385,7 +1385,7 @@ TestCase {
         verify(find(fileRow(page, thawFile), "reviewFileUse").enabled)
     }
 
-    // ---- the foot at every width (V11) ----
+    // ---- the foot at every width ----
 
     function rectIn(item, root) {
         var at = item.mapToItem(root, 0, 0)
@@ -1446,7 +1446,7 @@ TestCase {
         }
     }
 
-    // ---- a file given to several episodes (V12, V42) ----
+    // ---- a file given to several episodes ----
 
     function test_38_a_file_given_to_two_episodes_says_so_and_one_can_be_taken_away() {
         var page = openAlmanac()
@@ -1469,7 +1469,7 @@ TestCase {
         compare(decisionCalls().length, 0)
     }
 
-    // ---- decided just now (V36) ----
+    // ---- decided just now ----
 
     function test_39_what_was_decided_can_be_seen_again_read_only() {
         var page = openAlmanac()
@@ -1527,7 +1527,7 @@ TestCase {
         verify(find(page, "reviewListEmpty").mapToItem(page, 0, 0).y < row.mapToItem(page, 0, 0).y)
     }
 
-    // ---- the opener's download in a long list (V44) ----
+    // ---- the opener's download in a long list ----
 
     function test_41_the_opener_s_download_is_scrolled_into_view() {
         var list = []
@@ -1550,7 +1550,7 @@ TestCase {
         }, 2000)
     }
 
-    // ---- "Look inside" says to check again (V46) ----
+    // ---- "Look inside" says to check again ----
 
     function test_42_after_look_inside_the_pane_says_to_check_again() {
         var bare = almanacDetail()
@@ -1626,7 +1626,7 @@ TestCase {
         compare(find(page, "reviewMore").items[0].text, "Look inside the download again")
     }
 
-    // ---- the way's help (V47) ----
+    // ---- the way's help ----
 
     function test_43_the_way_s_help_words_come_from_the_store() {
         var page = openAlmanac(bothWays(almanacPack()))
@@ -1634,7 +1634,7 @@ TestCase {
         compare(find(page, "reviewWayRow").help, page.store.wayHelpWords)
     }
 
-    // ---- busy belongs to the download it was pressed for (V74) ----
+    // ---- busy belongs to the download it was pressed for ----
 
     function test_44_busy_ends_with_the_answer_and_never_shows_on_the_next() {
         apiClient.followUps = true
@@ -1701,7 +1701,7 @@ TestCase {
         verify(!thePane.busy)
     }
 
-    // ---- a press that worked whose follow-up list failed (V80) ----
+    // ---- a press that worked whose follow-up list failed ----
 
     function test_46_a_decision_whose_list_afterwards_failed_still_worked() {
         apiClient.followUps = true
@@ -1720,7 +1720,7 @@ TestCase {
         compare(toastsSaying("The list may be out of date."), 1)
     }
 
-    // ---- a failed decision is forgotten (V52, the pane's half) ----
+    // ---- a failed decision is forgotten (the pane's half) ----
 
     function test_47_a_failed_decision_is_not_said_when_another_answers_it() {
         var page = openAlmanac()
@@ -1734,7 +1734,7 @@ TestCase {
         verify(hiddenOrNotBuilt(page, "reviewFootWords"))
     }
 
-    // ---- "+1 more episode" beside the file's facts (W21) ----
+    // ---- "+1 more episode" beside the file's facts ----
 
     function checkFileRow(page, row, width) {
         var parts = ["reviewFileName", "reviewFileMeta", "reviewFileUnsure", "reviewFileSuggested", "reviewFileMore", "reviewFilePicker"]
@@ -1775,7 +1775,7 @@ TestCase {
         }
     }
 
-    // ---- no "Try again" once it no longer waits (W22) ----
+    // ---- no "Try again" once it no longer waits ----
 
     function test_49_no_try_again_once_it_left_or_no_longer_waits() {
         // The main button's failure.
@@ -1827,7 +1827,7 @@ TestCase {
         compare(apiClient.sent("inspectAcquisitionRelease"), 1)
     }
 
-    // ---- the narrow window after the last decision (W23) ----
+    // ---- the narrow window after the last decision ----
 
     function test_50_a_narrow_window_stays_on_the_list_after_the_last_decision() {
         var page = makePage({ releaseId: almanacId })
@@ -1854,7 +1854,7 @@ TestCase {
         verify(!pane(page).visible)
     }
 
-    // ---- "Change…" only when it can do something (W24) ----
+    // ---- "Change…" only when it can do something ----
 
     function test_51_change_only_where_it_can_do_something() {
         // A film with one file: nothing to change to.
@@ -1880,7 +1880,7 @@ TestCase {
         compare(find(addRow(page, octoberTarget), "reviewAddChange").labels, ["No file"])
     }
 
-    // ---- a ticket cancelled by sign-out says nothing (W26) ----
+    // ---- a ticket cancelled by sign-out says nothing ----
 
     function test_52_lists_cut_by_signing_out_say_nothing() {
         apiClient.followUps = true
@@ -1898,7 +1898,7 @@ TestCase {
         compare(toastsSaying("The list may be out of date."), 0)
     }
 
-    // ---- the stale words after "Look inside" (W38) ----
+    // ---- the stale words after "Look inside" ----
 
     function test_53_the_stale_words_fit_every_press() {
         apiClient.followUps = true
@@ -1912,7 +1912,7 @@ TestCase {
         compare(standInFrame.lastToast().detail, "It worked, but the list could not be fetched again.")
     }
 
-    // ---- back to the list when the chosen one left (W28) ----
+    // ---- back to the list when the chosen one left ----
 
     function test_54_back_to_the_list_gives_the_keyboard_to_a_shown_row() {
         var page = openPage()

@@ -48,34 +48,83 @@ cmake -S . -B build-coverage -DBUILD_TESTING=ON -DELIXIR_ENABLE_CLIENT_COVERAGE=
 cmake --build build-coverage --target elixir-client-coverage
 ```
 
-## Two looks
+## The look
 
-The app has two looks while its screens are being rebuilt, and a switch between them that is
-remembered between runs (the new look when nothing is stored):
+The app has one look, Glasshouse. Its frame is `src/qml/glasshouse/Frame.qml`, a frosted sidebar
+and toolbar around the pages. Each sidebar destination has its own page stack, kept when you
+leave it. The files beside it (`Tokens`, `Glass`, `Icon`, `NavItem` and the rest) are the
+approved design's building blocks, for the frame and for the rebuilt screens.
 
-- **The classic look** is the frame the app has always had: `src/qml/ClassicFrame.qml`, with
-  `components/Sidebar.qml` and `components/TopBar.qml`.
-- **The Glasshouse look** is the new frame: `src/qml/glasshouse/Frame.qml`, a frosted sidebar and
-  toolbar around the same pages. Each sidebar destination has its own page stack, kept when you
-  leave it. The files beside it (`Tokens`, `Glass`, `Icon`, `NavItem` and the rest) are the
-  approved design's building blocks, for the frame and for the rebuilt screens.
-
-Screens are rebuilt one at a time, and only in the new look. So far: Home and the Movies, TV
-Shows and Anime entries, which in the new look are `src/qml/glasshouse/HomePage.qml`, made from
+Home and the Movies, TV Shows and Anime entries are `src/qml/glasshouse/HomePage.qml`, made from
 `Shelf`, `PosterCard`, `ContinueCard`, `Art`, `HeroBackdrop`, `Btn`, `SectionHeader` and
-`EpisodeNames` beside it.
-The classic look keeps `views/HomeView.qml`. Settings, the page for one title, Downloads, the
-review of downloads, Find & Add, the video player, the sign-in page, Add-ons, one add-on's
-page, the add-on store with its install sheet, and the first start are rebuilt too (below). Every other page is still the classic
-one in both looks. A rebuilt page asks for its data inside a request
-ticket, keeps its cards and its place when the data arrives again, and builds only the cards
-near the window.
+`EpisodeNames` beside it. Settings, the page for one title, Downloads, the review of downloads,
+Find & Add, the video player, the sign-in page, Add-ons, one add-on's page, the add-on store with
+its install sheet, the first start, Live TV, one programme and the Live player are rebuilt too
+(below). A rebuilt page asks for its data inside a request ticket, keeps its cards and its place
+when the data arrives again, and builds only the cards near the window.
+
+The app used to have a second, classic look, and a switch between the two, while its screens
+were rebuilt one at a time in the new look. Once every screen but one had been rebuilt, the
+classic look was retired: its frame, its pages, its icons and their tests were removed. They are
+in the repository's history.
+
+**What is left of the classic look.** One page and the files it needs, until that page is
+rebuilt:
+
+- `src/qml/views/AdvancedExtensionsView.qml`, the page "For fixing problems". The new look still
+  opens it from three places (see the Add-ons pages, below).
+- Its three parts: `src/qml/components/IconButton.qml`, `InlineToast.qml` and `PillTag.qml`.
+- The classic colours file, `src/qml/Theme.qml`. That page and its parts use it; the window and
+  the page stacks take their background colour from it; and the words of a window whose frame
+  cannot be built use it, so that they do not lean on the kit that failed.
+
+Their tests are `tests/qml/tst_IconButton.qml` (the small button) and `tst_ThemeContrast.qml` (the
+contrast of the classic colours); `tst_ShippedWindowCompiles.qml` compiles the page for fixing
+problems from the app's resources, with the window and its frame.
+
+### The first window
+
+`src/qml/main.qml` is the window. It reads the look an earlier version kept, builds the frame,
+and starts the session. The start waits for two things, whichever comes last: the kept look read,
+and the window complete. So the frame is built before the session is started, and is there to
+hear how the session starts (a kept sign-in brought back tells its first change at once). The
+window offers tests and tools a few names of the frame's (`navigationStack`, `sidebar`,
+`goHome()` and so on).
+
+- **The kept look is read once.** `src/qml/KeptLook.qml` reads the look an earlier version kept
+  and says whether it found the classic look. A person an earlier version left in the classic
+  look is told once: the frame shows a blue toast, "The classic look has been retired.", for
+  seven seconds. Only once the frame is built and has been told is the kept value written back as
+  the new look, and stored in the file at once, so the next start says nothing. With the new look
+  kept, or nothing kept, nothing is said.
+- **A frame that cannot be built** (a part of Qt it needs is missing from this install, say): the
+  window shows "Elixir can't open its window. Install Elixir again." with what Qt said under it,
+  which can be selected. The window stays open, and on a Mac it can still be moved by a strip of
+  its own over the title bar. These words use the classic colours file, not the frame's kit.
+  Nothing is written, so a person who still had the classic look kept is told at the next start
+  whose frame is built.
+
+The blur needs the graphics card; without one (the software renderer the tests use) the glass is
+a plain tint. On a Mac the frame runs under the title bar when Qt is 6.9 or newer.
+
+Tests: `tests/qml/tst_KeptLook.qml` holds the part alone, each test with a settings file of its
+own; `tst_FirstWindow.qml` makes the shipped window with a sign-in kept and finds the frame there
+when the session is started; `tst_ShippedWindowCompiles.qml` compiles the window and its frame
+from the app's resources. The whole-app test program (`tests/FullApplicationMarketplaceTests.cpp`)
+starts the real app with the classic look kept (`--offline-kept-classic`, registered as
+`full-app-starts-in-the-new-look`) and checks that the sentence is seen on the sign-in page, and
+that the settings file says the new look straight after the frame is built and again after the
+app has quit. The QML test program keeps every test's settings in a folder made for the run,
+never in this computer's own preferences.
+
+The preview program (`tools/preview/PreviewMain.cpp`) takes `--kept-classic-look` to start as an
+app that an earlier version left in the classic look. Its `--look` takes only `glasshouse`, so
+that older command lines still run.
 
 ### The rebuilt Settings screen
 
-In the new look Settings is `src/qml/glasshouse/settings/SettingsPage.qml`: a short list of
-groups on the left and the one that is open on the right. The classic look keeps
-`views/SettingsView.qml`, one long page.
+Settings is `src/qml/glasshouse/settings/SettingsPage.qml`: a short list of groups on the left
+and the one that is open on the right.
 
 - **The words** of every row (title, help line, who it is for) are in `SettingsIndex.qml` and
   nowhere else. The page, the groups and the toolbar's search all read them from there, so what
@@ -136,9 +185,8 @@ fails if a row in the index is not built, or one is built that the index does no
 
 ### The rebuilt Details page
 
-In the new look the page for one movie, show or anime is
-`src/qml/glasshouse/details/DetailsPage.qml`. It keeps the classic page's name for the frame
-and the tools (`objectName: "detailsView"`); the classic look keeps `views/DetailsView.qml`.
+The page for one movie, show or anime is `src/qml/glasshouse/details/DetailsPage.qml`. It keeps
+the name the classic page had, for the frame and the tools (`objectName: "detailsView"`).
 `DestinationStack` hands every page a `detailsPage`, and whoever opens a title pushes that.
 
 - **Two stores.** `TitleStore` holds the title itself: the details, the library row read live,
@@ -169,11 +217,9 @@ the stand-in client.
 
 ### The rebuilt Downloads and review pages
 
-In the new look, Downloads is `src/qml/glasshouse/downloads/DownloadsPage.qml` and the review of
-downloads that wait for a person is `ReviewPage.qml` beside it. Both keep the classic pages'
-names for the frame and the tools (`objectName: "acquisitionView"` and
-`"acquisitionReviewView"`); the classic look keeps `views/AcquisitionView.qml`,
-`views/AcquisitionReviewView.qml` and `components/AcquisitionReviewPanel.qml`.
+Downloads is `src/qml/glasshouse/downloads/DownloadsPage.qml` and the review of downloads that
+wait for a person is `ReviewPage.qml` beside it. Both keep the names the classic pages had, for
+the frame and the tools (`objectName: "acquisitionView"` and `"acquisitionReviewView"`).
 
 - **Downloads.** `DownloadsStore` turns the client's list of downloads into rows in a
   `KeyedListModel`, keyed by the server's id and updated in place: the frame looks at that list
@@ -219,12 +265,10 @@ Tests are `tests/qml/tst_GlasshouseDownloads*.qml` and `tst_GlasshouseReview*.qm
 
 ### The rebuilt Find & Add page
 
-In the new look, Find & Add is `src/qml/glasshouse/find/FindPage.qml` (it keeps the classic
-page's name, `objectName: "findMediaView"`), with the sheet "Add <title>" beside it
-(`AddSheet.qml`). Two sheets of a title's page were rebuilt with it, because they share its
-parts: "Get episodes" (`details/GetEpisodesSheet.qml`) and "Fix match…"
-(`details/FixMatchSheet.qml`). The classic look keeps `views/FindMediaView.qml` and
-`components/ScopedAddDialog.qml`.
+Find & Add is `src/qml/glasshouse/find/FindPage.qml` (it keeps the name the classic page had,
+`objectName: "findMediaView"`), with the sheet "Add <title>" beside it (`AddSheet.qml`). Two
+sheets of a title's page were rebuilt with it, because they share its parts: "Get episodes"
+(`details/GetEpisodesSheet.qml`) and "Fix match…" (`details/FixMatchSheet.qml`).
 
 - **The search.** `find/SearchStore.qml` holds the words, the kind, the rows and each row's
   buttons. A search is two requests of the client under one ticket; the store reads the shared
@@ -286,10 +330,10 @@ calls a title's page makes.
 
 ### The rebuilt player
 
-In the new look the video player is `src/qml/glasshouse/player/PlayerPage.qml`. It keeps the
-classic page's name and its ways with the frame (`objectName: "playerView"`, it takes
-`stackView`, Back pops it, and leaving ends the playback whatever happened). The classic look
-keeps `views/PlayerView.qml`, untouched. The page has the title of what plays, the usual keys
+The video player is `src/qml/glasshouse/player/PlayerPage.qml`. It keeps the name the classic
+page had and its ways with the frame (`objectName: "playerView"`, it takes `stackView`, Back pops
+it, and leaving ends the playback whatever happened). The page has the title of what plays, the
+usual keys
 (Space, Left and Right by 10 seconds, Up and Down for the volume, M, F, Escape), a click on the
 picture to pause and a double click for full screen, the volume kept on this computer, the
 pointer hidden with the controls, and a sign when the picture stalls.
@@ -306,10 +350,11 @@ pointer hidden with the controls, and a sign when the picture stalls.
   seek, `StatePanel` "Finished", "Playback stopped" and "No answer came from the server.",
   `FailurePanel` a start that failed, `TechPanel` "Technical details", and `PlayerGlass` the
   tint under all of them.
-- **The logic is carried over, not written again.** Each function, timer and handler of
-  `views/PlayerView.qml` is in `PlayerCore.qml` under its own name and with its own body. The
-  table at the top of that file gives each one's lines in the old file and says "as it was" or
-  what changed. The two drop-downs became `audioIndex` and `subtitleIndex`.
+- **The logic was carried over, not written again.** Each function, timer and handler of the
+  classic player page (`views/PlayerView.qml`, removed with the classic look) is in
+  `PlayerCore.qml` under its own name and with its own body. The table at the top of that file
+  gives each one's lines in the old file and says "as it was" or what changed. The two drop-downs
+  became `audioIndex` and `subtitleIndex`.
 - **The machine of the reads** (written out where `PlayerCore.qml` handles them):
   - A load is a stream address given to mpv. The first read after it is thrown away: mpv may
     still answer for the file it is leaving.
@@ -357,9 +402,9 @@ Tests are `tests/qml/tst_GlasshousePlayer*.qml` and, for the C++, `tests/PlayerC
 Run them with the guarded runner: `tools/run_tests_sandboxed.py -R 'c10-qml|player-controller'`,
 or `--program elixir-client-qml-tests` to see each QML test function's own result.
 
-### The player's logic, corrected in both looks
+### The player's logic, corrected
 
-Four corrections in the player's C++, so the classic player has them too, and the volume kept.
+Four corrections in the player's C++, and the volume kept.
 Their tests are `tests/PlayerControllerTests.cpp` (registered as `player-controller`) and, for
 the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
 `tests/AuthTransportTests.cpp`.
@@ -372,9 +417,9 @@ the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
   each time it sends a request, whether a sign-in went with it. A 401 forgets the sign-in and
   tells `authExpired` only then. A request asked for when nobody is signed in and refused by the
   server fails like any other request: it says nothing about a sign-in. Before, such a refusal
-  put "You were signed out." on the sign-in page after a person's own sign-out. The same holds
-  in both looks, and the test stand-ins follow it.
-- **A reset of the new look's frame shows no old page again.** `Frame.resetAll` hides every old
+  put "You were signed out." on the sign-in page after a person's own sign-out. The test
+  stand-ins follow it.
+- **A reset of the frame shows no old page again.** `Frame.resetAll` hides every old
   place before it changes which place is in sight, so a page kept from before (Home, most often)
   is never shown for an instant and asks for nothing. The Home page and the frame's keeper of
   episode names also ask for nothing while nobody is signed in.
@@ -415,11 +460,11 @@ the sign-in, beside the tests of `stopPlaybackSessionIfStillThere` in
 
 ### The rebuilt Welcome and sign-in page
 
-In the new look the sign-in page is `src/qml/glasshouse/welcome/WelcomePage.qml`: one glass card
-over drawn hills, with no sidebar and no toolbar. It keeps the classic page's name and its ways with
-the frame (`objectName: "connectView"`, it takes `stackView`, `notice` and `noticeKind`). The
-classic look keeps `views/ConnectServerView.qml`, untouched; the first-run page after a sign-in is
-still `views/InitialHomeView.qml` in both looks.
+The sign-in page is `src/qml/glasshouse/welcome/WelcomePage.qml`: one glass card over drawn
+hills, with no sidebar and no toolbar. It keeps the name the classic page had and its ways with
+the frame (`objectName: "connectView"`, it takes `stackView`, `notice` and `noticeKind`). After a
+sign-in the frame chooses the first page: the first start for the person who runs the server,
+else the library (see the add-on store, below).
 
 - **The files.** `WelcomePage` puts the parts together. `WelcomeStore` is the logic, not visual:
   which face shows, the servers offered, the address typed and its check, each account request by
@@ -435,8 +480,8 @@ still `views/InitialHomeView.qml` in both looks.
   `GET /health` (`apiClient.checkServer`): only an Elixir server's answer is written, with the name
   it gave. With no port and no `https://` typed and no answer, it is tried once more at port 44301.
   Continue also writes the chosen server's id as the classic page's "Use" did (the online
-  account's id for one of its rows, empty otherwise), since the classic look still reads it; it
-  does not write how to reach the server, which has its own control under "More options".
+  account's id for one of its rows, empty otherwise); it does not write how to reach the server,
+  which has its own control under "More options".
   Continue on the server already in use writes nothing at all (unless one of the online account's
   rows carries an id that differs). Taking
   a different server empties the password typed and forgets a new password under way. Nothing
@@ -469,8 +514,9 @@ still `views/InitialHomeView.qml` in both looks.
   code is read (a wrong password, a taken email), anything else is one plain line, and its
   password is emptied when a sign-in to it works. Where Settings' line for its list would name a
   place the card does not have, the card says its own words.
-- **Signed in, the same road as today:** "Signed in" for a moment, then `fetchLibrary`, the stack
-  cleared and the first-run page pushed. A sign-in that appears while the card shows (the frame's
+- **Signed in, the road the classic page took:** "Signed in" for a moment, then `fetchLibrary`,
+  the stack cleared and the frame's first page pushed (a stack with no frame, made in a test, gets
+  the first start). A sign-in that appears while the card shows (the frame's
   half-minute check renewing a kept sign-in) takes that road too; one brought back with
   `sessionRestored` is opened by the frame.
 - **A kept sign-in whose server does not answer is kept.** The card says "<server> isn't answering.
@@ -508,11 +554,10 @@ with the real page in the real frame, is in `tst_GlasshouseFrame.qml`. The stand
 from the C++ is read by `count` and `get(i)` and fails `Array.isArray`, and a change of address
 drops what is under way in the client's order.
 
-### The sign-in's C++, corrected in both looks
+### The sign-in's C++, corrected
 
-Additions to `ApiClient` beside the old calls, which the classic page still uses unchanged, and two
-corrections that reach the classic look too. Their tests are in `tests/AuthTransportTests.cpp`
-(registered as `a13-auth-transport`).
+Additions to `ApiClient` beside the old calls, which are unchanged, and two corrections. Their
+tests are in `tests/AuthTransportTests.cpp` (registered as `a13-auth-transport`).
 
 - **Numbered account requests.** `signIn`, `createAccount`, `askPasswordReset` and
   `finishPasswordReset` send what `login`, `signup`, `startPasswordReset` and
@@ -531,19 +576,19 @@ corrections that reach the classic look too. Their tests are in `tests/AuthTrans
 - **A server that is off no longer makes the app forget the sign-in.** A renewal of the sign-in
   that the server refuses (400, 401, 403) ends it as before. Any other failure (no answer, a 5xx,
   an answer that cannot be read) keeps the kept sign-in, tells no `authExpired`, and sets
-  `signInKeptUnanswered`; the next renewal that succeeds tells `sessionRestored`, so both frames
-  open the app as after a restore. Each of a renewal's two requests (`POST /api/v1/auth/refresh`,
+  `signInKeptUnanswered`; the next renewal that succeeds tells `sessionRestored`, so the frame
+  opens the app as after a restore. Each of a renewal's two requests (`POST /api/v1/auth/refresh`,
   then `GET /api/v1/auth/session`) has 20 seconds; then it ends as nothing answered, so a server
   that takes the connection and says nothing is treated as one that is off. No other request has
-  that limit. The new frame's 8-second wait for the stored sign-in of a newly chosen server no
+  that limit. The frame's 8-second wait for the stored sign-in of a newly chosen server no
   longer signs out while that renewal is still out or got no answer.
 - **A reset started without a code, the set-up code, too many tries, a right refused.** A
   reset's start answered `{"status": "accepted"}` without a code is a reset started, with
   `resetCode` "" in `detail` (any other answer without a code is not an Elixir server's, as
   before): the card shows "Reset code" at once, with the quiet line "Ask the person who runs this
-  server for a reset code." under it (the field's helper, also what a screen
-  reader is told with the field) and the hint "Type or paste the code"; the classic dialog says
-  the same and leaves its field alone. A code handed back is kept out of sight as before.
+  server for a reset code." under it (the field's helper, also what a screen reader is told with
+  the field) and the hint "Type or paste the code". A code handed back is kept out of sight as
+  before.
   `createAccount` and `signup` take a third value, the first account's set-up code, sent as
   `setup_code` only when it is not empty (otherwise the request is exactly the old one).
   Sign-up's refusals are read by their code: `signup_closed` is said under no field (and the
@@ -554,11 +599,9 @@ corrections that reach the classic look too. Their tests are in `tests/AuthTrans
   code." when it is pressed empty, and then nothing is sent. The field and what is in it stay
   through Back; they go with a change of address, with `signup_closed`, and once the account is
   made. While the code is asked for, "I already have an account" and the password's "At least 8
-  characters" are not shown (Back stays); both come back when the field goes. The classic look's "Create account" cannot send a code: its line says to switch to the
-  new look, with a quiet "Try the new look" beside it (`connectTryNewLook`) that asks for it as
-  the sidebar's does; its refusal lines are in its error colour. A 429 from a sign-in, a new
-  account, either step of a reset or the online account says "Too many tries." with the wait in
-  words when the answer's `Retry-After` gives whole seconds (`retryAfterSeconds` in `detail` and
+  characters" are not shown (Back stays); both come back when the field goes. A 429 from a
+  sign-in, a new account, either step of a reset or the online account says "Too many tries."
+  with the wait in words when the answer's `Retry-After` gives whole seconds (`retryAfterSeconds` in `detail` and
   in `requestFailedDetailed`'s error): seconds, minutes, hours above an hour, "a day" from a day
   on. Of an ordinary request's answers only a 401 ends a sign-in: a 403 or a 429 renews nothing
   and forgets nothing, and a renewal answered 429 keeps the kept sign-in. The add-on shop's
@@ -568,12 +611,10 @@ corrections that reach the classic look too. Their tests are in `tests/AuthTrans
 
 ### The rebuilt Add-ons page and one add-on's page
 
-In the new look the Add-ons place is `src/qml/glasshouse/addons/AddonsPage.qml`, and one add-on's
-page (also a set's page) is `AddonPage.qml` beside it. They keep the classic pages' names for the
+The Add-ons place is `src/qml/glasshouse/addons/AddonsPage.qml`, and one add-on's page (also a
+set's page) is `AddonPage.qml` beside it. They keep the names the classic pages had, for the
 frame and the tools (`objectName: "extensionsView"` and `"extensionControlView"`), so the sidebar
-lights "Add-ons" for both and the toolbar says "Add-ons". The classic look keeps
-`views/ExtensionsView.qml`, `views/ExtensionControlView.qml` and the rest, untouched, and the
-classic Live TV page still opens the classic add-on page.
+lights "Add-ons" for both and the toolbar says "Add-ons".
 
 - **Where they open.** The frame's "extensions" page is `addons/AddonsPage.qml`, handed
   `stackView` and `openLiveRequested`. `frame.openAddon(extensionId, instanceId)` opens one
@@ -589,12 +630,12 @@ classic Live TV page still opens the classic add-on page.
   replaced by the add-on's page in one step. Inside the Add-ons place a card pushes the add-on's page on its own stack, and a set's
   page pushes a part's page on its own stack, so Back from a part leads to the set. Downloads'
   "Open the add-on…" calls `openAddon`. A test or a capture plan finds the Add-ons page as the
-  first page of the Add-ons stack (`get(1)`), never by its name alone: the classic Add-ons pages
-  carry the same name. "Get more add-ons" and "Get add-ons" push the add-on store on the page's
+  first page of the Add-ons stack (`get(1)`), never by its name alone (the classic Add-ons pages
+  carried the same name). "Get more add-ons" and "Get add-ons" push the add-on store on the page's
   own stack, and a button of an add-on's page that asks for add-ons of a kind pushes the store
   over that page with that kind (see the add-on store, below).
 - **Kept one click away, as they are**, until their own screens are rebuilt: "For fixing
-  problems" and "Details for fixing problems" open the classic expert page
+  problems" and "Details for fixing problems" open the expert page kept from the classic look
   (`views/AdvancedExtensionsView.qml`), on the Add-ons stack with Back. So does the "For fixing
   problems" button of "What's wrong" for an add-on whose copies are all turned off; it sends
   nothing.
@@ -694,9 +735,9 @@ values that are live; the emptying at a sign-out, every slot emptied first and t
 in the C++'s order; an old status answer thrown away), pinned by `tst_AddonsStandIn.qml`. The
 whole QML run (`c10-qml`) has 30 minutes.
 
-### The add-on pages' C++, corrected in both looks
+### The add-on pages' C++, corrected
 
-Two additions to `ApiClient`, and three corrections that reach the classic look too. Their tests
+Two additions to `ApiClient`, and three corrections. Their tests
 are in `tests/AuthTransportTests.cpp` (registered as `a13-auth-transport`).
 
 - **A saved key replaced or removed.** `updateSecret(secretId, value)` sends
@@ -723,15 +764,12 @@ are in `tests/AuthTransportTests.cpp` (registered as `a13-auth-transport`).
 
 ### The rebuilt add-on store, install sheet and first start
 
-In the new look the add-on store is `src/qml/glasshouse/addons/StorePage.qml`, installing is one
-sheet over every page (`InstallSheet.qml`), and the first start, shown once to the person who runs
-the server, is `FirstStartPage.qml`. They keep the classic pages' names (`objectName:
+The add-on store is `src/qml/glasshouse/addons/StorePage.qml`, installing is one sheet over every
+page (`InstallSheet.qml`), and the first start, shown once to the person who runs the server, is
+`FirstStartPage.qml`. They keep the names the classic pages had (`objectName:
 "communityMarketplaceView"` and `"marketplaceSetupView"`), so the sidebar lights "Add-ons" for the
-store and the first start takes the whole window. The classic look keeps
-`views/CommunityMarketplaceView.qml`, `views/MarketplaceInstallationPane.qml`,
-`views/MarketplaceSettingsView.qml` and `views/InitialHomeView.qml`, untouched; in the new look
-only the Welcome page's fallback for a stack without a frame still names the classic first-run
-page.
+store and the first start takes the whole window. The Welcome page's fallback for a stack without
+a frame (made in a test) names the same first start the frame does.
 
 - **Where the store opens.** "Get more add-ons" and "Get add-ons" on the Add-ons page push the
   store on that page's own stack, showing every kind of add-on; a button of an add-on's page that
@@ -830,10 +868,10 @@ order (the change in the answer's own turn, a follow-up read under the same tick
 the ticket a turn later); the download apps' rows use Settings'
 `tests/qml/support/SettingsClient.qml`.
 
-### The add-on store's C++, corrected in both looks
+### The add-on store's C++, corrected
 
 One new signal and three new properties of `ApiClient` that the install store needs, and
-corrections that reach the classic look too. Their tests are in `tests/AuthTransportTests.cpp`
+corrections. Their tests are in `tests/AuthTransportTests.cpp`
 (registered as `a13-auth-transport`).
 
 - **The install's own notice.** `marketplaceInstallationViewChanged` is told only when the
@@ -855,8 +893,8 @@ corrections that reach the classic look too. Their tests are in `tests/AuthTrans
 - **A set-up sent again.** A set-up sent again with other values goes out under a new request
   number, so the server takes it as a new set-up; the very same values keep their number, so a
   lost answer can be asked for again. The values are told apart by a keyed fingerprint; they
-  themselves are never kept. The classic install pane's corrected set-up is now taken where the
-  server refused it before.
+  themselves are never kept. (The classic install pane's corrected set-up was refused by the
+  server before this.)
 - **The store's lists emptied.** At a sign-out and a change of server or of profile, the store's
   settings, its connection's line, the search and the install (its view, its targets, the
   developer's file) are emptied first, then each change is told once, only where something was
@@ -864,30 +902,16 @@ corrections that reach the classic look too. Their tests are in `tests/AuthTrans
   lists are. At a change of session that keeps the person signed in they are emptied the same
   way and nothing is turned away.
 
-`src/qml/main.qml` holds the window, starts the session and loads one of the two frames. "Try the
-new look" at the foot of the classic sidebar switches over; "Classic look" in the new sidebar
-switches back. Both frames offer `main.qml` the same few names (`navigationStack`, `sidebarItem`,
-`goHome()` and so on), so tests and tools work with either.
-
-The window reads the stored choice before it builds a frame, so only one frame is ever built at
-a start. If the new frame cannot be loaded it goes back to the classic look and remembers that.
-A switch builds the other frame from nothing: pages and the library search start again; which
-downloads you have already seen is carried over.
-
-The blur needs the graphics card; without one (the software renderer the tests use) the glass is
-a plain tint. On a Mac the new frame runs under the title bar when Qt is 6.9 or newer.
-
 ### The rebuilt Live TV pages
 
-In the new look Live TV is `src/qml/glasshouse/live/LivePage.qml`, the place's first page, handed
-its own `stackView` and nothing else: it reads the Live connection itself through the browse calls
-below, never through the classic page's model. One programme is `ProgrammePage.qml` and the Live
-player is `LivePlayerPage.qml`, both pushed on the same stack. They keep the classic pages' names
-(`objectName: "liveView"`, `"liveDetailsView"` and `"livePlayerView"`), so the sidebar lights
-"Live TV" for all three, the player takes the whole window (with the strip under the window's
-buttons black, as over a film), and the frame closes a player before it goes to another place.
-The classic look keeps `views/LiveView.qml`, `views/LiveDetailsView.qml`,
-`views/LivePlayerView.qml`, `views/LiveMpvSurface.qml` and `components/Live*.qml`, untouched.
+Live TV is `src/qml/glasshouse/live/LivePage.qml`, the place's first page, handed its own
+`stackView` and nothing else: it reads the Live connection itself through the browse calls below,
+never through `liveCatalogModel`, the model the classic Live page read. One programme is
+`ProgrammePage.qml` and the Live player is `LivePlayerPage.qml`, both pushed on the same stack.
+They keep the names the classic pages had (`objectName: "liveView"`, `"liveDetailsView"` and
+`"livePlayerView"`), so the sidebar lights "Live TV" for all three, the player takes the whole
+window (with the strip under the window's buttons black, as over a film), and the frame closes a
+player before it goes to another place.
 
 - **The roads between them.** A card opens its programme; the play button of a card on now, and
   "Watch" on a programme, open the player with `{ stackView, providerId, itemKey,
@@ -954,9 +978,9 @@ list and add-on switch) are written from the C++ and follow its order of signals
 tool takes `--person-profile-id <uuid>`, kept with the sign-in as the app keeps the active
 profile's id.
 
-### Live TV's C++, corrected in both looks
+### Live TV's C++, corrected
 
-Two additions for the new pages and four corrections that reach the classic look too. Their tests
+Two additions for the new pages and four corrections. Their tests
 are in `tests/LiveClientTests.cpp` (`c11-live-client`), `tests/LivePlayerTests.cpp`
 (`c20-live-player`) and `tests/AuthTransportTests.cpp` (`a13-auth-transport`).
 
@@ -965,10 +989,10 @@ are in `tests/LiveClientTests.cpp` (`c11-live-client`), `tests/LivePlayerTests.c
   limit, generation)` and `browseItem(providerId, itemKey, generation)` send exactly the requests
   of the existing calls, by the same code, and return a request number at once (never 0). The
   answer comes only on `browseAnswered(requestId, generation, kind, data)`, with `kind`
-  "providers", "catalogs", "page" or "item", never on the classic model's signals; a failure on
+  "providers", "catalogs", "page" or "item", never on `liveCatalogModel`'s signals; a failure on
   `requestFailed`, a cancellation on `requestCancelled`, and `cancel(id)` works on them. Bad input
   fails one turn later, never inside the call. A page's generations start at
-  `browseGenerationStart` (2 to the 40th), above any the classic model uses, so neither ever takes
+  `browseGenerationStart` (2 to the 40th), above any `liveCatalogModel` uses, so neither ever takes
   the other's answer.
 - **Why the app ended a playback.** `livePlayerController.closedReason` (with
   `closedReasonChanged`) is "" until the app itself closes a playback, then one word:
@@ -977,8 +1001,7 @@ are in `tests/LiveClientTests.cpp` (`c11-live-client`), `tests/LivePlayerTests.c
   the playback ended). It is set before the state changes, and emptied at the next start and
   when the page stops or leaves the playback (`stop`, `routeExited`, `cancelRecovery`).
 - **A refusal in Live's network settings** is read in Live's own form of an error, so the failure
-  carries the server's code and sentence, never the raw answer. The classic block shows that
-  sentence.
+  carries the server's code and sentence, never the raw answer.
 - **Live's network settings are emptied** (the status and its busy mark, with their change
   signals) at a sign-out and at a change of server or profile, where the add-on lists are
   emptied.
@@ -992,9 +1015,7 @@ are in `tests/LiveClientTests.cpp` (`c11-live-client`), `tests/LivePlayerTests.c
   playback was opened on, and goes quiet. Ends are handed to the network at once, in the order
   they were made, and none is dropped while another is out; an end that cannot be sent is kept,
   up to eight, and sent at the next chance, never under another sign-in. At a quit the app waits
-  for the ends out, at most 2 seconds (`finishBeforeQuit`). In the classic look the player now
-  stops at once at a sign-out or a change of server, profile or rights, instead of failing a
-  moment later.
+  for the ends out, at most 2 seconds (`finishBeforeQuit`).
 
 ## Building blocks for screens
 

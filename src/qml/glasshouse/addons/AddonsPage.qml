@@ -20,7 +20,7 @@ import "../settings" as Settings
 // What the page opens, each on its own stack with Back:
 //   a card, or its "Fix" and the like     the add-on's own page (addonPage, with extensionId)
 //   "Get more add-ons", "Get add-ons"      the add-on store (morePage)
-//   "For fixing problems"                  today's classic expert page (fixingPage)
+//   "For fixing problems"                  the page for fixing problems, kept from the classic look (fixingPage)
 //   "Open live TV"                         Live TV, through the frame's own function
 //
 // While the frame's one install is under way, the summary says so under its headline with "See

@@ -3732,7 +3732,7 @@ private slots:
         QVERIFY(!detail.contains("resetCode"));
     }
 
-    // Correction 1: the server answers a reset that worked with the plain word "ok".
+    // The server answers a reset that worked with the plain word "ok".
     void complete_password_reset_takes_the_servers_plain_ok() {
         FakeHttpServer server;
         QVERIFY(server.start());
@@ -3935,7 +3935,7 @@ private slots:
         QCOMPARE(result.value("isElixir").toBool(), false);
     }
 
-    // Correction 2: a renewal that nothing answers keeps the sign-in.
+    // A renewal that nothing answers keeps the sign-in.
     void restore_with_nothing_listening_keeps_the_sign_in_until_the_server_is_back() {
         auto store = std::make_shared<MemoryCredentialStore>();
         SessionManager manager(store);
@@ -4127,7 +4127,7 @@ private slots:
         QVERIFY(!client.signInKeptUnanswered());
     }
 
-    // ---- C-1 / S-5: a renewal has a time limit, and running out is "nothing answered" ----
+    // ---- A renewal has a time limit, and running out is "nothing answered" ----
 
     void a_renewal_that_is_never_answered_ends_as_no_answer_at_its_limit() {
         auto store = std::make_shared<MemoryCredentialStore>();
@@ -4265,7 +4265,7 @@ private slots:
         QCOMPARE(expired.count(), 0);
     }
 
-    // ---- C-2 / T-8: the parts of correction 2 and of the no-redirect rule, each held ----
+    // ---- The parts of a renewal that nothing answers, and of the no-redirect rule, each held ----
 
     void a_renewal_answered_well_whose_session_check_is_refused_forgets_the_sign_in() {
         auto store = std::make_shared<MemoryCredentialStore>();
@@ -4447,7 +4447,7 @@ private slots:
         QCOMPARE(*names, (QStringList{"passwordResetStarted", "accountRequestFinished"}));
         QCOMPARE(started.at(0).at(0).toString(), QString());
 
-        // The older call the classic look makes: started with an empty code, nothing failed.
+        // The older call, which the classic look made: started with an empty code, nothing failed.
         names->clear();
         client.startPasswordReset(QStringLiteral("sam@example.test"));
         QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 5000);

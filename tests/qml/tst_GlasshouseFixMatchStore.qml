@@ -47,9 +47,9 @@ TestCase {
     readonly property string entryId: "97ce1e80-137a-5170-b8c1-02cbe2f35f01"
     readonly property string otherId: "5d2a0c11-7b3e-4f7a-9e65-1f0e8c2b4a90"
 
-    // ---- the sample server's shapes (S11/review) ----
+    // ---- the sample server's shapes ----
 
-    // One row of S11/review/queue.json.
+    // One row of the review queue, as the server sends it.
     function queueEntry(id) {
         return {
             id: id || entryId, media_file_id: "af6681d3-221a-5b57-8e75-0834abce6bb5", status: "pending",
@@ -91,7 +91,7 @@ TestCase {
         return detail({ current_match: { id: "s1", kind: kind, title: title, year: year },
                         candidates: { hypotheses: hypotheses } })
     }
-    // S11/review/97ce1e80-….json, as the server sends it.
+    // One entry of the review queue in full, as the server sends it.
     function detail(change) {
         return Object.assign({
             id: entryId, media_file_id: "af6681d3-221a-5b57-8e75-0834abce6bb5", status: "pending", confidence: 0.58,
@@ -444,7 +444,7 @@ TestCase {
         compare(store.rows.get(1).markWords, "Matched to now")
     }
 
-    // fix-match-2: each of the classifier's lookups fills one id system only, so one title found
+    // Each of the classifier's lookups fills one id system only, so one title found
     // by two of them shares no id. The same kind, title (case and spaces aside) and year is one row.
     function test_one_title_found_by_two_lookups_is_one_row_with_the_ids_of_both() {
         var store = openStore(detailOf("series", "Harbour", 2019, [
@@ -468,7 +468,7 @@ TestCase {
                 { imdb: "tt1", tvdbSeries: "305", anilist: "150001" })
     }
 
-    // fix-n1: rows of one name and year that give one id system two values are two titles, and
+    // Rows of one name and year that give one id system two values are two titles, and
     // stay two rows. A row found by another lookup cannot be told to be either, so it stays a
     // row of its own: joined to one, it would send a mix of two titles' ids.
     // One id found under two spellings of a title, and another lookup's row of the first
@@ -584,7 +584,7 @@ TestCase {
         verify(store.detailLoaded)
     }
 
-    // title-n2: which rows are one title is decided with all of them seen, so it does not depend
+    // Which rows are one title is decided with all of them seen, so it does not depend
     // on the order they come in (the classifier sorts them by score, so any order can come).
     function test_rows_are_joined_the_same_whatever_their_order() {
         function us(at) { return foundBy("cinemeta", at, "Ghosts", 2021, { imdb: "ttUS" }, 0.6, "series") }
@@ -637,7 +637,7 @@ TestCase {
         }
     }
 
-    // title-n3: rows of one kind, title and year are told apart by the id they are known by, in
+    // Rows of one kind, title and year are told apart by the id they are known by, in
     // plain words after the kind and year: imdb first, then tvdb, tmdb and anilist. A row that
     // stands alone, or that its kind already tells apart, shows none, and the line stays one line.
     function test_rows_of_one_title_and_year_say_the_id_they_are_known_by() {
@@ -670,7 +670,7 @@ TestCase {
         compare(rows(store).map(function(row) { return row.kindWords }), ["Movie · 1999 · TMDB 603", "Movie · 1999 · TMDB 60 4"])
     }
 
-    // fix-match-4: only an id the server writes onto a title of the kind makes a row usable. A
+    // Only an id the server writes onto a title of the kind makes a row usable. A
     // film takes imdb and tmdb; a show imdb, tvdb and anilist; an anime's season anilist only.
     function test_a_row_is_usable_only_with_an_id_the_server_writes_for_the_kind() {
         var store = openStore(detail({ candidates: { hypotheses: [
@@ -715,7 +715,7 @@ TestCase {
         verify(rowTitled(store, "Harbour Lights").usable)
     }
 
-    // fix-match-7 and live-1: the title the file is matched to now, chosen, is kept.
+    // The title the file is matched to now, chosen, is kept.
     function test_choosing_the_title_it_is_matched_to_now_keeps_it() {
         var store = openStore()
         var ask = makeAsk(store)
@@ -744,7 +744,7 @@ TestCase {
                 + "both of its files now, and this file on every later scan. This cannot be undone from here.")
     }
 
-    // fix-match-11: the page's year stands in when the match now has none.
+    // The page's year stands in when the match now has none.
     function test_the_page_s_year_stands_in_for_a_match_with_none() {
         var store = openStore(detail({ current_match: { id: "m", kind: "movie", title: "The Long Tide", year: null } }))
         compare(store.matchedWords, "The Long Tide · 2024")
@@ -754,7 +754,7 @@ TestCase {
         compare(store.rows.get(0).markWords, "Best guess")
     }
 
-    // K4 and fix-n3: the server no longer waits for a choice: the page is told once per opening,
+    // The server no longer waits for a choice: the page is told once per opening,
     // a turn later. Opened again from a list the page could not renew, it is told again.
     function test_an_entry_found_gone_is_told_once_per_opening() {
         var store = makeStore()
@@ -890,7 +890,7 @@ TestCase {
                 + "all of its files now, and this file on every later scan. This cannot be undone from here.")
     }
 
-    // fix-n4: for a film the server's rule for later scans is keyed on this file's own name, and
+    // For a film the server's rule for later scans is keyed on this file's own name, and
     // keeps imdb, anilist and tvdb only. A choice known by tmdb alone saves a rule with no id,
     // so nothing is said of later scans.
     function test_for_a_film_known_by_tmdb_alone_nothing_is_said_of_later_scans() {
@@ -908,7 +908,7 @@ TestCase {
                 + "both of its files now, and this file on every later scan. This cannot be undone from here.")
     }
 
-    // fix-n4: for a show the server writes the ids onto the show, and keys its rule on the
+    // For a show the server writes the ids onto the show, and keys its rule on the
     // show's folder.
     function test_for_a_show_the_sentence_is_about_all_its_files_now_and_later() {
         var store = openStore(detailOf("series", "Harbour", 2019, [
@@ -921,7 +921,7 @@ TestCase {
                 + "all 24 of its files, now and on every later scan. This cannot be undone from here.")
     }
 
-    // fix-match-3 and known N4: for anime the server writes the choice onto the season of this
+    // Known: for anime the server writes the choice onto the season of this
     // file only, and its rule for later scans is keyed on the show's folder. No count of files.
     function test_for_anime_the_sentence_is_about_this_season() {
         var store = openStore(detailOf("anime", "Harbour", 2019, [
@@ -935,7 +935,7 @@ TestCase {
         verify(store.effectWords.indexOf("24") < 0)
     }
 
-    // fix-n2: anilist's rows are one per season, so the show's own title and year name its first
+    // anilist's rows are one per season, so the show's own title and year name its first
     // season, not this file's. For anime only a shared id marks the title it is matched to now,
     // and choosing a row always says what is done to the season.
     function test_for_anime_the_title_alone_does_not_mark_the_match_now() {
@@ -1014,7 +1014,7 @@ TestCase {
         compare(apiClient.sentTo("/api/v1/library/review/queue/" + entryId), 2)
     }
 
-    // stand-in-v1: what the page hands in is the client's: read, never written into. A write into
+    // What the page hands in is the client's: read, never written into. A write into
     // the client's view would be lost and so could not be seen; this one test hands in a plain
     // object instead, on which a write would stick.
     function test_the_entry_handed_in_is_unchanged_after_an_apply() {

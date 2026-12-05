@@ -915,7 +915,7 @@ Item {
         return ids
     }
 
-    // Today's rule for a file and an episode: a file whose own name says another episode
+    // The classic screen's rule for a file and an episode: a file whose own name says another episode
     // cannot be given to this one.
     function hasEvidence(parsed) {
         return (parsed.seasonNumber !== undefined && parsed.seasonNumber !== null)
@@ -1267,7 +1267,7 @@ Item {
         return choicesNow.length > 0 ? choicesNow[0].id : ""
     }
 
-    // Still waiting for a decision, by today's rule.
+    // Still waiting for a decision, by the classic screen's rule.
     function acceptedCount(detail) {
         var rows = detail.coverage || []
         var count = 0
@@ -1398,7 +1398,7 @@ Item {
         var allWays = chosenDecided ? [] : wayChoices(detail)
         ways = allWays.length > 1 ? allWays : []
         wayId = chosenDecided ? "" : wayOf(detail, choice)
-        canInspect = wayId !== ""               // looking inside goes through a way, as today
+        canInspect = wayId !== ""               // looking inside goes through a way, as it did on the classic screen
 
         // the main button
         hasFiles = files.length > 0
@@ -1913,7 +1913,7 @@ Item {
 
     // ---- the senders ----
 
-    // Each sends what today's screen sends, except that a retry leaves out the empty reason (the
+    // Each sends what the classic screen sent, except that a retry leaves out the empty reason (the
     // server then keeps its own).
 
     function remember(kind, mode) {
@@ -2000,7 +2000,7 @@ Item {
     function inspect() {
         var detail = chosenDetail()
         if (detail === null || !canDecide) return false
-        // Today's screen sends nothing when there is no way to look inside it through.
+        // The classic screen sent nothing when there is no way to look inside it through.
         var way = wayOf(detail, choiceOf(chosenId))
         if (way === "") return false
         remember("inspect", "")

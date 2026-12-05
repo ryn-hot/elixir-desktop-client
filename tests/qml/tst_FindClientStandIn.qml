@@ -924,7 +924,7 @@ TestCase {
         compare([].concat([0], held.results, [2]).length, 3)
     }
 
-    // Fact (d), measured in the real app: what was kept from a property of the client is a
+    // Measured in the real app: what was kept from a property of the client is a
     // window onto the property, not a snapshot. After the next answer the kept answer, its list
     // and even its kept item read the new answer; where the new answer has nothing, they read
     // nothing. Only a copy keeps what it was.
@@ -1005,7 +1005,7 @@ TestCase {
         compare(client.capabilities.indexOf("settings_view"), 0)
     }
 
-    // The base stand-ins' lists reach this milestone's stores as the real client's: the
+    // The base stand-ins' lists reach the Find stores as the real client's: the
     // downloads (ApiClient.h:122), the rights (a QStringList, h:33) and the add-ons (h:38-40).
     function test_downloads_rights_and_add_ons_are_the_clients_lists() {
         verify(!Array.isArray(client.capabilities), "the rights at the start")

@@ -41,7 +41,7 @@ TestCase {
         }
     }
 
-    // ---- the server's answers, in the shapes of standin/fixtures/S04 (trimmed) ----
+    // ---- the server's answers, in the server's own shapes (trimmed) ----
     function check(code, status) { return { code: code, status: status, severity: status === "pass" ? "info" : "warning", detail: "Server words about " + code + "." } }
     function profile(id, name, kind, status) {
         return { id: id, name: name, kind: kind, enabled: true, strict: kind !== "external_only" && kind !== "direct",

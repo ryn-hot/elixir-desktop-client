@@ -20,6 +20,8 @@ TestCase {
     id: testCase
     name: "GlasshouseDownloads"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
     Support.DownloadsClient { id: apiClient }
@@ -71,7 +73,7 @@ TestCase {
     readonly property string nine: "b48c911f-85b9-5726-bc78-967b8a08e495"
     readonly property string ironRelease: "e47370d8-16b8-5542-ab99-b0d8d6deb07f"
 
-    // ---- the sample server's list (fixtures S15), shapes as it sends them ----
+    // ---- the sample server's list, shapes as it sends them ----
 
     function evidence(extra) {
         return [{ label: "Source", value: "Torrentio (torrentio_stremio)", tone: "neutral" }].concat(extra || [])
@@ -249,7 +251,7 @@ TestCase {
         apiClient.networkProtectionStatus = ({})
         testCase.saltDone = 9771050598
         libraryModel.setItems([{ id: "lib-nine", type: "movie", title: "Nine Rivers", year: 2018,
-                                 updated_at: "2026-11-20 20:00:00", poster_url: "qrc:/icons/play.svg" }])
+                                 updated_at: "2026-11-20 20:00:00", poster_url: standInPicture }])
         standInFrame.toasts = []
         standInFrame.openedAddons = []
         testWindow.requestActivate()
@@ -371,7 +373,7 @@ TestCase {
         verify(apiClient.downloadsArrive(sample()) !== 0)
         waitForRendering(page)
         compare(find(page, "downloadsHeadline").text, "2 downloading, 1 needs you")
-        // Ending with the speed of the two that download now, each transfer once (ACQ-022).
+        // Ending with the speed of the two that download now, each transfer once.
         compare(find(page, "downloadsCounts").text, "1 finishing up · 1 searching · 1 asked for · 1 done · 15.1 MB/s in all")
         verify(!shown(find(page, "downloadsLoading"), page))
 
@@ -815,7 +817,7 @@ TestCase {
         compare(rows(page).length, 7)
     }
 
-    // live-3: opened at a download just asked for that the list does not hold yet: it is being
+    // Opened at a download just asked for that the list does not hold yet: it is being
     // set up, until the list holds it; after two lists without it, it is no longer there.
     function test_13b_a_download_just_asked_for_is_being_set_up() {
         var page = openSample(undefined, undefined, { focusIntentId: "just-added", justAsked: true })
@@ -1069,7 +1071,7 @@ TestCase {
 
     // A download that stalls, goes on and stalls again moves from group to group; each group
     // keeps a copy of it built. The keyboard goes to the copy that is shown, also when the row
-    // had it as it moved (X1).
+    // had it as it moved.
     function test_21b_up_and_down_follow_a_row_that_moved_group_and_came_back() {
         var page = openSample()
         var held = row(page, iron)
@@ -1170,7 +1172,7 @@ TestCase {
         compare(standInFrame.lastToast().detail, "Bulk 3")
     }
 
-    // X11: the remove as the real client plays it while the frame's look of 50 is out. The
+    // The remove as the real client plays it while the frame's look of 50 is out. The
     // remove's answer ends the press at once (the client's own look of 12 folds behind the 50);
     // then the 50 arrives, then the 12.
     function test_22b_a_remove_while_the_frames_look_is_out() {

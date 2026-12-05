@@ -96,7 +96,7 @@ TestCase {
     Component { id: outsider; Item { width: 20; height: 20 } }
     Component { id: lonePart; Settings.ServerLivePart {} }
 
-    // ---- the server's answers, in their real shapes (stand-in fixtures S13 and S01) ----
+    // ---- the server's answers, in their real shapes ----
     function nvidiaRecord() {
         return {
             id: "6d2a9f47-1c8e-5b30-a4d6-2e7b9c1f0a83", accelerator_id: "linux_nvidia_nvenc", api: "nvenc",

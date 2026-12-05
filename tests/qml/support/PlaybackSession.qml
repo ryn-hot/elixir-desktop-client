@@ -7,7 +7,7 @@ import QtQuick
 //   - subtitleMode starts as "default" when nothing was ever stored (SessionManager.cpp:116);
 //     subtitleLang and subtitleTitle start empty.
 //   - playbackVolume (0 to 100, default 100) and playbackMuted (default false), as the C++
-//     correction of this milestone adds them beside the subtitle choice.
+//     keeps them beside the subtitle choice.
 //   - Each setter tells of a change only when the value differs (SessionManager.cpp:574-581),
 //     as a QML property of a plain type does.
 // What it does NOT imitate:

@@ -33,7 +33,7 @@ Item {
         objectName: "navBadge"
         visible: root.badge > 0
         anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
-        text: root.badge > 99 ? "99+" : String(root.badge)   // as the classic sidebar caps it
+        text: root.badge > 99 ? "99+" : String(root.badge)   // capped at 99+, as the classic sidebar capped it
     }
     HoverHandler { id: hover }
     // takes the press for itself, so a question or a menu open over the window can keep it away

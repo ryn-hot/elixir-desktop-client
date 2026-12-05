@@ -72,8 +72,8 @@ QtObject {
     readonly property color grey: "#98989F"
 
     // ── Type scale (system font) ───────────────────────────────────────────────
-    // The approved design is set in the system's own interface font. The classic screens set
-    // Open Sans for the whole app, so the Glasshouse parts name the system font themselves.
+    // The approved design is set in the system's own interface font. The app sets Open Sans for
+    // the whole app (main.cpp), so the Glasshouse parts name the system font themselves.
     readonly property string fontFamily: Qt.platform.os === "osx" ? ".AppleSystemUIFont"
                                        : Qt.platform.os === "windows" ? "Segoe UI" : ""
     readonly property int fsHero: 46

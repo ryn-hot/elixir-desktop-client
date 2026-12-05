@@ -318,7 +318,7 @@ Item {
         }
         return out
     }
-    // Today's key, by kind and the result's ids, else its title and year.
+    // The classic page's key, by kind and the result's ids, else its title and year.
     function keyOf(searchKind, item) {
         var which = kindFrom(item && item.type) || searchKind
         var ids = idsOf(item)
@@ -664,7 +664,7 @@ Item {
         }
     }
 
-    // ---- where an add goes: as today's page works it out, from the saved choice ----
+    // ---- where an add goes: as the classic page worked it out, from the saved choice ----
 
     function loadedFind() { return find !== null && find.loaded === true }
     function savedSourceOf(which) { return loadedFind() ? Plain.text(find.savedSource(which)) : "" }
@@ -741,7 +741,7 @@ Item {
         }
         return out
     }
-    // The source the sheet "Add <title>" adds through, as today's page chooses it.
+    // The source the sheet "Add <title>" adds through, as the classic page chose it.
     function sourceForScope(which) {
         var place = placeOf(which)
         if (place.via === "suite") return place.sourceId
@@ -960,7 +960,7 @@ Item {
 
     // ---- adding ----
 
-    // Sends what today's page sends for the place an add goes. `ticket` is the row's Ask's
+    // Sends what the classic page sent for the place an add goes. `ticket` is the row's Ask's
     // ticket (ask.ticket inside run()). Returns whether it was sent.
     function add(key, ticket) {
         var which = String(key || "")

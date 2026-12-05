@@ -18,7 +18,7 @@ import ".."
 // Out: store, text, card, ground (the parts); topInset (the strip under the window's buttons,
 //      read from the frame through the stack).
 //
-// Signed in, the page opens the app as today's screen did (store.opened(): fetchLibrary, then the
+// Signed in, the page opens the app as the classic screen did (store.opened(): fetchLibrary, then the
 // stack cleared and the first-run page pushed), after "Signed in" for a moment. That holds for a
 // sign-in that appears by itself while the card shows (a renewal by the frame's half-minute
 // check, a late answer); a sign-in brought back with sessionRestored is the frame's to open.

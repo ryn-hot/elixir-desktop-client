@@ -49,7 +49,7 @@ Item {
 
     function frac(s) { return duration > 0 ? Math.max(0, Math.min(1, s / duration)) : 0 }
     function secondsAt(x) { return width > 0 ? Math.max(0, Math.min(1, x / width)) * duration : 0 }
-    // The page's own words for a time when it gives them; today's format otherwise.
+    // The page's own words for a time when it gives them; the classic player's format otherwise.
     function words(s) {
         if (typeof timeWords === "function") return timeWords(s)
         var t = Math.max(0, Math.floor(isFinite(s) ? s : 0))

@@ -20,6 +20,8 @@ TestCase {
     id: testCase
     name: "GlasshouseDetailsSheets"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
     Support.DetailsFindClient { id: apiClient }
@@ -72,7 +74,7 @@ TestCase {
         return {
             id: filmId, title: "Quiet Orbit", type: "movie", year: 2022, runtime_seconds: 7080,
             description: "A lone engineer keeps a station turning.", genres: ["Drama", "Science fiction"],
-            poster_url: "", banner_url: null, backdrop_url: "qrc:/icons/play.svg",
+            poster_url: "", banner_url: null, backdrop_url: standInPicture,
             lifecycle: { trackedByManager: false, canStopTracking: false, blockedEpisodeCount: 0, canRestoreBlockedEpisodes: false },
             files: files || [file("file-1", "Quiet Orbit (2022).mkv")]
         }
@@ -81,7 +83,7 @@ TestCase {
         return {
             id: seriesId, title: "Paper Lanterns", type: "series", year: 2021, runtime_seconds: null,
             description: "Three siblings inherit a failing lantern workshop.", genres: ["Drama", "Family"],
-            poster_url: "", banner_url: null, backdrop_url: "qrc:/icons/play.svg",
+            poster_url: "", banner_url: null, backdrop_url: standInPicture,
             lifecycle: { trackedByManager: false, canStopTracking: false, blockedEpisodeCount: 0, canRestoreBlockedEpisodes: false },
             files: []
         }
@@ -162,7 +164,7 @@ TestCase {
         }
     }
     // The review list's entry for the film's file, and the entry itself, as the sample server
-    // gives them (S11/review).
+    // gives them.
     function queueEntry() {
         return { id: entryId, media_file_id: "file-1", status: "pending", confidence: 0.58,
                  path: "/srv/media/Movies/Quiet Orbit (2022)/Quiet Orbit (2022).mkv" }
@@ -325,7 +327,7 @@ TestCase {
         apiClient.turn()
     }
 
-    // get-episodes-3: a press that failed is said by the sheet alone; the season is asked for
+    // A press that failed is said by the sheet alone; the season is asked for
     // again all the same, so the next list takes "Searching…" off the rows.
     function test_08b_a_failure_is_said_by_the_sheet_alone_and_the_season_is_asked_again() {
         var page = openSeries()
@@ -482,7 +484,7 @@ TestCase {
         tryCompare(dialog, "visible", false)
     }
 
-    // get-new-2: an episode just asked for comes back into the sheet at the second list from the
+    // An episode just asked for comes back into the sheet at the second list from the
     // server after the answer, and only a list from the server counts: opening the sheet again
     // hands in the list the page holds, which is no new word on it.
     function test_25_only_lists_from_the_server_count_towards_offering_an_episode_again() {
@@ -505,7 +507,7 @@ TestCase {
         closeAndWait(made.dialog)
     }
 
-    // get-new-4: a press still out when the page moved on is said by the page when it fails, as
+    // A press still out when the page moved on is said by the page when it fails, as
     // the sheet that would have said it is closed.
     function test_26_a_press_that_fails_after_the_sheet_was_closed_is_said_by_the_page() {
         var made = getOpenOnSeasonThree()
@@ -525,7 +527,7 @@ TestCase {
         compare(standInFrame.toasts.length, 1)
     }
 
-    // Known N3: "See progress" on an episode asked for in this page's life, that the page's own
+    // Known: "See progress" on an episode asked for in this page's life, that the page's own
     // list does not show as looked for yet, tells Downloads it was just asked for: its list may
     // not hold it yet. Once the list shows it looked for, or after a sign-out, it is not.
     function test_27_see_progress_on_an_episode_just_asked_for_says_so_to_downloads() {
@@ -609,7 +611,7 @@ TestCase {
         tryCompare(dialog, "visible", false)
     }
 
-    // K4: the server no longer waits for a choice on the file: the page looks at the title's
+    // The server no longer waits for a choice on the file: the page looks at the title's
     // files again, and "Fix match…" leaves that file.
     function test_10b_an_entry_found_gone_takes_fix_match_off_its_file() {
         var page = openFilm([queueEntry()])
@@ -634,7 +636,7 @@ TestCase {
         compare(apiClient.sent("fetchReviewQueue"), 1, "asked once")
     }
 
-    // fix-match-11: the sheet's count of files follows the page.
+    // The sheet's count of files follows the page.
     function test_10c_the_sheet_s_count_of_files_follows_the_page() {
         var page = openFilm([queueEntry()])
         press(page, find(page, "fileFixMatch"))

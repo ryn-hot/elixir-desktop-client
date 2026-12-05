@@ -18,6 +18,8 @@ TestCase {
     id: testCase
     name: "GlasshouseDetailsTitleStore"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
     Support.DetailsClient { id: apiClient }
@@ -39,7 +41,7 @@ TestCase {
     readonly property string filmId: "040a5795-39c6-5bc3-8455-aa598cb0421a"
     readonly property string seriesId: "fb864c18-73c3-5388-b8ad-a7b93696924f"
 
-    // Shapes from the stand-in's S11 fixtures.
+    // Shapes as the sample server sends them.
     function filmDetails(change) {
         return Object.assign({
             id: filmId, title: "Quiet Orbit", type: "movie", year: 2022, runtime_seconds: 7080,
@@ -89,7 +91,7 @@ TestCase {
     function libraryRow(id, type, title, playback) {
         var item = { id: id, type: type, title: title, year: 2020, updated_at: "2026-11-20 20:00:00",
                      runtime_seconds: type === "movie" ? 7080 : 0, description: "From the library.",
-                     genres: ["Drama"], progress: 0, poster_url: "qrc:/icons/play.svg", backdrop_url: "qrc:/icons/play.svg" }
+                     genres: ["Drama"], progress: 0, poster_url: standInPicture, backdrop_url: standInPicture }
         if (playback) {
             item.playback_state = playback
         }
@@ -479,7 +481,7 @@ TestCase {
         compare(store.title, "Paper Lanterns")                 // while the details are on their way
         compare(store.kind, "series")
         verify(store.isSeries)
-        compare(store.posterUrl, "qrc:/icons/play.svg")
+        compare(store.posterUrl, standInPicture)
         compare(store.resumeEpisodeId, "ep-24")
         compare(store.playDetail, "23 min left")
 

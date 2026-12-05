@@ -1069,7 +1069,7 @@ TestCase {
         compare(apiClient.sent("startPlayback"), 3)
         apiClient.playStarts()
 
-        // A file the server no longer finds on its disk cannot be played, as on the classic page.
+        // A file the server no longer finds on its disk cannot be played, as on the classic page before it.
         var lostFile = title.files.get(0)
         lostFile.gone = true
         title.files.upsert(lostFile)

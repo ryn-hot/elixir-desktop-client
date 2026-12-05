@@ -89,7 +89,7 @@ TestCase {
         return { mode: mode, movie: { audio: movieAudio, subtitles: [], profiles: [] }, tv: { audio: tvAudio, subtitles: [], profiles: [] },
                  anime: { audio: [], subtitles: [], profiles: animeProfiles }, unknownLanguage: "allow_lower_priority" }
     }
-    // standin/fixtures/S15/preferences.json
+    // The server's preferences with everything saved
     function full() {
         return {
             preferences: {
@@ -103,7 +103,7 @@ TestCase {
             sourceSuiteProviders: [torrentioStatus()]
         }
     }
-    // standin/fixtures/S15/preferences.empty.json: a new server with nothing saved
+    // A new server with nothing saved
     function empty() {
         return {
             preferences: {

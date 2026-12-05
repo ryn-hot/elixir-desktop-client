@@ -775,7 +775,7 @@ Item {
     // ---- is the add-on busy with something ----
 
     // The status says it is starting, or the page's words say a check or a store task runs. The
-    // server gives no field for the second, so the words today's page looks for are kept here,
+    // server gives no field for the second, so the words the classic page looked for are kept here,
     // exactly, and nowhere else.
     function workOf() {
         if (item !== null && said(item.severity) === "progress") {
@@ -1138,7 +1138,7 @@ Item {
         }
         return out
     }
-    // Runs a button of the server's page, in today's order. Gives { road, action, params,
+    // Runs a button of the server's page, in the classic page's order. Gives { road, action, params,
     // missing, words }; road is what happened or what the page must open now:
     //   navigate  another add-on's page was pushed on the stack (nothing sent)
     //   store     the add-on store, with the kind of add-on asked for, was pushed
@@ -1517,7 +1517,7 @@ Item {
 
     // ---- links ----
 
-    // Opens an address in the outside browser, as today's page does: an address on the server
+    // Opens an address in the outside browser, as the classic page did: an address on the server
     // gets its address in front, and the app's own page of an add-on gets the sign-in added. Gives
     // "" when it opened, or why it did not: a sign-in about to run out is renewed first.
     function openOwnPage(url) {

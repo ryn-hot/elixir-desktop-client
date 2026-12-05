@@ -48,7 +48,7 @@ TestCase {
     }
     Component { id: askComponent; Glasshouse.Ask { failWords: "Could not stop this video." } }
 
-    // Shapes from the stand-in's S13 admin/sessions fixture.
+    // Shapes of the admin/sessions answer, as the sample server sends it.
     function playingOne(change) {
         return Object.assign({
             id: "ee5f94e9-c64c-5371-8cc3-79f61e19e254", user_id: "04b3a3fa-56cc-5a6c-a14f-318951b7ee5b",

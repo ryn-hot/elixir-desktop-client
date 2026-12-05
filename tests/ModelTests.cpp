@@ -1052,7 +1052,7 @@ void ModelTests::libraryChangedItemKeepsItsRowAndNamesItsRoles() {
     QCOMPARE(changed.first().at(1).toModelIndex().row(), 7);
     QList<int> roles = changed.first().at(2).value<QList<int>>();
     std::sort(roles.begin(), roles.end());
-    // the fraction, when it was played, and since milestone 4 where it stopped and how long it is
+    // the fraction, when it was played, where it stopped and how long it is
     QCOMPARE(roles, (QList<int>{MediaRoles::ProgressRole, MediaRoles::LastPlayedAtRole,
                                 MediaRoles::ResumeSecondsRole, MediaRoles::DurationSecondsRole}));
     QCOMPARE(seven.row(), 7);

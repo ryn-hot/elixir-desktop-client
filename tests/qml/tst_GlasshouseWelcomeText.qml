@@ -5,7 +5,7 @@ import "../../src/qml/glasshouse/settings" as Settings
 
 // The Welcome card's words (glasshouse/welcome/WelcomeText.qml). What matters: every answer the
 // app's C++ can hand over for a finished account request turns into the field and the sentence
-// the specification's table gives, told apart by status and code and, where the server sends two
+// WelcomeText's table gives, told apart by status and code and, where the server sends two
 // refusals with the same status and code, by its message matched exactly; anything else falls
 // to a plain line, never to the server's or Qt's text; the words Settings already says are
 // Settings' own; and no word a person must not see is ever given.
@@ -87,7 +87,7 @@ TestCase {
         compare(got.actionWords, words.actionWords(got.action))
     }
 
-    // ---- said(detail): the specification's table, row by row ----
+    // ---- said(detail): the table, row by row ----
 
     function test_said_signIn_401_is_under_password() {
         // elixir-server src/http/handlers/auth.rs 194 (no such account) and 700 (wrong password)
@@ -680,8 +680,7 @@ TestCase {
             setupCodeLine: "This server has no account yet. Type the set-up code shown on the server's computer when it starts.",
             setupCodeWrong: "That set-up code isn't right.",
             setupCodeEmpty: "Type the set-up code.",
-            signupClosed: "This server isn't taking new accounts. Ask the person who runs it.",
-            classicFirstAccount: "Switch to the new look to make the first account."
+            signupClosed: "This server isn't taking new accounts. Ask the person who runs it."
         }
         for (var name in fixed) {
             compare(words[name], fixed[name], name)

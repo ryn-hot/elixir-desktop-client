@@ -15,6 +15,8 @@ TestCase {
     id: testCase
     name: "GlasshouseFindParts"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     Support.FindClient { id: apiClient }
 
@@ -310,8 +312,8 @@ TestCase {
     }
 
     function test_a_poster_when_there_is_one() {
-        var row = make(rowComponent, { posterUrl: "qrc:/icons/play.svg" })
-        compare(String(part(row, "resultPoster").source), "qrc:/icons/play.svg")
+        var row = make(rowComponent, { posterUrl: standInPicture })
+        compare(String(part(row, "resultPoster").source), standInPicture)
         compare(part(row, "resultPoster").title, "Lantern Bay")
     }
 
@@ -337,7 +339,7 @@ TestCase {
         compare(row.height, 88)
     }
 
-    // K2: at the drawings' width the sentence beside the pill is never cut mid-way: it takes two
+    // At the drawings' width the sentence beside the pill is never cut mid-way: it takes two
     // lines, and when two are not enough the row takes its two-line form.
     function test_the_sentence_is_never_cut() {
         var row = make(rowComponent, {
@@ -452,7 +454,7 @@ TestCase {
         verify(!shownIn(line, "whereError"))
     }
 
-    // find-page-2: the record held while something is out (a save, or its load): busy, and
+    // The record held while something is out (a save, or its load): busy, and
     // nothing opens.
     function test_the_line_is_busy_while_the_record_is_held() {
         var line = make(whereComponent, { held: true })
@@ -475,7 +477,7 @@ TestCase {
         verify(!choose.busy)
     }
 
-    // find-new-3: the record is not in and nothing is out. The line is not busy (it waits for
+    // The record is not in and nothing is out. The line is not busy (it waits for
     // nothing); "Change…" and "Choose…" ask for the record and open nothing, and once it is
     // asked for the line is busy and the keyboard stays on the choice. "Open Add-ons" needs no
     // record and is never held.
@@ -543,7 +545,7 @@ TestCase {
         compare(addOnsSpy.count, 2)
     }
 
-    // find-v2-1: "Choose…" pressed from the keyboard while the record is not in; the load goes
+    // "Choose…" pressed from the keyboard while the record is not in; the load goes
     // out, and fails again. The choice that stood there is hidden: the keyboard goes back to the
     // press that stands in its place, and no key reaches the hidden choice.
     function test_a_hidden_choice_never_holds_the_keyboard() {
@@ -572,7 +574,7 @@ TestCase {
         compare(pickedSpy.count, 0)
     }
 
-    // find-v2-2: the line's action changes while "Change…" holds the keyboard: the keyboard goes
+    // The line's action changes while "Change…" holds the keyboard: the keyboard goes
     // to what stands there now, with no warning, and a key there does what it says.
     function test_the_keyboard_follows_what_stands_after_the_words() {
         failOnWarning(/activeFocusOnTab/)
@@ -628,7 +630,7 @@ TestCase {
         verify(shownIn(line, "whereMark"))
         compare(String(part(line, "whereWords").color), String(Qt.color("#FFB340")))
         verify(!shownIn(line, "whereChange"))
-        // The choice in place, with nothing shown as chosen, and without the choice in use (K3).
+        // The choice in place, with nothing shown as chosen, and without the choice in use.
         var choose = part(line, "whereChoose")
         compare(find(choose, "selectValue").text, "Choose…")
         click(choose)

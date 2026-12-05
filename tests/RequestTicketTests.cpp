@@ -681,7 +681,7 @@ void RequestTicketTests::existingSignalsAreUnchanged() {
 QTEST_GUILESS_MAIN(RequestTicketTests)
 
 // A card that says which episode a series stopped in asks for the season's episodes quietly:
-// the answer comes on a signal of its own, so a classic page that listens for episodes does not
+// the answer comes on a signal of its own, so another page that listens for episodes does not
 // take it for its own.
 void RequestTicketTests::episodeNamesComeOnTheirOwnSignal() {
     m_answers.byPath.insert("/api/v1/library/seasons/season-2/episodes",

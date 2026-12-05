@@ -845,7 +845,7 @@ TestCase {
 
     // ---- names, words, and what a screen reader hears ----
 
-    function test_every_name_the_specification_lists() {
+    function test_every_named_part_is_shown() {
         make({ baseUrl: home, email: sam, registryUrl: "https://account.example.test", controlPlaneToken: "token" })
         twoAtHome()
         verify(discovery.registryArrives([{ server_id: "s1", device_name: "Studio Server", status: "online",

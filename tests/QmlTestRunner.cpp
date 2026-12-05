@@ -8,28 +8,35 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickStyle>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QtQml>
 #include <QtQuickTest/quicktest.h>
 
 #include "backend/LibraryModel.h"
 
-// Test-only monotonic timing. Never client telemetry or a source/permission fact.
-class MarketplaceRenderClock final : public QObject {
-  Q_OBJECT
-public:
-  explicit MarketplaceRenderClock(QObject *parent) : QObject(parent) {}
-  Q_INVOKABLE void start() { m_elapsed.start(); }
-  Q_INVOKABLE qint64 elapsed() const { return m_elapsed.elapsed(); }
-private:
-  QElapsedTimer m_elapsed;
-};
-
 class QmlTestSetup final : public QObject {
   Q_OBJECT
 
 public slots:
   void applicationAvailable() {
+    // Settings of the suite's own, made before any QML is loaded: a name that is not the app's,
+    // the INI format, and a folder made for this run. A Settings in a test that names no file,
+    // as the app's own parts name none, then reads and writes a file in that folder, never this
+    // computer's preferences. The folder goes when the run ends.
+    if (!settingsFolder.isValid()) {
+      qFatal("Unable to make a folder for the tests' settings");
+    }
+    QCoreApplication::setOrganizationName(QStringLiteral("ElixirClientTests"));
+    QCoreApplication::setOrganizationDomain(QStringLiteral("tests.invalid"));
+    QCoreApplication::setApplicationName(QStringLiteral("QmlTests"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                       settingsFolder.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope,
+                       settingsFolder.path() + QStringLiteral("/system"));
+
     QQuickStyle::setStyle(QStringLiteral("Fusion"));
     QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/OpenSans.ttf"));
     QFontDatabase::addApplicationFont(
@@ -61,40 +68,18 @@ public slots:
     engine->rootContext()->setContextProperty(
         QStringLiteral("liveAccessibilityGolden"),
         goldenDocument.object().toVariantMap());
+    // The folder made for this run, and the file in it where a Settings that names no file
+    // keeps its values, so that a test can check them.
     engine->rootContext()->setContextProperty(
-        QStringLiteral("c12CaptureDir"),
-        qEnvironmentVariable("ELIXIR_C12_CAPTURE_DIR"));
+        QStringLiteral("testSettingsFolder"),
+        QUrl::fromLocalFile(settingsFolder.path() + QStringLiteral("/")));
     engine->rootContext()->setContextProperty(
-        QStringLiteral("marketplaceCaptureDir"),
-        qEnvironmentVariable("ELIXIR_MARKETPLACE_CAPTURE_DIR"));
-    engine->rootContext()->setContextProperty(
-        QStringLiteral("marketplaceRenderPerformance"),
-        qEnvironmentVariable("ELIXIR_MARKETPLACE_RENDER_PERFORMANCE") == "1");
-    engine->rootContext()->setContextProperty(
-        QStringLiteral("marketplaceRenderClock"), new MarketplaceRenderClock(engine));
-    // Match ApiClient's QJsonObject::toVariantMap() projection, including the
-    // native nested empty tag list. A JS-only mock can hide Qt list-conversion
-    // problems in the setup-to-browse handoff.
-    engine->rootContext()->setContextProperty(
-        QStringLiteral("marketplacePreparedSearchFixture"),
-        QJsonObject{
-            {QStringLiteral("phase"), QStringLiteral("ready")},
-            {QStringLiteral("query_id"),
-             QStringLiteral("70000000-0000-4000-8000-000000000008")},
-            {QStringLiteral("query"),
-             QJsonObject{{QStringLiteral("text"), QString()},
-                         {QStringLiteral("tags"), QJsonArray{}},
-                         {QStringLiteral("limit"), 20}}},
-            {QStringLiteral("preparation"), QJsonObject{
-                {QStringLiteral("schema_version"), 1}, {QStringLiteral("phase"), QStringLiteral("waiting")},
-                {QStringLiteral("scope"), QStringLiteral("current_local_catalog")},
-                {QStringLiteral("examined"), 43}, {QStringLiteral("available"), 40},
-                {QStringLiteral("omitted"), 3}, {QStringLiteral("pages"), 3},
-                {QStringLiteral("received"), 60},
-                {QStringLiteral("local_pass_complete"), false}, {QStringLiteral("network_complete"), false},
-                {QStringLiteral("metadata_only"), true}}}}
-            .toVariantMap());
+        QStringLiteral("testSettingsFile"),
+        QUrl::fromLocalFile(QSettings().fileName()));
   }
+
+private:
+  QTemporaryDir settingsFolder;
 };
 
 QUICK_TEST_MAIN_WITH_SETUP(elixir_qml, QmlTestSetup)

@@ -15,6 +15,8 @@ TestCase {
     id: testCase
     name: "GlasshouseDownloadsStore"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
     Support.DownloadsClient { id: apiClient }
@@ -51,7 +53,7 @@ TestCase {
     readonly property string nine: "b48c911f-85b9-5726-bc78-967b8a08e495"
     readonly property string ironRelease: "e47370d8-16b8-5542-ab99-b0d8d6deb07f"
 
-    // ---- the sample server's list (fixtures S15, acquisition.json), shapes as it sends them ----
+    // ---- the sample server's list, shapes as it sends them ----
 
     function evidence(extra) {
         var out = [{ label: "Source", value: "Torrentio (torrentio_stremio)", tone: "neutral" }]
@@ -405,7 +407,7 @@ TestCase {
         row = rowOf(store, halcyon)
         compare(row.subWords, "Season 2 · 12 episodes")
         compare(row.group, "progress")
-        // The server says "requested", but its first episode is being looked for (W2).
+        // The server says "requested", but its first episode is being looked for.
         compare(row.pill, "searching")
         compare(row.pillWords, "Searching")
         compare(row.sentence, "Looking for the best copy…")
@@ -443,7 +445,7 @@ TestCase {
 
     function test_what_the_sample_has_none_of() {
         libraryModel.setItems([{ id: "lib-paper", type: "series", title: "Paper Lanterns", year: 2020,
-                                 updated_at: "2026-11-20 20:00:00", poster_url: "qrc:/icons/play.svg" }])
+                                 updated_at: "2026-11-20 20:00:00", poster_url: standInPicture }])
         var store = loadedStore(sample(extraItems(), { activeCount: 8, recentCompletedCount: 2 }))
 
         var row = rowOf(store, "quiet-harbor")
@@ -526,7 +528,7 @@ TestCase {
         compare(rowOf(store, "nothing").sentence, "Needs you")
     }
 
-    // V69: asking for the waiting list changes data on the server, and the frame keeps it fresh.
+    // Asking for the waiting list changes data on the server, and the frame keeps it fresh.
     function test_the_review_list_is_never_asked_for() {
         var store = makeStore({ active: false })
         store.active = true
@@ -647,7 +649,7 @@ TestCase {
         compare(store.rows.count, 15)
     }
 
-    // V23, V70: failed downloads are in neither activeCount nor recentCompletedCount, so a cut that
+    // Failed downloads are in neither activeCount nor recentCompletedCount, so a cut that
     // left out only failed ones looked whole; the needs-you count shows them.
     function test_a_look_that_leaves_out_failed_downloads_is_partial() {
         var store = loadedStore(sample(withFailed(), { activeCount: 10, recentCompletedCount: 0, needsAttentionCount: 5 }))
@@ -685,7 +687,7 @@ TestCase {
         compare(store.rows.count, 13)
     }
 
-    // V24, V77: the page's own 50 is the truth for the page, also when the counts say there are
+    // The page's own 50 is the truth for the page, also when the counts say there are
     // more; the store says that only the first 50 are shown.
     function test_a_list_of_fifty_is_the_truth_and_says_there_are_more() {
         var store = loadedStore(sample(many(50), { activeCount: 50, recentCompletedCount: 0, needsAttentionCount: 0 }))
@@ -713,7 +715,7 @@ TestCase {
         compare(store.moreWords, "")
     }
 
-    // V58, V76: the client's own 12 after a remove is partial, and would keep the removed row.
+    // The client's own 12 after a remove is partial, and would keep the removed row.
     function test_a_row_this_page_took_out_does_not_come_back_from_a_partial_look() {
         var store = loadedStore(sample(many(20), { activeCount: 20, recentCompletedCount: 0, needsAttentionCount: 0 }))
         var twenty = many(20)
@@ -747,7 +749,7 @@ TestCase {
         verify(store.rows.indexOfKey("bulk-15") >= 0)
     }
 
-    // W1, W31: the press ends before any list without the row has come (the client's own 12 was
+    // The press ends before any list without the row has come (the client's own 12 was
     // folded behind a look in flight), so the row is still held when the page says it went. The
     // next partial look that does not hold it is what takes it out.
     function test_a_row_that_went_while_still_held_goes_with_the_next_partial_look() {
@@ -840,7 +842,7 @@ TestCase {
         verify(store.loading)                               // what was owed was a load
     }
 
-    // V29: the list the client holds may be another person's or another server's.
+    // The list the client holds may be another person's or another server's.
     function test_a_list_held_before_is_not_shown() {
         apiClient.setDownloads(sample())
         var store = makeStore({ active: false })
@@ -893,7 +895,7 @@ TestCase {
         apiClient.baseUrl = "http://192.168.1.20:44301"
     }
 
-    // V68, V49: a token refresh is not a reason to ask.
+    // A token refresh is not a reason to ask.
     function test_a_token_refresh_asks_nothing_and_a_sign_in_asks_once() {
         var store = loadedStore()
         var before = apiClient.calls.length
@@ -908,8 +910,8 @@ TestCase {
         compare(apiClient.sent("fetchMediaAcquisition"), 2)
     }
 
-    // V25: the client folds a request into the one in flight and sends nothing under its ticket.
-    // W32: the frame's look waited behind the store's own load and went out under its ticket. The
+    // The client folds a request into the one in flight and sends nothing under its ticket.
+    // The frame's look waited behind the store's own load and went out under its ticket. The
     // load was answered; only that look failed, so the load did not.
     function test_a_load_whose_only_failure_is_the_look_behind_it_is_answered() {
         apiClient.folds = true
@@ -982,7 +984,7 @@ TestCase {
 
     // ---- the tabs and the search ----
 
-    // ACQ-022: the counts end with the speed of every transfer downloading now, each counted
+    // The counts end with the speed of every transfer downloading now, each counted
     // once (six episodes of Saltwater Kings share one), and with nothing when none gives one.
     function test_the_counts_end_with_the_speed_in_all() {
         var unsaid = { totalDownloadRateBps: null }       // a server that gives no total: the parts are summed
@@ -1117,10 +1119,10 @@ TestCase {
         var alone = store.partsOf(ember)
         compare(alone[0].sizeWords, "410 MB of 2.1 GB")
         compare(alone[0].speedWords, "4.4 MB/s")
-        compare(alone[0].percentWords, "18%")                // W6: the same figure as its row
+        compare(alone[0].percentWords, "18%")                // the same figure as its row
         compare(alone[0].percentWords, rowOf(store, ember).percentWords)
 
-        // W6: the server gives the row and its one part different figures: the row shows the part's.
+        // The server gives the row and its one part different figures: the row shows the part's.
         var items = sampleItems()
         items[1].children[0].progressPercent = 21
         look(items)
@@ -1301,7 +1303,7 @@ TestCase {
 
     function test_what_opens_and_the_words_after() {
         libraryModel.setItems([{ id: "lib-paper", type: "series", title: "Paper Lanterns", year: 2020,
-                                 updated_at: "2026-11-20 20:00:00", poster_url: "qrc:/icons/play.svg" }])
+                                 updated_at: "2026-11-20 20:00:00", poster_url: standInPicture }])
         var store = loadedStore(sample(extraItems()))
         compare(JSON.stringify(store.navigation("quiet-harbor", "open_review")),
                 JSON.stringify({ kind: "review", releaseId: "r-quiet", subscriptionId: "s-quiet" }))
@@ -1429,7 +1431,7 @@ TestCase {
         compare(apiClient.sent("fetchNetworkProtectionStatus"), 1)
     }
 
-    // V28: what the client held before may be from before a sign-out or from another server.
+    // What the client held before may be from before a sign-out or from another server.
     function test_a_protection_status_held_before_is_not_shown_and_is_asked_for() {
         apiClient.networkProtectionStatus = protection("protected", warp)
         var store = makeStore()
@@ -1488,7 +1490,7 @@ TestCase {
         verify(gone.isOpen(ember))
     }
 
-    // V20, V30, V59: only a list that is the truth can say the download is not there.
+    // Only a list that is the truth can say the download is not there.
     function test_focus_is_missing_only_from_a_list_that_is_the_truth() {
         apiClient.setDownloads(sample(many(12), { activeCount: 20, recentCompletedCount: 0, needsAttentionCount: 0 }))
         var store = makeStore({ focusId: "bulk-15" })
@@ -1510,7 +1512,7 @@ TestCase {
 
     // ---- the headline counts what the page shows as needing you ----
 
-    // V13: the server's needs-you count leaves out downloads that only have a blocker.
+    // The server's needs-you count leaves out downloads that only have a blocker.
     function test_the_headline_counts_every_row_that_needs_you() {
         var blocked = function(id) {
             return Object.assign(common(id, id, "movies", 2020), { phase: "requested", children: [],
@@ -1536,10 +1538,10 @@ TestCase {
 
     // ---- whether a row still offers an action ----
 
-    // V57: the page checks before it asks and before it sends.
+    // The page checks before it asks and before it sends.
     function test_offers_follows_the_list() {
         libraryModel.setItems([{ id: "lib-paper", type: "series", title: "Paper Lanterns", year: 2020,
-                                 updated_at: "2026-11-20 20:00:00", poster_url: "qrc:/icons/play.svg" }])
+                                 updated_at: "2026-11-20 20:00:00", poster_url: standInPicture }])
         var store = loadedStore(sample(extraItems()))
         verify(store.offers(salt, "cancel_acquisition_downloads"))
         verify(store.offers(iron, "find_another_release"))
@@ -1563,7 +1565,7 @@ TestCase {
 
     function test_no_inside_word_in_anything_a_person_sees() {
         libraryModel.setItems([{ id: "lib-paper", type: "series", title: "Paper Lanterns", year: 2020,
-                                 updated_at: "2026-11-20 20:00:00", poster_url: "qrc:/icons/play.svg" }])
+                                 updated_at: "2026-11-20 20:00:00", poster_url: standInPicture }])
         var store = loadedStore(sample(extraItems()))
         apiClient.says({ acquisitionReviewReleases: [{ release: { releaseId: ironRelease } }, { release: { releaseId: "x" } }] })
         apiClient.says({ networkProtectionStatus: protection("protected", warp) })
@@ -1611,7 +1613,7 @@ TestCase {
             actions: [], children: [] })
     }
 
-    // V14, V26, V56, V75: the server's status line for a download nobody has looked for yet is
+    // The server's status line for a download nobody has looked for yet is
     // not a sentence for people.
     function test_a_download_only_asked_for_says_so_plainly() {
         var unknown = Object.assign(common("new-phase", "New Phase", "tv", 2020), {
@@ -1637,14 +1639,14 @@ TestCase {
         var items = sampleItems().concat([managerAdd("Starling", "anime", "Sonarr (sonarr)"),
                                           managerAdd("Nameless", "movies", ""), unknown, queuedOne, halfDone, halfStuck])
         var store = loadedStore(sample(items, { activeCount: 12 }))
-        // W2: Elixir is looking for one of its episodes, so it is not "only asked for".
+        // Elixir is looking for one of its episodes, so it is not "only asked for".
         compare(rowOf(store, halcyon).pill, "searching")
         compare(rowOf(store, halcyon).sentence, "Looking for the best copy…")
         compare(rowOf(store, "queued-one").pill, "queued")
         compare(rowOf(store, "queued-one").pillWords, "Queued")
         compare(rowOf(store, "queued-one").sentence, "Waiting its turn")
         // One episode done, or stuck, and the next not looked for: the row is not done, and
-        // Elixir has looked for some of it (X2).
+        // Elixir has looked for some of it.
         compare(rowOf(store, "half-done").pill, "asked")
         compare(rowOf(store, "half-done").pillWords, "Asked for")
         compare(rowOf(store, "half-done").sentence, "Waiting to look for the rest.")
@@ -1671,7 +1673,7 @@ TestCase {
         }
     }
 
-    // V15: a finished download that found nothing, or only some, does not say it was all added.
+    // A finished download that found nothing, or only some, does not say it was all added.
     function test_a_finished_download_says_what_it_added() {
         var finished = function(id, imported, noResults, targets) {
             return Object.assign(common(id, id, "tv", 2020), {
@@ -1689,7 +1691,7 @@ TestCase {
         compare(lineOf(store.technicalLines("some"), "Result").value, "5 added, 3 not found, out of 8 episodes")
     }
 
-    // V17, V32: a film has no episodes.
+    // A film has no episodes.
     function test_looking_again_for_a_film_says_it() {
         var store = loadedStore(sample(extraItems()))
         compare(texts(rowOf(store, iron).menu), "Look for it again,Remove from downloads…")
@@ -1710,7 +1712,7 @@ TestCase {
         compare(rowOf(store, "lantern-film").actionWords, "Look for it again")
     }
 
-    // V27: sizes and speeds in steps of 1024, as today's page and the approved picture.
+    // Sizes and speeds in steps of 1024, as the classic page counted them.
     function test_sizes_are_counted_in_steps_of_1024() {
         var store = loadedStore()
         compare(store.ofWords(9771050598, 15784004812), "9.1 of 14.7 GB")
@@ -1718,7 +1720,7 @@ TestCase {
         compare(store.bytesWords(5 * 1048576), "5.0 MB")
         compare(store.speedWords(11200000), "10.7 MB/s")
         compare(store.speedWords(650000), "635 KB/s")
-        // W7: each figure in the unit where it is at least 1 and below 1024 once rounded; the
+        // Each figure in the unit where it is at least 1 and below 1024 once rounded; the
         // unit said once when both share it.
         compare(store.ofWords(0, 15784004812), "0 of 14.7 GB")
         compare(store.ofWords(13212057, 15784004812), "12.6 MB of 14.7 GB")
@@ -1733,7 +1735,7 @@ TestCase {
         compare(lineOf(store.technicalLines(ember), "Upload speed").value, "635 KB/s")
     }
 
-    // V60: rows there, but the tab or the search shows none of them.
+    // Rows there, but the tab or the search shows none of them.
     function test_the_words_when_nothing_shows() {
         var store = makeStore()
         compare(store.emptyWords, "")                       // nothing loaded: the page's own words
@@ -1747,7 +1749,7 @@ TestCase {
         compare(store.emptyWords, "")
         store.setQuery("no such title")
         compare(store.emptyWords, "No download matches your search.")
-        // W3: it matches, under another tab.
+        // It matches, under another tab.
         store.setQuery("salt")
         store.setTab("done")
         compare(store.emptyWords, "No download in this tab matches your search.")
@@ -1762,7 +1764,7 @@ TestCase {
         compare(store.emptyWords, "")                       // no rows at all: the page's empty words
     }
 
-    // V16: what the server says of a download, beyond the row's own sentence, opens with it.
+    // What the server says of a download, beyond the row's own sentence, opens with it.
     function test_the_opened_row_tells_what_the_server_says() {
         var asked = waitingPart("asked-with-detail", "S01E03")
         asked.detail = "The target waits for the user's indexer."
@@ -1777,7 +1779,7 @@ TestCase {
         compare(rowOf(store, "Starling").sentence, "Sonarr is looking for a copy.")
         verify(rowOf(store, "Starling").canOpen)            // its technical details
         compare(rowOf(store, salt).detailWords, "6 downloading out of 8 episodes.")
-        // W41: what needs you speaks for itself; the server's tally said "failed".
+        // What needs you speaks for itself; the server's tally said "failed".
         compare(rowOf(store, iron).detailWords, "")
         compare(rowOf(store, nine).detailWords, "1 added out of 1 file.")
         compare(rowOf(store, halcyon).detailWords, "")      // "0 of 12 targets imported.": nothing counted
@@ -1808,21 +1810,21 @@ TestCase {
         compare(store.partsOf(halcyon)[0].statusWords, "")
     }
 
-    // V21: how long each transfer has left, and the stream route's own name.
+    // How long each transfer has left, and the stream route's own name.
     function test_technical_details_tell_time_left_and_the_stream_route() {
         var items = sampleItems()
         items[1].children[0].routeLogicalId = "acquisition.http_stream.default"
         items[1].children[0].routeProviderLabel = ""
         items[1].children[0].streamRuntime = { egress: { routeLabel: "Direct HTTPS debrid" } }
         items[1].evidence = evidence()                      // only the transfer names its route
-        // W5: two transfers, each with its own time, and the download's own another.
+        // Two transfers, each with its own time, and the download's own another.
         items.push(Object.assign(common("two-copies", "Two Copies", "tv", 2020), {
             phase: "downloading", etaSeconds: 3700, progressPercent: 30,
             children: [transfer("tc-1", "S01E01", "dl-1", "r-1", "Two.Copies.S01E01 · 1080p", { etaSeconds: 600 }),
                        transfer("tc-2", "S01E02", "dl-2", "r-2", "Two.Copies.S01E02 · 720p", { etaSeconds: 90000 })] }))
         var store = loadedStore(sample(items, { activeCount: 7 }))
         var lines = store.technicalLines(salt)
-        // W4, W40: the label says "left" already.
+        // The label says "left" already.
         compare(lineOf(lines, "Time left").value, "6 min")
         compare(lines.filter(function(one) { return one.label === "Time left" }).length, 1)   // the pack and the item agree
         compare(rowOf(store, salt).sentence, "6 min left")
@@ -1847,7 +1849,7 @@ TestCase {
         compare(lineOf(store.technicalLines(ember), "Downloaded through").value, "HTTP stream download")
     }
 
-    // V33 and V22: each label and value once; the server's own labels made plain.
+    // Each label and value once; the server's own labels made plain.
     function test_technical_details_say_nothing_twice() {
         var items = sampleItems().concat([managerAdd("Starling", "anime", "Sonarr (sonarr)")])
         items[0].evidence.push({ label: "Acquisition targets", value: "8" })

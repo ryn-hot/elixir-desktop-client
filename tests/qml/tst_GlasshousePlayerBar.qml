@@ -634,7 +634,7 @@ TestCase {
         compare(scrubber.hovering, true)
     }
 
-    // pp-3: the time under the pointer on the scrubber above the speaker is drawn over the open
+    // The time under the pointer on the scrubber above the speaker is drawn over the open
     // volume panel, not under it. The label's glass lets a little of what is behind it through,
     // so hiding the panel may shift its pixels a shade, but never by more than that.
     function test_the_time_under_the_pointer_is_drawn_over_the_open_volume_panel() {

@@ -6,7 +6,7 @@
 //   - the log and Qt's compiled-QML cache go to the private folder; shader caches are off.
 //
 // The network is fenced by the operating system, not by this program. The preview must be
-// started through docs/client-contract/standin/preview.py, which runs it inside a macOS
+// started by the runner that starts this program, which runs it inside a macOS
 // sandbox that allows connections to the stand-in server's port on this computer and to
 // nothing else: not the real Elixir server on port 44301, not any other address, not the
 // video player's own connections, not a name lookup, not the browser. The same sandbox lets
@@ -19,15 +19,19 @@
 // It is built only with -DELIXIR_BUILD_PREVIEW=ON and is never packaged.
 //
 // usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] [--signed-out]
-//                             [--look classic|glasshouse]
+//                             [--look glasshouse] [--kept-classic-look]
 //                              [--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]
 //
 //   --server        the stand-in server. Must be http://127.0.0.1:<port>, and not port 44301.
 //   --root          private folder for settings and the log (default: <temp>/elixir-client-preview).
 //                   It must be new, or a folder an earlier preview run made.
-//   --look          which look to start in: classic (the default) or glasshouse. It is written
-//                   to the private settings before the app starts, where the app itself keeps
-//                   the choice.
+//   --look          kept so that older command lines still run: glasshouse is the one look, and
+//                   it changes nothing. classic is refused: the classic look was retired.
+//   --kept-classic-look  start as an app that an earlier version left in the classic look:
+//                   appearance/glasshouse=false is written to the private settings before the
+//                   app starts, so the app says once that the classic look has been retired
+//                   (and writes the new look back once its frame is built). Without it nothing
+//                   is written under appearance, and the app starts in the new look.
 //   --signed-out    start at the sign-in screen. Without it the app starts signed in as the
 //                   stand-in's sample person.
 //   --kept-sign-in  start with a kept sign-in and no access token, as the app starts on a
@@ -216,7 +220,7 @@ struct Config {
   QString email;
   QList<HomeServer> homeServers;
   int homeServersAfterMs = 0;
-  bool glasshouseLook = false;
+  bool keptClassicLook = false;
   bool stay = false;
   QString captureDir;
   QList<Step> steps;
@@ -1348,10 +1352,11 @@ int main(int argc, char *argv[]) {
       }
     } else if (argument == "--look" && hasValue) {
       const QByteArray look = argv[++i];
-      if (look != "classic" && look != "glasshouse") {
-        return fail("--look must be classic or glasshouse");
+      if (look != "glasshouse") {
+        return fail("the classic look was retired; --look takes only glasshouse, the one look there is");
       }
-      g.glasshouseLook = look == "glasshouse";
+    } else if (argument == "--kept-classic-look") {
+      g.keptClassicLook = true;
     } else if (argument == "--stay") {
       g.stay = true;
     } else if (argument == "--person-role" && hasValue) {
@@ -1381,12 +1386,12 @@ int main(int argc, char *argv[]) {
     } else {
       std::fprintf(stderr,
                    "usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] "
-                   "[--signed-out | --kept-sign-in KEY] [--email EMAIL] [--look classic|glasshouse] "
+                   "[--signed-out | --kept-sign-in KEY] [--email EMAIL] [--look glasshouse] [--kept-classic-look] "
                    "[--person-role ROLE --person-capabilities A,B --person-name NAME --person-type TYPE] "
                    "[--person-profile-id UUID] "
                    "[--home-server NAME=127.0.0.1:PORT ... [--home-servers-after MS]] "
                    "[--capture-plan FILE --capture-dir DIR [--stay]] [--size WxH]\n"
-                   "Start it through docs/client-contract/standin/preview.py.\n");
+                   "Start it through the runner that starts this program.\n");
       return 2;
     }
   }
@@ -1425,8 +1430,8 @@ int main(int argc, char *argv[]) {
   if (!networkIsFenced(g.server.port(), &unfenced)) {
     std::fprintf(stderr,
                  "preview: the network is not fenced (%s). The preview only runs inside the "
-                 "sandbox that docs/client-contract/standin/preview.py sets up; start it "
-                 "through that script\n",
+                 "sandbox that the runner that starts this program sets up; start it "
+                 "through that runner\n",
                  qPrintable(unfenced));
     return 2;
   }
@@ -1487,7 +1492,8 @@ int main(int argc, char *argv[]) {
     }
     preferences.setValue("session/baseUrl", serverText);
     preferences.setValue("session/registryUrl", serverText);
-    preferences.setValue("appearance/glasshouse", g.glasshouseLook);
+    // Only a run that asks for it keeps a look: the classic one, as an earlier version left it.
+    if (g.keptClassicLook) preferences.setValue("appearance/glasshouse", false);
     if (!g.email.isEmpty()) {
       // Where the app keeps the email of the last sign-in (kEmailKey in SessionManager.cpp).
       preferences.setValue("session/email", g.email);

@@ -12,12 +12,8 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
-#include <QJSValue>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonParseError>
-#include <QKeySequence>
 #include <QMap>
 #include <QProcessEnvironment>
 #include <QQmlComponent>
@@ -25,7 +21,6 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
-#include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -70,12 +65,14 @@ public:
   QMap<QString, QString> values;
 };
 struct Fixture {
-  bool live = false;
-  bool newLook = false, defaultLook = false; // start with the new look stored / with none stored
+  // Start with the classic look kept from an earlier version / with no look kept at all.
+  bool keptClassic = false, defaultLook = false;
   QString server = QStringLiteral("http://127.0.0.1:1");
-  QString email, extension, release, captures, privateRoot;
+  QString privateRoot;
   std::shared_ptr<VolatileFixtureVault> vault =
       std::make_shared<VolatileFixtureVault>();
+  // Started just before the app is, so a test can say how long after the start it looked.
+  QElapsedTimer sinceStart;
 } fixture;
 
 bool until(const std::function<bool()> &predicate, int milliseconds) {
@@ -132,11 +129,6 @@ QQuickItem *visual(QQuickItem *root, const QString &name) {
       return found;
   return nullptr;
 }
-QVariantMap map(QVariant value) {
-  if (value.metaType() == QMetaType::fromType<QJSValue>())
-    value = value.value<QJSValue>().toVariant();
-  return value.toMap();
-}
 bool privateDirectory(const QString &path) {
   const QFileInfo info(path);
   if (!info.isAbsolute() || !info.isDir() || info.isSymLink() ||
@@ -151,65 +143,25 @@ bool privateDirectory(const QString &path) {
   return true; // Unix ownership gates are separately exercised on Unix runners.
 #endif
 }
-bool readFixture() {
-  QFile input;
-  if (!input.open(stdin, QIODevice::ReadOnly))
-    return false;
-  constexpr int maximum = 160 * 1024;
-  QByteArray bytes;
-  while (bytes.size() <= maximum) {
-    const auto chunk = input.read(maximum + 1 - bytes.size());
-    if (chunk.isEmpty())
-      break;
-    bytes += chunk;
+// The kept look as the settings file holds it: the text after "glasshouse=" in its
+// [appearance] group, or "" when there is none. The file itself, read as text, so a value
+// still held only in memory does not count. It needs no running app, so main can read it again
+// after the app has quit.
+QString keptLookOnDisk() {
+  QSettings where(QSettings::IniFormat, QSettings::UserScope, "ElixirMedia",
+                  "Elixir");
+  QFile file(where.fileName());
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    return QString();
+  bool inGroup = false;
+  for (const auto &raw : QString::fromUtf8(file.readAll()).split('\n')) {
+    const auto line = raw.trimmed();
+    if (line.startsWith('['))
+      inGroup = line == "[appearance]";
+    else if (inGroup && line.startsWith("glasshouse="))
+      return line.mid(QString("glasshouse=").size());
   }
-  if (bytes.isEmpty() || bytes.size() > maximum)
-    return false;
-  QJsonParseError error;
-  const auto document = QJsonDocument::fromJson(bytes, &error);
-  if (error.error != QJsonParseError::NoError || !document.isObject())
-    return false;
-  const auto object = document.object();
-  if (object.value("schema_version") != 1 ||
-      object.value("fixture_only") != true ||
-      object.value("purpose") != "installation" ||
-      object.value("provider_setup_required") != true ||
-      object.value("password") != "fixture-password-only")
-    return false;
-  const QUrl url(object.value("server_url").toString());
-  if (!url.isValid() || url.scheme() != "http" || url.host() != "127.0.0.1" ||
-      url.port() <= 0 || !url.userInfo().isEmpty() || !url.path().isEmpty() ||
-      !url.query().isEmpty() || !url.fragment().isEmpty())
-    return false;
-  fixture.email = object.value("email").toString();
-  if (!fixture.email.endsWith("@management.example.test") ||
-      fixture.email.size() > 127)
-    return false;
-  const auto entries = object.value("expected").toArray();
-  if (entries.size() != 1)
-    return false;
-  fixture.extension =
-      entries.first().toObject().value("extension_id").toString();
-  fixture.release = entries.first().toObject().value("release_id").toString();
-  if (!QRegularExpression("^elx:[a-z2-7]{52}/[a-z0-9][a-z0-9-]{0,63}$")
-           .match(fixture.extension)
-           .hasMatch() ||
-      !QRegularExpression("^sha256:[a-f0-9]{64}$")
-           .match(fixture.release)
-           .hasMatch())
-    return false;
-  fixture.captures = QFileInfo(object.value("capture_directory").toString())
-                         .canonicalFilePath();
-  if (!privateDirectory(fixture.captures))
-    return false;
-  const auto temporary = QFileInfo(QDir::tempPath()).canonicalFilePath() + '/';
-  const auto sharedTemporary =
-      QFileInfo(QStringLiteral("/tmp")).canonicalFilePath() + '/';
-  if (!fixture.captures.startsWith(temporary) &&
-      (sharedTemporary == "/" || !fixture.captures.startsWith(sharedTemporary)))
-    return false;
-  fixture.server = url.toString();
-  return true;
+  return QString();
 }
 } // namespace
 
@@ -258,7 +210,6 @@ private slots:
   }
 
   void offline_real_bootstrap_is_credential_isolated() {
-    QVERIFY(!fixture.live);
     QVERIFY(until([&] { return !window->grabWindow().isNull(); }, 5000));
     // Observe an actual event-loop turn, rather than approving startup solely
     // from successful QML construction before deferred work runs.
@@ -329,323 +280,193 @@ private slots:
     delete geometryRoot;
   }
 
-  void protected_owner_setup_navigation_and_install_opt_in() {
-    QVERIFY(fixture.live);
-    progress.setFileName(fixture.captures + "/progress.jsonl");
-    QVERIFY(progress.open(QIODevice::WriteOnly | QIODevice::NewOnly));
-    QVERIFY(progress.setPermissions(QFileDevice::ReadOwner |
-                                    QFileDevice::WriteOwner));
-    QElapsedTimer original;
-    original.start();
-    QSignalSpy loggedIn(client, &ApiClient::loginSucceeded);
-    QSignalSpy loginFailed(client, &ApiClient::loginFailed);
-    QVERIFY(type("connectAccountEmail", fixture.email));
-    QVERIFY(type("connectAccountPassword", "fixture-password-only"));
-    QVERIFY(click("connectSignIn"));
-    QVERIFY(until([&] { return !loggedIn.isEmpty() || !loginFailed.isEmpty(); },
-                  15000));
-    QVERIFY(loggedIn.size() == 1 && loginFailed.isEmpty());
-    QVERIFY(until(
-        [&] {
-          return currentPage() == "marketplaceSetupView" &&
-                 client->homeRole() == "owner" &&
-                 client->activeProfileType() == "account" &&
-                 item("marketplaceSettingsView") &&
-                 item("marketplaceSettingsView")->property("loaded").toBool() &&
-                 client->marketplaceSettings()
-                     .value("runtime_fresh")
-                     .toBool() &&
-                 !client->marketplaceSettingsLoading();
-        },
-        20000));
-    QVERIFY(mark("provider_first_run_started"));
-    const auto initial = client->marketplaceSettings();
-    QCOMPARE(initial.value("settings").toMap().value("revision").toInt(), 0);
-    QVERIFY(!initial.value("provider_setup").toMap().value("enabled").toBool());
-    QVERIFY(item("marketplaceSetupBrowse") &&
-            item("marketplaceContributionSwitch") &&
-            item("marketplaceProviderConsent") &&
-            item("marketplaceProviderEnable"));
-    QVERIFY(!item("marketplaceSetupBrowse")->isEnabled());
-    QVERIFY(
-        item("marketplaceContributionSwitch")->property("checked").toBool());
-    QVERIFY(!item("marketplaceProviderConsent")->property("checked").toBool());
-    QVERIFY(!item("marketplaceProviderEnable")->isEnabled());
-    // This private qualification must NOT advertise or seed fixture material.
-    QVERIFY(click("marketplaceContributionSwitch"));
-    QVERIFY(click("marketplaceSaveButton"));
-    QVERIFY(until(
-        [&] {
-          return !client->marketplaceSettingsLoading() &&
-                 client->marketplaceSettings()
-                         .value("settings")
-                         .toMap()
-                         .value("preferences")
-                         .toMap()
-                         .value("contribution")
-                         .toString() == "off";
-        },
-        15000));
-    QVERIFY(mark("provider_first_run_preferences_saved"));
-    QVERIFY(click("marketplaceProviderConsent"));
-    QVERIFY(until(
-        [&] { return item("marketplaceProviderEnable")->isEnabled(); }, 1000));
-    QVERIFY(click("marketplaceProviderEnable"));
-    QVERIFY(until(
-        [&] {
-          const auto provider =
-              client->marketplaceSettings().value("provider_setup").toMap();
-          return !client->marketplaceConnectionSaving() &&
-                 provider.value("enabled").toBool() &&
-                 provider.value("consent_current").toBool();
-        },
-        20000));
-    QVERIFY(mark("provider_first_run_consent_saved"));
-    bool unavailable = false, diagnosticsSaved = true;
-    int stateChanges = 0;
-    QByteArray lastState;
-    const auto observeSetup = [&] {
-      auto state =
-          setupState(client->marketplaceSearch(), client->marketplaceSettings(),
-                     client->marketplaceSearchAvailableCount());
-      const auto *preparation = item("marketplaceBrowsePreparation");
-      state.insert("terminal_empty",
-                   preparation &&
-                       preparation->property("terminalEmpty").toBool());
-      state.insert("terminal_connection",
-                   preparation &&
-                       preparation->property("terminalConnection").toBool());
-      const auto bytes = QJsonDocument(state).toJson(QJsonDocument::Compact);
-      if (bytes != lastState && stateChanges < 32) {
-        diagnosticsSaved =
-            mark("provider_first_run_state", state) && diagnosticsSaved;
-        lastState = bytes;
-        ++stateChanges;
-      }
-      return state;
-    };
-    const bool firstPageFinished = until(
-        [&] {
-          const auto state = observeSetup();
-          const auto phase =
-              client->marketplaceSearch().value("phase").toString();
-          unavailable = phase == "unavailable" || phase == "stale" ||
-                        state.value("terminal_empty").toBool() ||
-                        state.value("terminal_connection").toBool();
-          return !diagnosticsSaved || unavailable ||
-                 (item("marketplaceSetupBrowse") &&
-                  item("marketplaceSetupBrowse")->isEnabled());
-        },
-        600000);
-    QVERIFY(mark("provider_first_run_wait_finished", observeSetup()));
-    if (!firstPageFinished || unavailable)
-      QVERIFY(capture("full-app-first-page-not-ready.png"));
-    QVERIFY(diagnosticsSaved);
-    QVERIFY(firstPageFinished);
-    QVERIFY2(!unavailable, "original protected setup ended without a checked "
-                           "page; no fixture retry");
-    QVERIFY(checkedCard());
-    const auto preparedQuery = client->marketplaceSearch().value("query_id");
-    QVERIFY(mark("provider_first_run_checked_page"));
-    QVERIFY(capture("full-app-checked-setup.png"));
-    QVERIFY(click("marketplaceSetupBrowse"));
-    QVERIFY(until(
-        [&] {
-          return currentPage() == "communityMarketplaceView" &&
-                 item("communityReviewInstallation") &&
-                 item("communityReviewInstallation")->isEnabled();
-        },
-        15000));
-    QCOMPARE(client->marketplaceSearch().value("query_id"), preparedQuery);
-    QVERIFY(checkedCard());
-    QVERIFY(mark("full_application_prepared_marketplace_opened"));
-    // Actual sidebar handlers, StackView transitions, lazy Extensions loader
-    // and Settings composition; no test-created shell or fabricated model.
-    QVERIFY(click("navigation_home"));
-    QVERIFY(until([&] { return currentPage() == "homeView"; }, 15000));
-    QVERIFY(click("navigation_settings"));
-    QVERIFY(until([&] { return currentPage() == "settingsView"; }, 15000));
-    QVERIFY(click("navigation_extensions"));
-    QVERIFY(until(
-        [&] {
-          return currentPage() == "extensionsView" &&
-                 item("communityMarketplaceButton") &&
-                 item("communityMarketplaceButton")->isEnabled();
-        },
-        15000));
-    QVERIFY(click("communityMarketplaceButton"));
-    QVERIFY(until(
-        [&] {
-          return currentPage() == "communityMarketplaceView" &&
-                 item("communityReviewInstallation") &&
-                 item("communityReviewInstallation")->isEnabled();
-        },
-        180000));
-    QVERIFY(checkedCard());
-    QVERIFY(click("communityReviewInstallation"));
-    QVERIFY(until(
-        [&] {
-          return item("marketplaceInstallationPane") &&
-                 item("marketplaceInstallationPane")
-                     ->property("reviewAvailable")
-                     .toBool() &&
-                 !client->marketplaceInstallationLoading();
-        },
-        90000));
-    const auto selected =
-        map(item("marketplaceInstallationPane")->property("selectedListing"));
-    QCOMPARE(selected.value("extension_id").toString(), fixture.extension);
-    QCOMPARE(selected.value("release_id").toString(), fixture.release);
-    QVERIFY(selected.value("direct_reference").toString().isEmpty());
-    QVERIFY(click("marketplaceStartInstallation"));
-    QVERIFY(phase("awaiting_approval", 180000));
-    QVERIFY(item("marketplaceAutomaticUpdates") &&
-            !item("marketplaceAutomaticUpdates")->property("checked").toBool());
-    QVERIFY(click("marketplaceAutomaticUpdates"));
-    QVERIFY(item("marketplaceAutomaticUpdates")->property("checked").toBool());
-    QVERIFY(click("marketplaceApproveInstallation"));
-    QVERIFY(phase("awaiting_setup", 180000));
-    QVERIFY(click("marketplaceSubmitSetup"));
-    QVERIFY(phase("awaiting_commit", 180000));
-    QVERIFY(click("marketplaceActivateInstallation"));
-    QVERIFY(phase("activated", 180000));
-    const auto operation = client->marketplaceInstallation();
-    QCOMPARE(operation.value("release_id").toString(), fixture.release);
-    QVERIFY(!operation.value("configured_instance").toString().isEmpty());
-    QVERIFY(capture("full-app-opted-in-activated.png"));
-    QVERIFY(mark("full_application_initial_version_activated"));
-    // Durable opt-in persistence and subsequent unattended execution require
-    // independent server evidence; clicking a checked box alone proves neither.
-    const QJsonObject result{{"schema_version", 1},
-                             {"fixture_only", true},
-                             {"production_bootstrap", true},
-                             {"main_qml", true},
-                             {"real_http", true},
-                             {"normal_login", true},
-                             {"isolated_credentials", true},
-                             {"first_run_controls", true},
-                             {"home_settings_extensions_navigation", true},
-                             {"catalog_card_install", true},
-                             {"automatic_opt_in_submitted", true},
-                             {"activated_versions", 1},
-                             {"elapsed_ms", original.elapsed()},
-                             {"durable_opt_in_independently_verified", false},
-                             {"unattended_update", false},
-                             {"native_invocation", false},
-                             {"public_distribution", false},
-                             {"real_paid_credentials", 0},
-                             {"performance_qualified", false}};
-    std::fprintf(
-        stdout, "ELIXIR_MARKETPLACE_FULL_APPLICATION_RESULT %s\n",
-        QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
-    std::fflush(stdout);
-  }
-
-  // The look switch in the real window, signed out: the other frame is loaded from the app's
-  // own resources, the same sign-in page opens inside it, and the choice is stored in this
-  // test's private settings.
-  void offline_look_switch_swaps_the_frame_and_is_remembered() {
-    QVERIFY(!fixture.live);
-    const auto frame = [&] { return window->property("frame").value<QObject *>(); };
-    const auto frameName = [&] {
-      return frame() ? frame()->objectName() : QStringLiteral("none");
-    };
-    const auto stored = [&] {
-      QSettings preferences(QSettings::IniFormat, QSettings::UserScope,
-                            "ElixirMedia", "Elixir");
-      preferences.setFallbacksEnabled(false);
-      return preferences.value("appearance/glasshouse");
-    };
-    QCOMPARE(frameName(), QString("classicFrame"));
-    QVERIFY(!window->property("glasshouseLook").toBool());
-    QVERIFY(!stored().toBool());
-    QCOMPARE(window->property("framesBuilt").toInt(), 1);
-    // A library search in force: each look has a box of its own, so a switch ends it.
-    auto *library = qmlEngine(window)
-                        ->rootContext()
-                        ->contextProperty("libraryModel")
-                        .value<QObject *>();
-    QVERIFY(library && library->setProperty("searchQuery", "tide"));
-    // What the classic sidebar's "Try the new look" row asks of its frame.
-    QVERIFY(QMetaObject::invokeMethod(frame(), "lookRequested",
-                                      Q_ARG(bool, true)));
-    QVERIFY(until(
-        [&] {
-          return frameName() == "glasshouseFrame" &&
-                 currentPage() == "connectView" && navigationIdle();
-        },
-        5000));
-    QVERIFY(window->property("glasshouseLook").toBool());
-    QCOMPARE(window->property("framesBuilt").toInt(), 2);
-    QCOMPARE(library->property("searchQuery").toString(), QString());
-    QVERIFY(item("connectAccountEmail") && item("connectAccountPassword") &&
-            item("connectSignIn"));
-    QVERIFY(client->authToken().isEmpty() && !client->hasRefreshToken());
-    QVERIFY(until([&] { return stored().toBool(); }, 5000));
-    // And back, as the new sidebar's "Classic look" row asks.
-    QVERIFY(QMetaObject::invokeMethod(frame(), "lookRequested",
-                                      Q_ARG(bool, false)));
-    QVERIFY(until(
-        [&] {
-          return frameName() == "classicFrame" &&
-                 currentPage() == "connectView" && navigationIdle();
-        },
-        5000));
-    QVERIFY(!window->property("glasshouseLook").toBool());
-    QCOMPARE(window->property("framesBuilt").toInt(), 3);
-    QVERIFY(item("connectSignIn"));
-    QVERIFY(until([&] { return stored().isValid() && !stored().toBool(); },
-                  5000));
-  }
-
-  // Started with no look stored: the app's own default is the new look. One frame is built,
-  // and nothing is written until the person chooses.
+  // Started with nothing kept: the new look, one frame, nothing said, and nothing written
+  // that could name the classic look. (The window's settings store their own default, the new
+  // look, about half a second after a start with nothing kept; that is all that may appear.)
   void offline_no_stored_look_starts_in_the_new_look() {
-    QVERIFY(!fixture.live && fixture.defaultLook);
-    const auto stored = [&] {
-      QSettings preferences(QSettings::IniFormat, QSettings::UserScope,
-                            "ElixirMedia", "Elixir");
-      preferences.setFallbacksEnabled(false);
-      return preferences.value("appearance/glasshouse");
-    };
+    QVERIFY(fixture.defaultLook);
     auto *frame = window->property("frame").value<QObject *>();
     QVERIFY(frame);
     QCOMPARE(frame->objectName(), QString("glasshouseFrame"));
-    QVERIFY(window->property("glasshouseLook").toBool());
     QCOMPARE(window->property("framesBuilt").toInt(), 1);
     QCOMPARE(currentPage(), QString("connectView"));
-    QVERIFY(!stored().isValid());
-    // "Classic look" in the new sidebar still switches back, and that choice is stored.
-    QVERIFY(QMetaObject::invokeMethod(frame, "lookRequested",
-                                      Q_ARG(bool, false)));
-    QVERIFY(until(
-        [&] {
-          auto *now = window->property("frame").value<QObject *>();
-          return now && now->objectName() == "classicFrame" &&
-                 currentPage() == "connectView" && navigationIdle();
-        },
-        5000));
-    QVERIFY(!window->property("glasshouseLook").toBool());
-    QCOMPARE(window->property("framesBuilt").toInt(), 2);
-    QVERIFY(until([&] { return stored().isValid() && !stored().toBool(); },
-                  5000));
-  }
-
-  // Started with the new look stored: the window builds that frame and no other. (The first
-  // version built the classic frame first, at every start, and threw it away.)
-  void offline_stored_new_look_builds_one_frame() {
-    QVERIFY(!fixture.live && fixture.newLook);
-    auto *frame = window->property("frame").value<QObject *>();
-    QVERIFY(frame);
-    QCOMPARE(frame->objectName(), QString("glasshouseFrame"));
-    QVERIFY(window->property("glasshouseLook").toBool());
-    QCOMPARE(window->property("framesBuilt").toInt(), 1);
-    QCOMPARE(currentPage(), QString("connectView"));
+    QVERIFY(!window->property("lookRetired").toBool());
+    QVERIFY(toastText(frame) != retiredSentence());
     QTest::qWait(100);
     QCOMPARE(window->property("framesBuilt").toInt(), 1);
+    // Past the half second in which the settings store what they hold.
+    QTest::qWait(700);
+    const auto kept = keptOnDisk();
+    QVERIFY2(kept.isEmpty() || kept == "true", qPrintable(kept));
+    QVERIFY(!stored().isValid() || stored().toBool());
+    QVERIFY(toastText(frame) != retiredSentence());
+  }
+
+  // Started with the classic look still kept from an earlier version: the new look is built,
+  // once, the person is told the classic look has been retired, and the kept value is written
+  // back as the new look so that the next start says nothing.
+  void offline_kept_classic_starts_the_new_look_and_says_so_once() {
+    QVERIFY(fixture.keptClassic);
+    // The settings file first, before anything in this test waits: the value written back
+    // must already be in the file, not held in memory to be stored later.
+    const auto kept = keptOnDisk();
+    auto *frame = window->property("frame").value<QObject *>();
+    QVERIFY(frame);
+    QCOMPARE(frame->objectName(), QString("glasshouseFrame"));
+    QCOMPARE(window->property("framesBuilt").toInt(), 1);
+    QCOMPARE(currentPage(), QString("connectView"));
+    QVERIFY(window->property("lookRetired").toBool());
+    QCOMPARE(kept, QString("true"));
+    // The person is signed out, so the sign-in page is in front. The sentence must be SEEN
+    // there: the toast showing, visible, fully risen and wholly inside the window, while the
+    // sign-in page is still in front. Its text alone is not enough, as the text stays after
+    // the toast has left. Checked before this test waits for anything else, because the toast
+    // stays seven seconds from when the frame was told, at the start; the time since the start
+    // is in every message, so a test that came too late fails and says so rather than passing.
+    expectRetiredSentenceSeenOverSignIn(frame);
+    QTest::qWait(100);
+    QCOMPARE(window->property("framesBuilt").toInt(), 1);
+    // What the frame was handed, and what it said. The toast's text stays after the toast
+    // has left, so this does not race the time it is shown.
+    QVERIFY(frame->property("lookRetired").toBool());
+    QCOMPARE(toastText(frame), retiredSentence());
+  }
+
+  // Started with the new look kept, as the start after the one that told the person: the
+  // new look, one frame, and not a word about the classic look.
+  void offline_kept_new_look_starts_without_a_word() {
+    QVERIFY(!fixture.keptClassic && !fixture.defaultLook);
+    auto *frame = window->property("frame").value<QObject *>();
+    QVERIFY(frame);
+    QCOMPARE(frame->objectName(), QString("glasshouseFrame"));
+    QCOMPARE(window->property("framesBuilt").toInt(), 1);
+    QVERIFY(!window->property("lookRetired").toBool());
+    QVERIFY(!frame->property("lookRetired").toBool());
+    QVERIFY(toastText(frame) != retiredSentence());
+    QCOMPARE(keptOnDisk(), QString("true"));
+  }
+
+  // The frame cannot be built: the window says so in plain words, clear of the title strip,
+  // can still be moved, stays open, and writes nothing, so that a person who still had the
+  // classic look kept is told at the next start whose frame is built.
+  void offline_a_frame_that_cannot_be_built_says_so() {
+    QVERIFY(!fixture.keptClassic && !fixture.defaultLook);
+    auto *engine = qmlEngine(window);
+    QVERIFY(engine);
+    QSignalSpy exits(engine, &QQmlEngine::exit);
+    QSignalSpy quits(engine, &QQmlEngine::quit);
+    auto *loader = visual(window->contentItem(), "frameLoader");
+    QVERIFY(loader);
+    // As a start that found the classic look kept would stand.
+    {
+      QSettings preferences(QSettings::IniFormat, QSettings::UserScope,
+                            "ElixirMedia", "Elixir");
+      preferences.setFallbacksEnabled(false);
+      preferences.setValue("appearance/glasshouse", false);
+      preferences.sync();
+      QCOMPARE(preferences.status(), QSettings::NoError);
+    }
+    QCOMPARE(keptOnDisk(), QString("false"));
+    QVERIFY(window->setProperty("lookRetired", true));
+    // A frame file that is not among the app's resources.
+    QVERIFY(loader->setProperty(
+        "source", QUrl("qrc:/qml/glasshouse/NoSuchFrame.qml")));
+    QVERIFY(until([&] { return window->property("frameFailed").toBool(); },
+                  5000));
+    QVERIFY(!window->property("frame").value<QObject *>());
+    auto *words = visual(window->contentItem(), "frameFaultWords");
+    QVERIFY(words);
+    QVERIFY(words->isVisible());
+    QCOMPARE(words->property("text").toString(),
+             QString("Elixir can't open its window. Install Elixir again."));
+    auto *detail = visual(window->contentItem(), "frameFaultDetail");
+    QVERIFY(detail);
+    QVERIFY(detail->isVisible());
+    QVERIFY2(detail->property("text").toString().contains("NoSuchFrame.qml"),
+             qPrintable(detail->property("text").toString()));
+    const auto inset = window->property("titleBarInset").toReal();
+    QVERIFY(words->mapToScene(QPointF(0, 0)).y() >= inset);
+    QCOMPARE(window->title(), QString("Elixir"));
+    auto *drag = visual(window->contentItem(), "frameFaultDrag");
+    QVERIFY(drag);
+    QVERIFY(drag->isVisible());
+    QCOMPARE(drag->height(), inset);
+    // Past the half second in which a cached settings write would be stored.
+    QTest::qWait(700);
+    QVERIFY(window->isVisible());
+    QVERIFY(exits.isEmpty() && quits.isEmpty());
+    QCOMPARE(keptOnDisk(), QString("false"));
   }
 
 private:
+  static QString retiredSentence() {
+    return QStringLiteral("The classic look has been retired.");
+  }
+  // The frame's toast holds the sentence and can be seen over the sign-in page: showing,
+  // visible, fully risen (wholly opaque and no longer moving) and wholly inside the window.
+  void expectRetiredSentenceSeenOverSignIn(QObject *frame) {
+    const auto late = [] {
+      return QByteArray("; looked ") +
+             QByteArray::number(fixture.sinceStart.elapsed()) +
+             " ms after the app was started, and the toast stays 7000 ms";
+    };
+    auto *host = frame->property("toastHost").value<QObject *>();
+    QVERIFY(host);
+    QVERIFY2(host->property("showing").toBool(),
+             (QByteArray("the toast is not showing") + late()).constData());
+    auto *hostItem = qobject_cast<QQuickItem *>(host);
+    QVERIFY(hostItem);
+    auto *toast = visual(hostItem, "glasshouseToast");
+    QVERIFY(toast);
+    QCOMPARE(toast->property("text").toString(), retiredSentence());
+    // Fully risen: wholly opaque, inside the window, and in the same place on two looks a
+    // frame apart (its rise is animated, and the window was resized at the start).
+    qreal lastY = -1e9;
+    const auto risen = [&] {
+      const auto box = toast->mapRectToScene(
+          QRectF(0, 0, toast->width(), toast->height()));
+      const bool still = qFuzzyCompare(1.0 + box.y(), 1.0 + lastY);
+      lastY = box.y();
+      return toast->isVisible() && toast->opacity() == 1.0 && still &&
+             box.width() > 0 && box.height() > 0 && box.left() >= 0 &&
+             box.top() >= 0 && box.right() <= window->width() &&
+             box.bottom() <= window->height();
+    };
+    const bool seen = until(risen, 2000);
+    const auto box = toast->mapRectToScene(
+        QRectF(0, 0, toast->width(), toast->height()));
+    const auto where = QByteArray(" (visible ") +
+                       (toast->isVisible() ? "yes" : "no") + ", opacity " +
+                       QByteArray::number(toast->opacity()) + ", at " +
+                       QByteArray::number(box.x()) + "," +
+                       QByteArray::number(box.y()) + " size " +
+                       QByteArray::number(box.width()) + "x" +
+                       QByteArray::number(box.height()) + " in a window " +
+                       QByteArray::number(window->width()) + "x" +
+                       QByteArray::number(window->height()) + ")";
+    QVERIFY2(seen, (QByteArray("the toast with the sentence never stood fully "
+                               "risen and wholly inside the window") +
+                    where + late())
+                       .constData());
+    QVERIFY2(host->property("showing").toBool(),
+             (QByteArray("the toast left before it was seen") + late())
+                 .constData());
+    QCOMPARE(currentPage(), QString("connectView"));
+  }
+  // The words of the frame's toast, shown or last shown.
+  static QString toastText(QObject *frame) {
+    auto *host = frame ? frame->property("toastHost").value<QObject *>() : nullptr;
+    return host ? host->property("text").toString() : QString();
+  }
+  // The kept look as this process's settings reader sees it.
+  static QVariant stored() {
+    QSettings preferences(QSettings::IniFormat, QSettings::UserScope,
+                          "ElixirMedia", "Elixir");
+    preferences.setFallbacksEnabled(false);
+    return preferences.value("appearance/glasshouse");
+  }
+  // The kept look as the settings file holds it, read as text (keptLookOnDisk above).
+  QString keptOnDisk() const { return keptLookOnDisk(); }
   bool navigationIdle() const {
     const auto *stack = window->property("navigationStack").value<QObject *>();
     return stack && !stack->property("busy").toBool();
@@ -734,89 +555,28 @@ private:
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point, 0);
     if (until([&] { return !clicked.isEmpty(); }, 1000))
       return true;
-    if (fixture.live)
-      capture("unclicked-" + name + ".png");
     return false;
-  }
-  bool type(const QString &name, const QString &value) {
-    auto *field = item(name);
-    if (!field || !field->isVisible() || !field->isEnabled())
-      return false;
-    field->forceActiveFocus();
-    QTest::keySequence(window, QKeySequence(QKeySequence::SelectAll));
-    QTest::keyClick(window, Qt::Key_Backspace, Qt::NoModifier, 0);
-    for (auto c : value)
-      QTest::keyClick(window, c.toLatin1(), Qt::NoModifier, 0);
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    return field->property("text").toString() == value;
-  }
-  bool phase(const QString &wanted, int milliseconds) {
-    bool failed = false;
-    const bool done = until(
-        [&] {
-          const auto phase =
-              client->marketplaceInstallation().value("phase").toString();
-          failed =
-              QStringList{"stopped", "cancelled", "recovery_required"}.contains(
-                  phase);
-          return failed ||
-                 (!client->marketplaceInstallationLoading() && phase == wanted);
-        },
-        milliseconds);
-    return done && !failed;
-  }
-  bool checkedCard() const {
-    const auto rows = client->marketplaceSearchResults();
-    if (rows.size() != 1)
-      return false;
-    const auto row = rows.first().toMap();
-    const auto support = row.value("support").toMap();
-    return row.value("extension_id") == fixture.extension &&
-           row.value("release_id") == fixture.release &&
-           row.value("metadata_only").toBool() &&
-           support.value("discovery_qualified").toBool() &&
-           support.value("verified_supporters").toInt() == 5 &&
-           !support.value("is_global_total").toBool();
-  }
-  bool capture(const QString &name) {
-    const auto path = fixture.captures + '/' + name;
-    const auto image = window->grabWindow();
-    return !QFile::exists(path) && !image.isNull() && image.save(path) &&
-           QFile::setPermissions(path, QFileDevice::ReadOwner |
-                                           QFileDevice::WriteOwner);
-  }
-  bool mark(const QString &stage, QJsonObject fields = {}) {
-    fields.insert("stage", stage);
-    fields.insert("sample", -1);
-    const auto bytes =
-        QJsonDocument(fields).toJson(QJsonDocument::Compact) + '\n';
-    return progress.write(bytes) == bytes.size() && progress.flush();
   }
   QQuickWindow *window = nullptr;
   ApiClient *client = nullptr;
   SessionManager *session = nullptr;
-  QFile progress;
 };
 
 namespace {
 void scheduleTests() {
   QTimer::singleShot(0, QCoreApplication::instance(), [] {
     FullApplicationMarketplaceTests tests;
-    QStringList arguments{
-        QStringLiteral("elixir-marketplace-full-app-tests"),
-        fixture.live
-            ? QStringLiteral(
-                  "protected_owner_setup_navigation_and_install_opt_in")
-            : QStringLiteral("offline_real_bootstrap_is_credential_isolated")};
-    if (fixture.newLook)
-      arguments = {arguments.first(),
-                   QStringLiteral("offline_stored_new_look_builds_one_frame")};
-    else if (fixture.defaultLook)
-      arguments = {arguments.first(),
-                   QStringLiteral("offline_no_stored_look_starts_in_the_new_look")};
-    else if (!fixture.live)
+    QStringList arguments{QStringLiteral("elixir-marketplace-full-app-tests")};
+    if (fixture.keptClassic)
       arguments << QStringLiteral(
-          "offline_look_switch_swaps_the_frame_and_is_remembered");
+          "offline_kept_classic_starts_the_new_look_and_says_so_once");
+    else if (fixture.defaultLook)
+      arguments << QStringLiteral(
+          "offline_no_stored_look_starts_in_the_new_look");
+    else
+      arguments << QStringLiteral("offline_real_bootstrap_is_credential_isolated")
+                << QStringLiteral("offline_kept_new_look_starts_without_a_word")
+                << QStringLiteral("offline_a_frame_that_cannot_be_built_says_so");
     QCoreApplication::exit(QTest::qExec(&tests, arguments));
   });
 }
@@ -825,17 +585,13 @@ Q_COREAPP_STARTUP_FUNCTION(scheduleTests)
 
 int main(int argc, char *argv[]) {
   if (argc != 2 || (QByteArray(argv[1]) != "--offline" &&
-                    QByteArray(argv[1]) != "--offline-new-look" &&
-                    QByteArray(argv[1]) != "--offline-default-look" &&
-                    QByteArray(argv[1]) != "--protected" &&
-                    QByteArray(argv[1]) != "--validate-input"))
+                    QByteArray(argv[1]) != "--offline-kept-classic" &&
+                    QByteArray(argv[1]) != "--offline-default-look"))
     return 2;
-  // --offline-new-look is --offline with the new look already chosen in the stored settings;
-  // --offline-default-look is --offline with no look stored, so the app's own default shows.
-  fixture.newLook = QByteArray(argv[1]) == "--offline-new-look";
+  // --offline-kept-classic is --offline with the classic look kept from an earlier version;
+  // --offline-default-look is --offline with no look kept, so the app's own default shows.
+  fixture.keptClassic = QByteArray(argv[1]) == "--offline-kept-classic";
   fixture.defaultLook = QByteArray(argv[1]) == "--offline-default-look";
-  fixture.live = QByteArray(argv[1]) != "--offline" && !fixture.newLook &&
-                 !fixture.defaultLook;
   // Inherited production automation must never override the explicit fixture
   // URL or introduce real credentials/playback into this test process.
   const auto environment = QProcessEnvironment::systemEnvironment();
@@ -847,11 +603,6 @@ int main(int argc, char *argv[]) {
 #ifdef Q_OS_UNIX
   ::umask(0077);
 #endif
-  if (fixture.live && !readFixture())
-    return 2;
-  // Shape/ownership only: no app, settings, vault, logging or network action.
-  if (QByteArray(argv[1]) == "--validate-input")
-    return 0;
   QTemporaryDir settings;
   if (!settings.isValid())
     return 2;
@@ -869,11 +620,10 @@ int main(int argc, char *argv[]) {
   preferences.setFallbacksEnabled(false);
   preferences.setValue("session/baseUrl", fixture.server);
   preferences.setValue("session/registryUrl", fixture.server);
-  // Every run but the default-look one says which look it starts in, so that the app's own
-  // default can change without changing what these runs drive: the classic look for --offline
-  // and for the protected run against a real server, the new look for --offline-new-look.
+  // Every run but the default-look one keeps what an earlier version would have kept: the new
+  // look for --offline, the classic look for --offline-kept-classic.
   if (!fixture.defaultLook)
-    preferences.setValue("appearance/glasshouse", fixture.newLook);
+    preferences.setValue("appearance/glasshouse", !fixture.keptClassic);
   preferences.sync();
   if (preferences.status() != QSettings::NoError)
     return 2;
@@ -882,8 +632,26 @@ int main(int argc, char *argv[]) {
   std::fflush(stdout);
   int applicationArgc = 1;
   char *applicationArgv[] = {argv[0], nullptr};
-  return runClientApplication(applicationArgc, applicationArgv,
-                              {fixture.vault, fixture.privateRoot});
+  fixture.sinceStart.start();
+  const int result = runClientApplication(applicationArgc, applicationArgv,
+                                          {fixture.vault, fixture.privateRoot});
+  // A start that found the classic look kept tells the person once, and writes the new look
+  // back. The test slot saw that write straight after the frame was built; the file must still
+  // say the new look now that the app has quit and everything it held in memory is gone, or the
+  // next start would tell the person again.
+  if (fixture.keptClassic) {
+    const auto kept = keptLookOnDisk();
+    if (kept != QStringLiteral("true")) {
+      std::fprintf(stderr,
+                   "FAIL: after the app quit, the settings file keeps the look as "
+                   "\"%s\" instead of \"true\", so the next start would say "
+                   "\"The classic look has been retired.\" again.\n",
+                   kept.isEmpty() ? "(nothing)" : kept.toUtf8().constData());
+      std::fflush(stderr);
+      return result != 0 ? result : 1;
+    }
+  }
+  return result;
 }
 
 #include "FullApplicationMarketplaceTests.moc"

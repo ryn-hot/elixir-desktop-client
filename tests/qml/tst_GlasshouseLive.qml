@@ -827,7 +827,7 @@ TestCase {
         verify(page.frame === frame)
     }
 
-    // The frame hands the page its stack alone: the classic page's other names are not declared.
+    // The frame hands the page its stack alone: the other names the classic page took are not declared.
     function test_page_declares_only_what_the_frame_hands() {
         open()
         compare(page.liveModel, undefined)

@@ -12,6 +12,8 @@ TestCase {
     id: testCase
     name: "GlasshouseDownloadsParts"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     Support.DownloadsClient { id: apiClient }
 
@@ -314,7 +316,7 @@ TestCase {
     }
 
     function test_done_with_open() {
-        var row = make(rowComponent, { title: "Nine Rivers", subWords: "Movie · 2018", kind: "film", posterUrl: "qrc:/icons/play.svg",
+        var row = make(rowComponent, { title: "Nine Rivers", subWords: "Movie · 2018", kind: "film", posterUrl: standInPicture,
                                        pill: "done", pillWords: "Done", sentence: "Added to your library",
                                        progress: -1, percentWords: "", sizeWords: "", speedWords: "", canOpen: false,
                                        action: "open", actionWords: "Open", actionKind: "secondary" })
@@ -628,9 +630,9 @@ TestCase {
         verify(!built(row, "downloadPoster"))
         row.kind = "film"
         compare(findChild(row, "downloadTileIcon").name, "film")
-        row.posterUrl = "qrc:/icons/play.svg"
+        row.posterUrl = standInPicture
         verify(shown(row, "downloadPoster"))
-        compare(String(findChild(row, "downloadPoster").source), "qrc:/icons/play.svg")
+        compare(String(findChild(row, "downloadPoster").source), standInPicture)
         verify(hidden(row, "downloadTile"))
         row.posterUrl = ""
         verify(shown(row, "downloadTile"))

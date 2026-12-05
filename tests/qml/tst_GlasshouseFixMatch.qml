@@ -67,7 +67,7 @@ TestCase {
         testWindow.height = 900
     }
 
-    // ---- the sample server's shapes (S11/review), as the store's own test has them ----
+    // ---- the sample server's shapes, as the store's own test has them ----
 
     readonly property string entryId: "97ce1e80-137a-5170-b8c1-02cbe2f35f01"
     readonly property string otherId: "5d2a0c11-7b3e-4f7a-9e65-1f0e8c2b4a90"
@@ -244,7 +244,7 @@ TestCase {
         verify(!part("fixUse").enabled)
     }
 
-    // title-n3: two titles of one name and year are told apart on screen by the id each is known
+    // Two titles of one name and year are told apart on screen by the id each is known
     // by, on the row's one line under its title.
     function test_two_titles_of_one_name_show_their_ids() {
         readyEntry(detail({ candidates: { hypotheses: [

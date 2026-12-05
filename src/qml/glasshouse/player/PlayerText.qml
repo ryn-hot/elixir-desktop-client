@@ -2,10 +2,12 @@ import QtQuick
 import "../Plain.js" as Plain
 
 // The player's words. Not visual: it reads the context name playerController as the classic
-// player (views/PlayerView.qml) does, and gives text only. It changes nothing.
+// player (views/PlayerView.qml) did, and gives text only. It changes nothing.
+//
+// views/PlayerView.qml was retired; its line numbers here are of client commit 9f9c81c.
 //
 // Carried over from views/PlayerView.qml under their own names, so that "Technical details"
-// still holds every line the classic player writes over the picture and in its notice:
+// still holds every line the classic player wrote over the picture and in its notice:
 //
 //   name                        lines in PlayerView.qml   what changed
 //   sessionMessage              35-39                     as it was (remediationDetailsText reads it)
@@ -59,14 +61,14 @@ Item {
     id: root
     visible: false
 
-    // The C++ fallback words and the one failure that is a seek; read as today's notice reads them.
+    // The C++ fallback words and the one failure that is a seek; read as the classic notice read them.
     property string sessionMessage: playerController.sessionState === "ended"
         ? "Session ended"
         : (playerController.sessionState === "error"
            ? (playerController.sessionError !== "" ? playerController.sessionError : "Playback session error")
            : (playerController.sessionError !== "" ? playerController.sessionError : ""))
 
-    // The group of the rows that are shown only after a failure, as today's notice shows them.
+    // The group of the rows that are shown only after a failure, as the classic notice showed them.
     readonly property string failureGroup: "What went wrong"
 
     // The failure panel's heading and its buttons.
@@ -618,7 +620,7 @@ Item {
 
     // ---- new words for the rebuilt controls ----
 
-    // A time as the bar shows it. The body is today's formatTime; a value that is not a finite
+    // A time as the bar shows it. The body is the classic player's formatTime; a value that is not a finite
     // number, or is below zero, reads 0:00 instead of a broken text.
     function clock(seconds) {
         var s = Math.floor(seconds || 0)
@@ -1352,8 +1354,8 @@ Item {
 
     // The rows of "Technical details": a plain label first; `value` holds the plain words (or a
     // word of the C++'s own, such as "Original" or "Stream 1"), `code` the server's own word.
-    // Every line the classic player wrote over the picture is here, and, while today's notice
-    // would show, everything it held. Rows after a failure carry the group "What went wrong".
+    // Every line the classic player wrote over the picture is here, and, while the classic notice
+    // would have shown, everything it held. Rows after a failure carry the group "What went wrong".
     // `kept`, when given, is the next episode the core kept at the end of a film (nextAtEnd):
     // the logic's own is emptied then, so the reason it is next is read from the copy.
     function technicalRows(kept) {

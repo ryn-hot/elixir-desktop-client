@@ -4,16 +4,17 @@ import Elixir 1.0
 import "addons"
 
 // The Glasshouse frame: frosted sidebar and toolbar around the app's pages, and toasts at the
-// bottom edge. It is the new look's counterpart of ClassicFrame.qml, and main.qml loads one or
-// the other.
+// bottom edge. main.qml loads it as the window's one frame.
 //
 // Home, the library pages, Settings, a title's page, Downloads, the review page, Find & Add, the
 // player, the sign-in page, Add-ons, one add-on's page, the add-on store, the first start, Live TV,
-// one programme and the Live player are rebuilt for this look; the rest are still classic. What differs is how you move between them:
+// one programme and the Live player are rebuilt. The one page kept from the classic look is the
+// page for fixing problems (views/AdvancedExtensionsView.qml). What differs is how you move
+// between them:
 //
 //   Each sidebar destination has its own page stack, made when it is first opened and kept.
-//   Going somewhere else and coming back finds the page as you left it. The classic frame has
-//   one stack, and its Home, Movies, TV Shows and Anime entries throw every page away.
+//   Going somewhere else and coming back finds the page as you left it. (The classic frame had
+//   one stack, and its Home, Movies, TV Shows and Anime entries threw every page away.)
 //
 //   Clicking the destination you are already in goes back to its first page. For the four
 //   library pages a click on the first page builds it again, as every click did before.
@@ -30,30 +31,25 @@ import "addons"
 //   sheet live here, so an install goes on whichever page the person moves to.
 //
 //   Signing out, or losing the session, throws every stack away. No page of one account is
-//   left for the next. (The classic Settings page signs the person out at the first letter
-//   typed into its server address, so signed out from inside that page the stacks are thrown
-//   away when the person leaves it, and not at all if the app signs them in again on the same
-//   server by itself. The rebuilt Settings page asks before it changes server, and needs none
-//   of that.)
+//   left for the next.
 //
 //   A video never goes on playing in a destination that is not showing.
 //
-// The sign-in, playback, badge and polling rules below are the classic frame's, carried over
+// The sign-in, playback, badge and polling rules below were the classic frame's, carried over
 // with "the current page" read as "the page on top of the destination that is showing".
 Item {
     id: root
     objectName: "glasshouseFrame"
 
-    // ---- what main.qml, the tests and the tours use: the same names as the classic frame ----
+    // ---- what main.qml, the tests and the tours use ----
     readonly property var navigationStack: currentStack
     readonly property alias sidebarItem: sidebar
     readonly property alias toastHost: toasts
-    signal lookRequested(bool glasshouse)
     property real titleBarInset: 0              // set by main.qml: how much of the frame's top the window's title bar covers
-    property bool announceLook: false           // set by main.qml when the person has just switched to this look
-    onAnnounceLookChanged: if (announceLook) announce()
+    property bool lookRetired: false            // set by main.qml when this start found the classic look kept
+    onLookRetiredChanged: if (lookRetired) toast("The classic look has been retired.", "", { tone: "info", stay: 7000 })
 
-    // ---- state the classic frame keeps too ----
+    // ---- state ----
     property string authNotice: ""
     // What the notice is about, for the sign-in page, which says it in its own words: "signedOut"
     // when the server ended the sign-in, "online" when the online account's ran out, "" for none.
@@ -76,7 +72,7 @@ Item {
     // Pages that take the whole window.
     readonly property bool covered: topName === "connectView" || topName === "marketplaceSetupView"
                                     || topName === "livePlayerView" || topName === "playerView"
-    // The sidebar entry to light: by the kind of page on top, as in the classic frame, and
+    // The sidebar entry to light: by the kind of page on top, as the classic frame did, and
     // otherwise the destination you are in.
     readonly property string lit: {
         var name = topName
@@ -84,7 +80,7 @@ Item {
             var section = topItem.sectionFilter
             return section === "movies" || section === "series" || section === "anime" ? section : "home"
         }
-        if (name === "settingsView" || name === "settingsPage") return "settings"
+        if (name === "settingsPage") return "settings"
         if (name === "findMediaView") return "find_media"
         if (name === "liveView" || name === "liveDetailsView" || name === "livePlayerView") return "live"
         if (name === "acquisitionView" || name === "acquisitionReviewView") return "acquisition"
@@ -94,14 +90,13 @@ Item {
     }
     readonly property int topInset: Math.round(titleBarInset)
     // The page each entry opens, by object name. A click on an entry whose own page is already
-    // on top does nothing, wherever that page was opened from: the classic frame's rule.
+    // on top does nothing, wherever that page was opened from: the classic frame's rule, kept.
     readonly property var ownPage: ({
         "live": "liveView", "find_media": "findMediaView", "acquisition": "acquisitionView",
         "extensions": "extensionsView", "settings": "settingsPage"
     })
-    // Signed out while in the classic Settings page. The pages are thrown away when the person
-    // leaves it, not under their hands: typing a new server address there signs them out at the
-    // first letter. The classic frame leaves them in Settings as well.
+    // A change of server in Settings while the app holds a sign-in for that server: the pages
+    // wait for that sign-in's answer instead of going at once.
     property bool resetWaiting: false
     // The server the kept pages were built for, to tell "signed in again where I was" from
     // "signed in somewhere else".
@@ -117,7 +112,7 @@ Item {
         objectName: "storedSignInTimer"
         interval: Math.max(1, root.storedSignInWait)
         onTriggered: {
-            if (root.resetWaiting && apiClient.authToken === "" && !root.inSettings()) {
+            if (root.resetWaiting && apiClient.authToken === "") {
                 root.resetWaiting = false
                 if (!apiClient.refreshInFlight && !apiClient.signInKeptUnanswered) {
                     // Nothing is under way and nothing is kept unanswered: the stored sign-in is
@@ -310,7 +305,7 @@ Item {
         }
     }
 
-    // Signed out from anywhere but the classic Settings page. Usually that means the sign-in
+    // Signed out from anywhere. Usually that means the sign-in
     // page. The one other case: the rebuilt Settings page switched to another server, and the
     // app still holds a sign-in for that one. Then the stored sign-in is asked for, and its
     // answer settles it: that server's pages from the start, or the sign-in page if it has run
@@ -332,30 +327,15 @@ Item {
         resetIfSignedOut()
     }
 
-    // True while the classic Settings page, or a page it opened over itself, is showing.
-    function inSettings() {
-        var stack = currentStack
-        if (!stack) {
-            return false
-        }
-        for (var i = 0; i < stack.depth; ++i) {
-            var page = stack.get(i, StackView.DontLoad)
-            if (page && String(page.objectName) === "settingsView") {
-                return true
-            }
-        }
-        return false
-    }
-
     function checkWaiting() {
-        if (resetWaiting && !inSettings()) {
+        if (resetWaiting) {
             Qt.callLater(resetAfterSettings)
         }
     }
 
-    // The reset that waited for the person to leave Settings.
+    // The reset that waits for a stored sign-in's answer: each change of place settles it if it can.
     function resetAfterSettings() {
-        if (!resetWaiting || inSettings()) {
+        if (!resetWaiting) {
             return
         }
         if (apiClient.authToken !== "") {
@@ -538,9 +518,9 @@ Item {
                 seed(currentStack, id, false)
                 fresh = true
             }
-        } else if (!isLibrary(id) && (topName === ownPage[id] || (id === "settings" && topName === "settingsView"))) {
+        } else if (!isLibrary(id) && topName === ownPage[id]) {
             // This entry's own page is already on top, opened from where you are (the downloads
-            // list opened from a film's page). Stay, as the classic frame does.
+            // list opened from a film's page). Stay, as the classic frame did.
         } else {
             // A player closed here makes the page under it the one on top, and the stack hands
             // that page the keyboard; the change of place then takes it out, as from any page.
@@ -562,7 +542,7 @@ Item {
         }
     }
 
-    // ---- the classic frame's own functions, by the same names ----
+    // ---- the functions main.qml forwards, under the classic frame's names ----
     function showLibrarySection(section) {
         var id = section === "all" ? "home" : section
         if (apiClient.authToken === "") {
@@ -991,13 +971,6 @@ Item {
         toasts.show(text, detail, options)
     }
 
-    function announce() {
-        toasts.show("This is the new look", "", {
-            tone: "info", action: "Go back",
-            onAction: function() { root.lookRequested(false) }
-        })
-    }
-
     Component.onCompleted: {
         pagesServer = String(apiClient.baseUrl || "")
         ensureStack("home", apiClient.authToken !== "")
@@ -1178,7 +1151,6 @@ Item {
         onAcquisitionRequested: root.openAcquisition()
         onExtensionsRequested: root.open("extensions")
         onSettingsRequested: root.open("settings")
-        onClassicLookRequested: root.lookRequested(false)
         onDragStarted: if (root.Window.window) root.Window.window.startSystemMove()
     }
 
@@ -1224,7 +1196,7 @@ Item {
         }
     }
 
-    // ---- the classic frame's handlers ----
+    // ---- the client's signals (handlers carried over from the classic frame) ----
     Connections {
         target: apiClient
         function onAuthTokenChanged() {
@@ -1238,7 +1210,7 @@ Item {
                     root.pagesServer = String(apiClient.baseUrl || "")
                     root.authNotice = ""
                     root.authNoticeKind = ""
-                } else if (!root.inSettings() || String(apiClient.baseUrl || "") === root.pagesServer) {
+                } else {
                     root.signedInAgain()
                 }
             } else {
@@ -1252,12 +1224,8 @@ Item {
                 root.playing = ({})
                 root.seenAcquisitionIds = ({})
                 root.acquisitionUnreadCount = 0
-                if (root.inSettings()) {
-                    root.resetWaiting = true
-                } else {
-                    // Later: the page that signed out may still be in the middle of its own steps.
-                    Qt.callLater(root.afterSignOut)
-                }
+                // Later: the page that signed out may still be in the middle of its own steps.
+                Qt.callLater(root.afterSignOut)
             }
         }
         function onMediaAcquisitionChanged() {

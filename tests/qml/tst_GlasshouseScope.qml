@@ -751,7 +751,7 @@ TestCase {
         var list = part("addEpisodes")
         verify(waitForPolish(testWindow))
         compare(words.mapToItem(null, 0, 0).y, list.mapToItem(null, 0, 0).y, "said where the rows would be")
-        // find-v2-3: the empty list is no Tab stop; the keyboard is never where nothing shows.
+        // The empty list is no Tab stop; the keyboard is never where nothing shows.
         var filterField = part("addFilter")
         for (var i = 0; i < 4; ++i) {
             keyClick(Qt.Key_Tab)
@@ -973,7 +973,7 @@ TestCase {
         compare(field.error, "Not an episode", "marked once the keyboard has left it")
         var marked = field.height
         verify(marked > tall)
-        // find-v2-4: going back into it, by the pointer or by the keyboard, keeps the mark and
+        // Going back into it, by the pointer or by the keyboard, keeps the mark and
         // the height; only typing takes them off.
         click(field)
         verify(field.focused)
@@ -993,7 +993,7 @@ TestCase {
         compare(field.error, "Not an episode")
     }
 
-    // find-v2-5: the summary keeps its quiet colour while the field it is about is still typed
+    // The summary keeps its quiet colour while the field it is about is still typed
     // in, as the field keeps its mark off; leaving the field, or Return, turns both orange.
     function test_the_summary_is_quiet_while_the_field_it_is_about_is_typed_in() {
         readyLantern()

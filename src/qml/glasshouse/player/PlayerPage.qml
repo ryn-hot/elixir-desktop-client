@@ -94,7 +94,7 @@ Item {
     readonly property bool skipWanted: ended === "" && playerController.activeSkipLabel !== ""
     readonly property bool liveNextShown: ended === "" && playerController.upNextPromptVisible
     readonly property bool endNextShown: ended === "finished" && logic.nextOffered(logic.nextAtEnd)
-    // nothing-lost-1: the playback for which the person hid a card with no countdown ("Hide").
+    // The playback for which the person hid a card with no countdown ("Hide").
     // The logic is told nothing; a new playback, or the end of this one, shows the card again.
     property string nextHiddenFor: ""
     readonly property bool liveNextHidden: nextHiddenFor !== "" && nextHiddenFor === playerController.sessionId
@@ -115,7 +115,7 @@ Item {
     readonly property real bottomBase: ended === "" && volumeOpen ? volumeTop - 12 : restBase
     readonly property real skipTop: bottomBase - skip.height
     readonly property real cardTop: (skipWanted ? skipTop - 12 : bottomBase) - (cardLoader.item ? cardLoader.item.height : 0)
-    // pp-2: where Skip and the card stand without the lift for the volume panel. The technical
+    // Where Skip and the card stand without the lift for the volume panel. The technical
     // panel's room is worked out from these, so a hover does not take them away; while lifted
     // they lie over the panel's foot.
     readonly property real restSkipTop: restBase - skip.height
@@ -130,7 +130,7 @@ Item {
                                       : 0
     readonly property bool techCrowded: techOpen && techLeast > 0 && partsTop - 16 - techY < techLeast
     readonly property real techFloor: (techCrowded ? techBase : partsTop) - 16
-    // page-v5: while stopped or hung, the info button opens the panel as usual and the state
+    // While stopped or hung, the info button opens the panel as usual and the state
     // panel stands in the room left of it (that panel keeps 32 inside its room on each side).
     readonly property bool stateBesideTech: techOpen && techLoader.item !== null
                                             && (ended === "stopped" || ended === "noAnswer")
@@ -175,7 +175,7 @@ Item {
             hideDue = false
         }
     }
-    // pp-1: a hold by the page's state that ends starts the timer again, also while the pointer
+    // A hold by the page's state that ends starts the timer again, also while the pointer
     // or the volume panel still holds the controls: the timer may have run out during the hold,
     // and nothing else would start it.
     onHeldByStateChanged: if (!heldByState) hideTimer.restart()
@@ -213,7 +213,7 @@ Item {
     function changeVolume(by) {
         logic.setVolume(logic.volume + by)
     }
-    // L1: a click on the picture plays or pauses at once; nothing while busy or over. A second
+    // A click on the picture plays or pauses at once; nothing while busy or over. A second
     // click within the double-click time makes a double click: what the first did is undone, so
     // the film is as it was, and the window goes full screen. A double click whose first click
     // only closed the menu does nothing more.
@@ -344,7 +344,7 @@ Item {
         menuCameFrom = null
         giveBack(back)
     }
-    // K4: while failed, "Technical details" is the failure panel's own, unfolded in place.
+    // While failed, "Technical details" is the failure panel's own, unfolded in place.
     function openTech() {
         if (ended === "failed") {
             if (failurePanel !== null) {
@@ -396,7 +396,7 @@ Item {
         } else if (techOpen) {
             closeTech()
         } else if (ended === "failed" && failureDetailsOpen) {
-            // pp-4: the failure's own details, unfolded in place, fold before full screen is left.
+            // The failure's own details, unfolded in place, fold before full screen is left.
             failurePanel.detailsOpen = false
             Qt.callLater(root.keyboardBack)
         } else if (fullScreen) {
@@ -672,7 +672,7 @@ Item {
     }
 
     // ---- the top and the bar ----
-    // V5: drawn above "Technical details", so that the open volume panel lies over it. Everything
+    // Drawn above "Technical details", so that the open volume panel lies over it. Everything
     // after them but that panel is raised once more (z 2), so it stays drawn above them as before.
     Item {
         z: 1
@@ -698,7 +698,7 @@ Item {
             position: playerController.position
             duration: playerController.duration
             paused: playerController.paused
-            // K2: not offered while the page is busy with anything: the picture is not there
+            // Not offered while the page is busy with anything: the picture is not there
             // yet, or the page paused it itself.
             pauseOffered: root.busy === ""
             // The timer's word, not what shows: the keyboard on the bar must not hold them.
@@ -759,7 +759,7 @@ Item {
             countdown: atEnd ? -1 : playerController.upNextCountdownRemaining
             countdownFrom: atEnd ? -1 : root.countFrom
             // While a countdown runs the second button cancels it; with none it hides the card
-            // for the rest of this playback (nothing-lost-1). The card at the end has none.
+            // for the rest of this playback; the card at the end has none.
             readonly property bool countdownRuns: playerController.upNextCountdownRemaining >= 0
             showCancel: !atEnd
             cancelText: countdownRuns ? "Cancel" : "Hide"
@@ -774,7 +774,7 @@ Item {
         }
     }
 
-    // ---- "Technical details", at the right; under the top and the bar (V5) ----
+    // ---- "Technical details", at the right; under the top and the bar ----
     Loader {
         id: techLoader
         active: root.techOpen

@@ -37,7 +37,7 @@ TestCase {
 
     Component { id: storeComponent; Settings.AbilitiesStore {} }
 
-    // ---- shapes from the stand-in's fixtures (S13 hardware, S01 anime-inference) ----
+    // ---- shapes as the server sends them: the hardware, and the anime inference ----
     function nvidiaRecord() {
         return {
             id: "6d2a9f47-1c8e-5b30-a4d6-2e7b9c1f0a83", accelerator_id: "linux_nvidia_nvenc", api: "nvenc",
@@ -573,7 +573,7 @@ TestCase {
     // ================= Use it anyway =================
 
     function test_use_it_anyway_shows_only_when_too_slow_or_already_on() {
-        var store = animeStore(anime())                     // not available, switch off (the S01 fixture)
+        var store = animeStore(anime())                     // not available, switch off (as the sample server answers)
         verify(!store.anywayShown)
         apiClient.animeInferenceSettings = anime({ state: "available_opt_in", performanceTier: "opt_in_required" })
         verify(store.anywayShown)

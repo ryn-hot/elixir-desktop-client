@@ -4,19 +4,19 @@ import QtTest
 import Elixir 1.0
 import Elixir.Testing 1.0
 import "../../src/qml/glasshouse" as Glasshouse
-import "../../src/qml/components" as Classic
-import "../../src/qml/views" as Views
 import "../../src/qml/glasshouse/welcome" as Welcome
 import "support" as Support
 
 // The Glasshouse frame: where each sidebar entry leads, that pages are kept when you leave them,
 // that sign-in, setup and both players take the whole window, and that the sign-in, playback
-// and badge rules of the classic frame still hold. Most tests use small stand-in pages; the last
-// ones put the real Home screen and the real library model inside the frame.
+// and badge rules carried over from the classic frame still hold. Most tests use small stand-in
+// pages; the last ones put the rebuilt Home and the real library model inside the frame.
 TestCase {
     id: testCase
     name: "GlasshouseFrame"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
 
@@ -172,7 +172,7 @@ TestCase {
         }
     }
 
-    // A stand-in page: it holds what a classic page is handed and can do what one does.
+    // A stand-in page: it holds what a page is handed and can do what one does.
     component Page: Item {
         property StackView stackView: null
         property string sectionFilter: "all"
@@ -203,7 +203,7 @@ TestCase {
     Component { id: findPage; Page { objectName: "findMediaView" } }
     Component { id: downloadsPage; Page { objectName: "acquisitionView" } }
     Component { id: addonsPage; Page { objectName: "extensionsView" } }
-    Component { id: settingsPage; Page { objectName: "settingsView" } }
+    Component { id: settingsPage; Page { objectName: "settingsPage" } }
     // The rebuilt Settings page, by its name and by what it tells the frame about its search.
     Component {
         id: rebuiltSettingsPage
@@ -387,9 +387,6 @@ TestCase {
         Glasshouse.Frame { anchors.fill: parent }
     }
 
-    SignalSpy { id: lookSpy; signalName: "lookRequested" }
-    SignalSpy { id: newLookSpy; signalName: "newLookRequested" }
-    Component { id: classicSidebar; Classic.Sidebar { height: 700 } }
 
     function init() {
         apiClient.authToken = "token"
@@ -437,8 +434,6 @@ TestCase {
     function makeFrame(pages) {
         var frame = createTemporaryObject(frameComponent, host, { pageSources: pages || standIns })
         verify(frame !== null)
-        lookSpy.target = frame
-        lookSpy.clear()
         return frame
     }
 
@@ -497,7 +492,7 @@ TestCase {
             { tag: "find", row: "navigation_find_media", page: "findMediaView", section: "", title: "Find & Add", word: "Find & Add" },
             { tag: "downloads", row: "navigation_acquisition", page: "acquisitionView", section: "", title: "Downloads", word: "Downloads" },
             { tag: "add-ons", row: "navigation_extensions", page: "extensionsView", section: "", title: "Add-ons", word: "Add-ons" },
-            { tag: "settings", row: "navigation_settings", page: "settingsView", section: "", title: "Settings", word: "Settings" }
+            { tag: "settings", row: "navigation_settings", page: "settingsPage", section: "", title: "Settings", word: "Settings" }
         ]
     }
 
@@ -615,7 +610,7 @@ TestCase {
         var settings = frame.topItem
         verify(back.enabled)
 
-        // The page's own Back button pops its stack, as in the classic frame.
+        // The page's own Back button pops its stack, as the classic frame did.
         frame.navigationStack.pop()
         tryCompare(frame, "current", "movies")
         settle(frame)
@@ -734,137 +729,6 @@ TestCase {
         verify(frame.covered)
     }
 
-    function test_signed_out_inside_settings_you_stay_until_you_leave() {
-        var frame = frameOnHome()
-        frame.open("find_media")
-        settle(frame)
-        frame.open("settings")
-        settle(frame)
-        var settings = frame.topItem
-        // Typing a new server address in Settings signs you out at the first letter.
-        apiClient.authToken = ""
-        wait(50)
-        verify(frame.topItem === settings, "Settings was closed under the person's hands")
-        compare(Object.keys(frame.stacks).length, 3)
-        verify(!frame.polling)
-        compare(frame.acquisitionUnreadCount, 0)
-
-        mouseClick(child(frame, "navigation_settings"))      // already there: stay
-        wait(50)
-        verify(frame.topItem === settings)
-
-        mouseClick(child(frame, "navigation_find_media"))    // leaving: nothing of the old sign-in is kept
-        tryCompare(frame, "topName", "connectView")
-        compare(frame.current, "home")
-        compare(Object.keys(frame.stacks).length, 1)
-        var signIn = frame.topItem
-        wait(50)
-        verify(frame.topItem === signIn, "the sign-in page was built twice")
-    }
-
-    function test_signed_out_inside_settings_its_back_button_leads_to_sign_in() {
-        var frame = frameOnHome()
-        frame.open("settings")
-        settle(frame)
-        apiClient.authToken = ""
-        wait(50)
-        compare(frame.topName, "settingsView")
-        frame.navigationStack.pop()                          // the page's own Back
-        tryCompare(frame, "topName", "connectView")
-        compare(frame.current, "home")
-        compare(Object.keys(frame.stacks).length, 1)
-    }
-
-    function test_signed_out_inside_settings_its_own_pages_still_open() {
-        var frame = frameOnHome()
-        frame.open("settings")
-        settle(frame)
-        var stack = frame.navigationStack
-        apiClient.authToken = ""
-        stack.push(advancedPage, { stackView: stack })       // a page Settings opens over itself
-        settle(frame)
-        wait(50)
-        compare(frame.topName, "advancedExtensionsView")     // still in Settings: nothing is thrown away yet
-        compare(Object.keys(frame.stacks).length, 2)
-        stack.pop()
-        settle(frame)
-        compare(frame.topName, "settingsView")
-        mouseClick(child(frame, "navigation_live"))          // leaving
-        tryCompare(frame, "topName", "connectView")
-        compare(Object.keys(frame.stacks).length, 1)
-    }
-
-    function test_signed_in_on_another_server_inside_settings_starts_from_the_setup_check() {
-        var frame = frameOnHome()
-        frame.open("find_media")
-        settle(frame)
-        frame.open("settings")
-        settle(frame)
-        apiClient.authToken = ""
-        apiClient.baseUrl = "http://192.168.1.99:44301"      // another server's address, typed in Settings
-        apiClient.authToken = "token-there"                  // the app held a sign-in for it
-        wait(50)
-        compare(frame.topName, "settingsView")
-        compare(Object.keys(frame.stacks).length, 3)
-        mouseClick(child(frame, "navigation_home"))          // the pages kept are the other server's
-        tryCompare(frame, "topName", "marketplaceSetupView")
-        compare(Object.keys(frame.stacks).length, 1)
-    }
-
-    // The address is changed and put back: the app still holds its sign-in for that server and
-    // gets it back by itself. The pages are still good, and a click made meanwhile is carried out.
-    function test_a_stored_sign_in_coming_back_keeps_the_pages() {
-        var frame = frameOnHome()
-        frame.open("find_media")
-        settle(frame)
-        var find = frame.topItem
-        frame.open("settings")
-        settle(frame)
-        var settings = frame.topItem
-        apiClient.authToken = ""
-        apiClient.hasRefreshToken = true
-        mouseClick(child(frame, "navigation_find_media"))    // not yet signed in again: asked for, not thrown out
-        wait(50)
-        verify(frame.topItem === settings)
-        compare(apiClient.refreshes, 1)
-        compare(Object.keys(frame.stacks).length, 3)
-
-        apiClient.authToken = "token-again"                  // the stored sign-in came back
-        settle(frame)
-        compare(frame.current, "find_media")                 // the click is carried out now
-        verify(frame.topItem === find, "the kept page was thrown away although nothing changed")
-        compare(Object.keys(frame.stacks).length, 3)
-        verify(!frame.resetWaiting)
-
-        // The same with Settings' own Back in between: back where you came from, then signed in.
-        frame.open("settings")
-        settle(frame)
-        apiClient.authToken = ""
-        frame.navigationStack.pop()
-        tryCompare(frame, "current", "find_media")
-        wait(50)
-        verify(frame.topItem === find)
-        compare(apiClient.refreshes, 2)
-        verify(!frame.polling)
-        apiClient.authToken = "token-once-more"
-        verify(frame.topItem === find)
-        verify(frame.polling)
-
-        // And when the stored sign-in does not come back: the sign-in page, alone.
-        frame.open("settings")
-        settle(frame)
-        apiClient.authToken = ""
-        mouseClick(child(frame, "navigation_live"))
-        wait(50)
-        compare(frame.topName, "settingsView")
-        apiClient.hasRefreshToken = false
-        apiClient.authExpired("")
-        tryCompare(frame, "topName", "connectView")
-        compare(Object.keys(frame.stacks).length, 1)
-        verify(!frame.resetWaiting)
-        compare(frame.openWhenSignedIn, "")
-    }
-
     function test_a_restored_session_runs_the_setup_check_again() {
         var frame = makeFrame()
         var setup = frame.topItem
@@ -908,7 +772,7 @@ TestCase {
         verify(badgeText !== null)
         compare(badgeText.text, "4")
         frame.acquisitionUnreadCount = 120
-        compare(badgeText.text, "99+")               // capped as the classic sidebar caps it
+        compare(badgeText.text, "99+")               // capped at 99+
         frame.acquisitionUnreadCount = 4
 
         var fetches = apiClient.acquisitionFetches
@@ -992,9 +856,9 @@ TestCase {
         compare(frame.acquisitionLimit, 50)
     }
 
-    // A classic page a stack still holds opens the pages the stack names: its "Review" opens
-    // the rebuilt review page in this look, and a title opens the rebuilt title page.
-    function test_a_stack_names_the_rebuilt_pages_for_the_classic_ones_it_holds() {
+    // A page on a place's stack opens the pages the stack names: "Review" opens the rebuilt
+    // review page and a title the rebuilt title page.
+    function test_a_stack_names_the_review_and_title_pages_it_opens() {
         var frame = frameOnHome()
         frame.open("find_media")
         settle(frame)
@@ -1469,7 +1333,7 @@ TestCase {
         return [
             { tag: "another add-on's page", page: controlPage, extensionId: "elixir.modules.nzbget" },
             { tag: "the page for fixing problems", page: advancedPage, extensionId: "" },
-            { tag: "the classic list of what can be installed", page: addonsPage, extensionId: "" },
+            { tag: "the list of add-ons", page: addonsPage, extensionId: "" },
             { tag: "a part's page over its set's", page: controlPage, extensionId: "elixir.modules.debrid", deeper: true }
         ]
     }
@@ -1558,26 +1422,9 @@ TestCase {
         verify(frame.topItem === first)
     }
 
-    // Signed out, an add-on asked for does what the Add-ons entry does: the sign-in page, or
-    // the wait for a kept sign-in, which then opens Add-ons.
+    // Signed out, an add-on asked for does what the Add-ons entry does: the sign-in page.
     function test_an_add_on_asked_for_while_signed_out_shows_the_sign_in_page() {
         var frame = frameOnHome()
-        frame.open("settings")
-        settle(frame)
-        var settings = frame.topItem
-        apiClient.authToken = ""
-        apiClient.hasRefreshToken = true
-        frame.openAddon("elixir.modules.debrid")
-        wait(50)
-        verify(frame.topItem === settings)
-        compare(apiClient.refreshes, 1)
-        compare(frame.openWhenSignedIn, "extensions")
-        apiClient.authToken = "token-again"
-        settle(frame)
-        compare(frame.current, "extensions")
-        compare(frame.topName, "extensionsView")
-        compare(frame.navigationStack.depth, 2)
-
         // With nothing kept to wait for: the sign-in page, alone.
         frame.open("settings")
         settle(frame)
@@ -1793,23 +1640,6 @@ TestCase {
         compare(child(frame, "glasshouseServer").text, "media.example.org")
     }
 
-    function test_the_way_back_to_the_classic_look_is_one_click() {
-        var frame = frameOnHome()
-        mouseClick(child(frame, "navigation_classic_look"))
-        compare(lookSpy.count, 1)
-        compare(lookSpy.signalArguments[0][0], false)
-    }
-
-    function test_the_classic_sidebar_offers_the_new_look() {
-        var bar = createTemporaryObject(classicSidebar, host)
-        verify(bar !== null)
-        newLookSpy.target = bar
-        newLookSpy.clear()
-        waitForRendering(bar)
-        mouseClick(child(bar, "navigation_new_look"))
-        compare(newLookSpy.count, 1)
-    }
-
     function risen(frame, toast) {
         tryVerify(function() { return Math.abs(toast.y - (frame.height - toast.height - 28)) < 1 && toast.opacity === 1 })
     }
@@ -1833,15 +1663,17 @@ TestCase {
         compare(undone, 1)
         verify(!frame.toastHost.showing)
 
-        // Arriving from the classic look says so, with the way back.
-        frame.announceLook = true
+        // A start that found the classic look kept says once that it has been retired.
+        frame.lookRetired = true
         verify(frame.toastHost.showing)
-        compare(frame.toastHost.text, "This is the new look")
+        compare(frame.toastHost.text, "The classic look has been retired.")
         verify(Qt.colorEqual(toast.ink, "#FFFFFF"))          // white on blue, not the tick's dark green
-        risen(frame, toast)
-        mouseClick(child(toast, "toastAction"))
-        compare(lookSpy.count, 1)
-        compare(lookSpy.signalArguments[0][0], false)
+        compare(toast.action, "")
+        compare(child(frame, "toastLeave").interval, 7000)  // it stays seven seconds, as the toast it replaced did
+        frame.toastHost.dismiss()
+        frame.toast("Saved", "Subtitles are on")
+        compare(child(frame, "toastLeave").interval, 4000)  // a toast without an action or a stay: four
+        frame.toastHost.dismiss()
 
         // A click or a turn of the wheel on the toast is the toast's, not the page's under it.
         frame.toast("Saved", "Subtitles are on")
@@ -1953,7 +1785,7 @@ TestCase {
     function test_the_note_of_a_press_is_kept_as_a_plain_copy() {
         var frame = frameOnHome()
         compare(Object.keys(frame.playing).length, 0)
-        var note = { mediaId: "m1", title: "Quiet Orbit", year: 2022, kind: "movie", art: "qrc:/icons/play.svg",
+        var note = { mediaId: "m1", title: "Quiet Orbit", year: 2022, kind: "movie", art: standInPicture,
                      episodeId: "", line: "", lines: { "e1": "S1 · E1 · Pilot" } }
         frame.notePlaying(note)
         note.title = "Changed"
@@ -2032,7 +1864,7 @@ TestCase {
             items.push({
                 id: "item-" + i, type: kinds[i % 5], title: "Title " + i, year: 2000 + (i % 20),
                 updated_at: "2026-11-20T23:" + pad(59 - i) + ":00Z", runtime_seconds: 6000,
-                poster_url: "qrc:/icons/play.svg", backdrop_url: "qrc:/icons/play.svg"
+                poster_url: standInPicture, backdrop_url: standInPicture
             })
         }
         return items
@@ -2052,30 +1884,29 @@ TestCase {
         return null
     }
 
-    Component { id: realHome; Views.HomeView {} }
-
-    function frameWithRealHome() {
+    // A frame on the rebuilt Home with forty titles and nothing in progress, its list answered.
+    function frameWithLongRebuiltHome() {
         libraryModel.setItems(serverItems(40))
-        var pages = Object.assign({}, standIns)
-        pages["library"] = realHome
+        var pages = Object.assign({}, standIns, { "library": "HomePage.qml" })
         var frame = makeFrame(pages)
-        frame.navigationStack.replace(realHome, { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        frame.navigationStack.replace(frame.pageSource("library"), { stackView: frame.navigationStack, sectionFilter: "all" }, StackView.Immediate)
+        compare(frame.topName, "homeView")
+        apiClient.requestFinished(frame.topItem.fetchTicket, true, { ok: true, cancelled: false, failures: [] })
         waitForRendering(frame)
         return frame
     }
 
-    function test_the_real_home_keeps_its_place_across_the_sidebar() {
-        var frame = frameWithRealHome()
+    function test_the_rebuilt_home_keeps_its_place_across_the_sidebar() {
+        var frame = frameWithLongRebuiltHome()
         var home = frame.topItem
-        var page = find(home, function(it) { return it !== home && it.flickableDirection !== undefined && it.itemAtIndex === undefined })
-        verify(page !== null)
+        var page = child(home, "libraryScroller")
         tryVerify(function() { return page.contentHeight > page.height + 300 })
         page.contentY = 280
         waitForRendering(frame)
 
         mouseClick(child(frame, "navigation_settings"))
         settle(frame)
-        compare(frame.topName, "settingsView")
+        compare(frame.topName, "settingsPage")
         var fetches = apiClient.libraryFetches
         mouseClick(child(frame, "navigation_home"))
         settle(frame)
@@ -2087,6 +1918,7 @@ TestCase {
         // The click asked for the library again. When it arrives, with one film renamed, the
         // kept page takes it in place.
         compare(apiClient.libraryFetches, fetches + 1)
+        apiClient.requestFinished(home.fetchTicket, true, { ok: true, cancelled: false, failures: [] })
         var again = serverItems(40)
         again[3].title = "Renamed"
         libraryModel.setItems(again)
@@ -2309,25 +2141,6 @@ TestCase {
         compare(Object.keys(frame.stacks).length, 1)
     }
 
-    // Signed out inside the classic Settings page: the pages go when the person leaves it. The
-    // old Home asks nothing then either.
-    function test_leaving_the_classic_settings_signed_out_asks_nothing_of_the_kept_home() {
-        var frame = frameWithRebuiltHome(settingsPage)
-        frame.open("settings")
-        settle(frame)
-        compare(frame.topName, "settingsView")
-        letItRun()
-        apiClient.refuseUnsigned = true
-        apiClient.authToken = ""
-        letItRun()
-        mouseClick(child(frame, "navigation_live"))         // leaving
-        tryCompare(frame, "topName", "connectView")
-        letItRun()
-        compare(apiClient.unsignedAsks, 0, "something was asked with nobody signed in")
-        compare(frame.topItem.noticeKind, "")
-        compare(Object.keys(frame.stacks).length, 1)
-    }
-
     // ---- what stays, with the rebuilt Home kept ----
 
     // A kept Home asks for the library again when it is shown after a title's page or after
@@ -2350,22 +2163,6 @@ TestCase {
         compare(apiClient.libraryFetches, library + 2)      // back from another place
         verify(home.fetchTicket !== 0)
         apiClient.requestFinished(home.fetchTicket, true, { ok: true, cancelled: false, failures: [] })
-    }
-
-    // Signed out inside the classic Settings page, the person stays there until leaving it.
-    function test_signed_out_inside_the_classic_settings_over_the_rebuilt_home_you_stay() {
-        var frame = frameWithRebuiltHome(settingsPage)
-        frame.open("settings")
-        settle(frame)
-        var settings = frame.topItem
-        apiClient.authToken = ""
-        letItRun()
-        verify(frame.topItem === settings, "Settings was closed under the person's hands")
-        compare(Object.keys(frame.stacks).length, 2)
-        verify(frame.resetWaiting)
-        mouseClick(child(frame, "navigation_home"))         // leaving
-        tryCompare(frame, "topName", "connectView")
-        compare(Object.keys(frame.stacks).length, 1)
     }
 
     // A change of server from the rebuilt Settings, with a sign-in kept for that server, still
@@ -2494,7 +2291,7 @@ TestCase {
         apiClient.baseUrl = "http://192.168.1.20:44301"
     }
 
-    // R-1. The wait ends while the renewal is still out (a server that says nothing; the
+    // The wait ends while the renewal is still out (a server that says nothing; the
     // client's own limit for a renewal is longer than this wait): the stored sign-in is not thrown
     // away. The sign-in page shows, and shows its own wait for that renewal.
     function test_a_stored_sign_in_still_on_its_way_when_the_wait_ends_is_kept() {
@@ -2527,7 +2324,7 @@ TestCase {
         apiClient.baseUrl = "http://192.168.1.20:44301"
     }
 
-    // R-2. The half-minute check asks for no renewal while the sign-in page has a press of its
+    // The half-minute check asks for no renewal while the sign-in page has a press of its
     // own under way: two sign-ins never race. A sign-in page without a store is not busy.
     Component {
         id: busyConnectPage
@@ -2591,7 +2388,7 @@ TestCase {
         tryCompare(frame, "topName", "connectView")
         compare(frame.topItem.notice, "invalid or expired token")
         compare(frame.topItem.noticeKind, "signedOut")
-        // R-4. The online account's sign-in running out while the sign-in page shows: the page is
+        // The online account's sign-in running out while the sign-in page shows: the page is
         // handed the notice in place, not built again, so nothing on it is lost.
         var page = frame.topItem
         page.note = "typed"
@@ -2616,7 +2413,7 @@ TestCase {
         compare(frame.topItem.noticeKind, "signedOut")
     }
 
-    // A2-8. The online account's note handed in place is cleared first and then set, so the
+    // The online account's note handed in place is cleared first and then set, so the
     // page hears it also when the same note comes a second time.
     Component {
         id: countingConnectPage
@@ -2863,7 +2660,7 @@ TestCase {
         welcomeOnline = null
     }
 
-    // T-6. The real page in the real frame, signed in by hand to the end: today's three calls
+    // The real page in the real frame, signed in by hand to the end: the classic screen's three calls
     // once (the library asked for, the stack cleared, the first-run page pushed), the frame's
     // notice cleared, one first-run page.
     function test_the_real_welcome_page_signs_in_by_hand_in_the_frame() {
@@ -2914,7 +2711,7 @@ TestCase {
         leaveWelcome(frame)
     }
 
-    // T-6. A kept sign-in brought back while the card shows: the frame opens the app, once, and
+    // A kept sign-in brought back while the card shows: the frame opens the app, once, and
     // the page does not open it a second time.
     function test_the_real_welcome_page_with_a_kept_sign_in_brought_back_in_the_frame() {
         failOnWarning(/./)
@@ -2944,7 +2741,7 @@ TestCase {
         leaveWelcome(frame)
     }
 
-    // R-4. The online account's sign-in runs out while the real page shows: the page is handed
+    // The online account's sign-in runs out while the real page shows: the page is handed
     // the notice in place and says its words for it; what was typed stays, and the page asks
     // nothing again.
     function test_the_real_welcome_page_is_handed_the_online_notice_in_place() {
@@ -2978,7 +2775,7 @@ TestCase {
         leaveWelcome(frame)
     }
 
-    // C2-6. A press held on the real page under a renewal of the kept sign-in, and the server
+    // A press held on the real page under a renewal of the kept sign-in, and the server
     // refuses that renewal: the frame builds the sign-in page again with its signed-out note.
     // Nothing is sent from the page that goes, also not a turn or two later, and one sign-in
     // page is left, with the note.
@@ -3041,6 +2838,178 @@ TestCase {
         apiClient.baseUrl = "http://192.168.1.20:44301"
     }
 
+    // ---- a place asked for while the kept sign-in of the pages' own server is on its way ----
+
+    // In the rebuilt Settings another server is chosen ("Connect…") while the app holds a
+    // sign-in for it, so the frame waits for that sign-in. Then the person puts the first
+    // address back, for which the app holds a sign-in too. The frame waits on, now for a sign-in
+    // on the server its pages were made for, and those pages are still good. Left in Settings.
+    function waitForTheSignInOfThePagesOwnServer(frame) {
+        var own = frame.pagesServer
+        compare(own, "http://192.168.1.20:44301")
+        frame.storedSignInWait = 60000
+        frame.open("settings")
+        settle(frame)
+        compare(frame.topName, "settingsPage")
+        apiClient.hasRefreshToken = true
+        apiClient.refreshes = 0
+        apiClient.baseUrl = "http://192.168.1.99:44301"
+        apiClient.authToken = ""
+        tryCompare(apiClient, "refreshes", 1)                // the other server's kept sign-in is asked for
+        verify(frame.resetWaiting)
+        apiClient.baseUrl = own                              // the address put back
+        apiClient.refreshInFlight = false                    // a change of server calls off the renewal under way
+        wait(50)
+        compare(frame.pagesServer, own)
+        compare(frame.topName, "settingsPage")
+        verify(frame.resetWaiting)
+        compare(frame.openWhenSignedIn, "")
+    }
+
+    // A place pressed in the sidebar during that wait is kept, not thrown out to the sign-in
+    // page: the kept sign-in is asked for, nothing opens, and when it comes back the place opens
+    // with the pages as they were.
+    function test_a_place_asked_for_while_the_own_servers_sign_in_is_on_its_way_opens_when_it_comes() {
+        var frame = withRebuiltSettings()
+        frame.open("find_media")
+        settle(frame)
+        var find = frame.topItem
+        waitForTheSignInOfThePagesOwnServer(frame)
+        var settings = frame.topItem
+        mouseClick(child(frame, "navigation_find_media"))    // not yet signed in again: kept, not thrown out
+        wait(50)
+        verify(frame.topItem === settings, "a place opened while nobody was signed in")
+        compare(frame.current, "settings")
+        compare(frame.openWhenSignedIn, "find_media")
+        compare(apiClient.refreshes, 2)                      // this server's kept sign-in is asked for
+        compare(Object.keys(frame.stacks).length, 3)
+        verify(frame.resetWaiting)
+
+        apiClient.authToken = "token-again"                  // the kept sign-in came back
+        settle(frame)
+        compare(frame.current, "find_media")                 // the press is carried out now
+        verify(frame.topItem === find, "the kept page was thrown away although nothing changed")
+        compare(Object.keys(frame.stacks).length, 3)
+        verify(!frame.resetWaiting)
+        compare(frame.openWhenSignedIn, "")
+        compare(frame.pagesServer, "http://192.168.1.20:44301")
+        apiClient.hasRefreshToken = false
+    }
+
+    // Back during that wait: back where the person came from, the kept sign-in asked for, and
+    // when it comes back the page there is the one left.
+    function test_back_while_the_own_servers_sign_in_is_on_its_way_keeps_the_page_come_back_to() {
+        var frame = withRebuiltSettings()
+        frame.open("find_media")
+        settle(frame)
+        var find = frame.topItem
+        waitForTheSignInOfThePagesOwnServer(frame)
+        mouseClick(child(frame, "glasshouseBack"))
+        tryCompare(frame, "current", "find_media")
+        wait(50)
+        verify(frame.topItem === find, "the page come back to is not the one left")
+        compare(frame.topName, "findMediaView")              // no sign-in page meanwhile
+        compare(apiClient.refreshes, 2)                      // this server's kept sign-in is asked for
+        verify(frame.resetWaiting)
+        verify(!frame.polling)
+
+        apiClient.authToken = "token-again"
+        settle(frame)
+        compare(frame.current, "find_media")
+        verify(frame.topItem === find, "the kept page was thrown away although nothing changed")
+        compare(Object.keys(frame.stacks).length, 2)        // Settings was closed by its Back
+        verify(!frame.resetWaiting)
+        verify(frame.polling)
+        apiClient.hasRefreshToken = false
+    }
+
+    // The kept sign-in ends for good during that wait: the sign-in page alone, and the place
+    // asked for is forgotten, so a sign-in made by hand afterwards does not open it.
+    function test_a_place_asked_for_while_the_own_servers_sign_in_is_on_its_way_is_forgotten_if_it_ends() {
+        var frame = withRebuiltSettings()
+        waitForTheSignInOfThePagesOwnServer(frame)
+        mouseClick(child(frame, "navigation_live"))
+        wait(50)
+        compare(frame.topName, "settingsPage")
+        compare(frame.openWhenSignedIn, "live")
+        verify(frame.resetWaiting)
+        apiClient.hasRefreshToken = false
+        apiClient.authExpired("")                            // the kept sign-in was refused
+        tryCompare(frame, "topName", "connectView")
+        compare(frame.current, "home")
+        compare(Object.keys(frame.stacks).length, 1)
+        verify(!frame.resetWaiting)
+        compare(frame.openWhenSignedIn, "")
+        apiClient.authToken = "by-hand"                      // signed in on the sign-in page
+        wait(50)
+        verify(frame.current !== "live", "a place asked for before the sign-in ended was opened")
+        verify(frame.stacks["live"] === undefined)
+    }
+
+    // An add-on asked for during that wait does what the Add-ons entry does: it is kept, and
+    // the Add-ons place opens at its list when the kept sign-in comes back.
+    function test_an_add_on_asked_for_while_the_own_servers_sign_in_is_on_its_way_opens_add_ons_when_it_comes() {
+        var frame = withRebuiltSettings()
+        waitForTheSignInOfThePagesOwnServer(frame)
+        var settings = frame.topItem
+        frame.openAddon("elixir.modules.debrid")
+        wait(50)
+        verify(frame.topItem === settings, "a page opened while nobody was signed in")
+        compare(apiClient.refreshes, 2)
+        compare(frame.openWhenSignedIn, "extensions")
+        apiClient.authToken = "token-again"
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.topName, "extensionsView")
+        compare(frame.navigationStack.depth, 2)
+        verify(!frame.resetWaiting)
+        apiClient.hasRefreshToken = false
+    }
+
+    // The store asked for during that wait: the same, the Add-ons place when the sign-in is back.
+    function test_the_store_asked_for_while_the_own_servers_sign_in_is_on_its_way_opens_add_ons_when_it_comes() {
+        var frame = withRebuiltSettings()
+        waitForTheSignInOfThePagesOwnServer(frame)
+        var settings = frame.topItem
+        frame.openStore({ kind: "connector" })
+        wait(50)
+        verify(frame.topItem === settings, "a page opened while nobody was signed in")
+        compare(apiClient.refreshes, 2)
+        compare(frame.openWhenSignedIn, "extensions")
+        apiClient.authToken = "token-again"
+        settle(frame)
+        compare(frame.current, "extensions")
+        compare(frame.topName, "extensionsView")
+        verify(!frame.resetWaiting)
+        apiClient.hasRefreshToken = false
+    }
+
+    // Live TV set-up asked for during that wait, from another place (Settings was left by its
+    // Back): false, nothing opens, and the Settings place opens when the sign-in is back, with
+    // nothing put over its first page.
+    function test_live_setup_asked_for_while_the_own_servers_sign_in_is_on_its_way_opens_settings_when_it_comes() {
+        var frame = withRebuiltSettings()
+        frame.open("find_media")
+        settle(frame)
+        var find = frame.topItem
+        waitForTheSignInOfThePagesOwnServer(frame)
+        mouseClick(child(frame, "glasshouseBack"))
+        tryCompare(frame, "current", "find_media")
+        wait(50)
+        verify(!frame.openLiveSetup("protect"))
+        wait(50)
+        verify(frame.topItem === find, "a page opened while nobody was signed in")
+        compare(frame.openWhenSignedIn, "settings")
+        compare(placePages(frame, "settings"), "")
+        apiClient.authToken = "token-again"
+        settle(frame)
+        compare(frame.current, "settings")
+        compare(frame.topName, "settingsPage")
+        compare(placePages(frame, "settings").indexOf("liveSetupPage"), -1)
+        verify(!frame.resetWaiting)
+        apiClient.hasRefreshToken = false
+    }
+
     // "Sign out…" tells the server in the background. The frame outlives the page that asked, so
     // it is the frame that says so when the server could not be told.
     function test_a_sign_out_the_server_could_not_be_told_of_is_said() {
@@ -3088,20 +3057,20 @@ TestCase {
 
     function test_the_search_field_starts_with_the_search_in_force() {
         libraryModel.searchQuery = "title 1"         // a search already in force when the frame is built
-        var frame = frameWithRealHome()
+        var frame = frameWithLongRebuiltHome()
         compare(child(frame, "glasshouseSearch").text, "title 1")
         verify(frame.topItem.searchActive)
     }
 
     function test_the_toolbar_search_searches_the_library() {
-        var frame = frameWithRealHome()
+        var frame = frameWithLongRebuiltHome()
         var search = child(frame, "glasshouseSearch")
         verify(search.visible)
         var input = find(search, function(it) { return it.cursorPosition !== undefined && it.echoMode !== undefined })
         verify(input !== null)
         testWindow.requestActivate()
         tryCompare(testWindow, "active", true)
-        // Tab reaches it from the page, as it reached the classic box.
+        // Tab reaches it from the page.
         var probe = Qt.createQmlObject("import QtQuick; Item { width: 1; height: 1; activeFocusOnTab: true }", frame.topItem)
         probe.forceActiveFocus()
         tryCompare(probe, "activeFocus", true)
@@ -3247,25 +3216,10 @@ TestCase {
         verify(frame.topItem === list)
     }
 
-    // Signed out, the store asked for does what the Add-ons entry does: the sign-in page, or the
-    // wait for a kept sign-in, which then opens Add-ons.
+    // Signed out, the store asked for does what the Add-ons entry does: the sign-in page.
     function test_the_store_asked_for_while_signed_out_shows_the_sign_in_page() {
         var frame = frameOnHome()
-        frame.open("settings")
-        settle(frame)
-        var settings = frame.topItem
-        apiClient.authToken = ""
-        apiClient.hasRefreshToken = true
-        frame.openStore({ kind: "connector" })
-        wait(50)
-        verify(frame.topItem === settings)
-        compare(apiClient.refreshes, 1)
-        compare(frame.openWhenSignedIn, "extensions")
-        apiClient.authToken = "token-again"
-        settle(frame)
-        compare(frame.current, "extensions")
-        compare(frame.topName, "extensionsView")
-
+        // With nothing kept to wait for: the sign-in page, alone.
         frame.open("settings")
         settle(frame)
         apiClient.authToken = ""
@@ -5597,22 +5551,9 @@ TestCase {
     }
 
     // Signed out, set-up asked for does what the Settings entry does: the sign-in page, and false.
-    // Signed out inside Settings with a kept sign-in still asked for, the person stays where they
-    // are and nothing is put over Settings.
     function test_live_setup_asked_for_while_signed_out_shows_the_sign_in_page() {
         var frame = frameOnHome()
-        frame.open("settings")
-        settle(frame)
-        var settings = frame.topItem
-        apiClient.authToken = ""
-        apiClient.hasRefreshToken = true
-        verify(!frame.openLiveSetup("protect"))
-        wait(50)
-        verify(frame.topItem === settings)
-        compare(placePages(frame, "settings").indexOf("liveSetupPage"), -1)
-        apiClient.authToken = "token-again"
-        settle(frame)
-
+        // With nothing kept to wait for: the sign-in page, alone.
         frame.open("home")
         settle(frame)
         apiClient.authToken = ""

@@ -24,9 +24,10 @@ What keeps the run safe:
 - The environment is emptied first, so no ELIXIR_* variable (capture folders, server addresses,
   credentials) reaches a test.
 - Every test runs without a window (QT_QPA_PLATFORM=offscreen).
-- One test (marketplace-full-app-offline) starts the whole app. The sandbox cannot single out one
-  port on this computer, so that test is left out while something is listening on the real
-  server's port, 44301.
+- Three tests (marketplace-full-app-offline, full-app-starts-in-the-new-look and
+  full-app-default-look-is-the-new-look) start the whole app. The sandbox cannot single out one
+  port on this computer, so they are left out while something is listening on the real server's
+  port, 44301.
 
 A test that aborts (for example on a QML warning, which most registered runs treat as fatal)
 makes macOS write a crash report to ~/Library/Logs/DiagnosticReports. That is the system's own
@@ -48,9 +49,11 @@ SANDBOX = "/usr/bin/sandbox-exec"
 REAL_SERVER_PORT = 44301
 QT_PREFIX = "/usr/local/opt/qt"
 # The only parts of elixir-marketplace-real-server-tests that need no server (CMakeLists.txt).
-MARKETPLACE_OFFLINE_CHECKS = {"packaged_views_have_no_authority_without_login",
+MARKETPLACE_OFFLINE_CHECKS = {"store_page_has_no_authority_without_login",
                               "visual_lookup_does_not_depend_on_qobject_ownership",
                               "keyboard_input_replaces_existing_text"}
+# The three tests that start the whole app. While the real server's port is busy they are left out.
+WHOLE_APP_TESTS = "^(marketplace-full-app-offline|full-app-starts-in-the-new-look|full-app-default-look-is-the-new-look)$"
 
 
 def quoted(path):
@@ -186,8 +189,8 @@ def main():
         with open(os.path.join(scratch, "tests.sb"), "w") as f:
             f.write(profile(build_dir, scratch))
         if port_in_use(REAL_SERVER_PORT):
-            print("Something is listening on port %d (the real server). Leaving out marketplace-full-app-offline." % REAL_SERVER_PORT)
-            passthrough += ["-E", "^marketplace-full-app-offline$"]
+            print("Something is listening on port %d (the real server). Leaving out the three tests that start the whole app." % REAL_SERVER_PORT)
+            passthrough += ["-E", WHOLE_APP_TESTS]
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.path.expanduser("~"),
                "TMPDIR": os.path.join(scratch, "tmp") + "/", "QML_DISK_CACHE_PATH": os.path.join(scratch, "qmlcache"),
                "QT_QPA_PLATFORM": "offscreen", "LANG": os.environ.get("LANG", "en_US.UTF-8")}
@@ -199,7 +202,7 @@ def main():
                 print("Something is listening on port %d (the real server). This program is not run while it is." % REAL_SERVER_PORT)
                 return 2
             env["QSG_RHI_BACKEND"] = "software"
-            command = [os.path.join(build_dir, program)] + [a for a in passthrough if not a.startswith("^marketplace-full-app") and a != "-E"]
+            command = [os.path.join(build_dir, program)] + [a for a in passthrough if a != WHOLE_APP_TESTS and a != "-E"]
         else:
             command = ["ctest", "--test-dir", build_dir, "--output-on-failure"] + passthrough
         # No input reaches a test: one program would read a server description from it.

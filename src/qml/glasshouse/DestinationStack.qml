@@ -5,9 +5,8 @@ import Elixir 1.0
 // The page stack of one sidebar destination. It is made the first time the destination is
 // opened and kept, so the page is as you left it when you come back.
 //
-// The pages it holds are still the classic ones. They are handed this stack as their
-// `stackView` and push, pop and replace on it just as they did on the one stack of the classic
-// frame; the transitions are the classic frame's too.
+// The pages it holds are handed this stack as their `stackView` and push, pop and replace on it.
+// The transitions are the classic frame's, kept.
 StackView {
     id: stack
     property string destination: ""
@@ -19,8 +18,8 @@ StackView {
     signal emptied()
     // For the pages: the frame they are in (for toasts and for moving between places), the
     // page this look uses for the library, which the first-run check hands over to, and the
-    // pages this look uses for a title and for the review of downloads, which the classic
-    // pages it holds open.
+    // pages this look uses for a title and for the review of downloads, which the pages it holds
+    // open.
     property Item frame: null
     property var libraryPage: undefined
     property var detailsPage: Qt.resolvedUrl("details/DetailsPage.qml")

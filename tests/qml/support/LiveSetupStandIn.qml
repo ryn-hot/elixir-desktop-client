@@ -320,7 +320,7 @@ LiveAccountClient {
         function enqueueAdmin(operation, method, endpoint, inputError, base, generation, extra) {
             if (!(typeof generation === "number") || !isFinite(generation) || generation < liveHalf.browseGenerationStart) {
                 var reason = "An administration call was made with generation " + generation + ", below browseGenerationStart ("
-                           + liveHalf.browseGenerationStart + "): the classic page's cancellations would reach it."
+                           + liveHalf.browseGenerationStart + "): the Live catalogue model's cancellations would reach it."
                 liveHalf.refusedCalls = liveHalf.refusedCalls.concat([{ kind: "admin", operation: operation, generation: generation,
                                                                         reason: reason }])
                 if (typeof liveHalf.failWith === "function") {

@@ -202,13 +202,15 @@ if(BUILD_TESTING)
     qt_add_executable(elixir-auth-real-server-tests
         tests/RealServerAuthTests.cpp
     )
-    # Explicit protected-fixture child only; not a credential-bearing CTest.
+    # Three offline checks run by CTest; its protected cases left with the classic screens.
     qt_add_executable(elixir-marketplace-real-server-tests
         tests/RealServerMarketplaceTests.cpp
+        tests/support/LocalHttpServer.h
+        src/backend/KeyedListModel.cpp
         resources/qml.qrc
     )
-    # Same production main/models/resources; only the entry point and explicit
-    # credential/log dependencies differ. Live credentials arrive via stdin.
+    # Same production main/models/resources; only the entry point and the test library
+    # differ. It runs offline only, with no credentials.
     qt_add_executable(elixir-marketplace-full-app-tests
         ${SOURCES}
         tests/FullApplicationMarketplaceTests.cpp
@@ -307,14 +309,15 @@ if(BUILD_TESTING)
     add_test(NAME player-controller COMMAND elixir-client-player-tests)
     set_tests_properties(player-controller PROPERTIES TIMEOUT 60 LABELS "client;player")
     add_test(NAME a13-auth-transport COMMAND elixir-auth-tests)
+    # The real app with the new look kept, as everyone's app is: the start, the bootstrap, and a frame that cannot be built.
     add_test(NAME marketplace-full-app-offline
         COMMAND elixir-marketplace-full-app-tests --offline)
     set_tests_properties(marketplace-full-app-offline PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
         TIMEOUT 30)
-    # The same real app, started with the new look already chosen: one frame is built, not two.
+    # The same real app, started with the classic look still kept from an earlier version: the new look in one frame, and the sentence told once.
     add_test(NAME full-app-starts-in-the-new-look
-        COMMAND elixir-marketplace-full-app-tests --offline-new-look)
+        COMMAND elixir-marketplace-full-app-tests --offline-kept-classic)
     set_tests_properties(full-app-starts-in-the-new-look PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
         TIMEOUT 30 LABELS "client")
@@ -345,101 +348,6 @@ if(BUILD_TESTING)
         COMMAND elixir-client-live-player-tests
             c30SourcesTrackPreferencesAndDvrBoundsAreStrict)
     add_test(
-        NAME c12-live-qml
-        COMMAND elixir-client-qml-tests
-            LiveBrowse::test_loading_empty_and_unavailable_states
-            LiveBrowse::test_unavailable_provider_retries_until_catalogs_become_ready
-            LiveBrowse::test_single_provider_keeps_provider_navigation_hidden
-            LiveBrowse::test_multi_provider_navigation_scopes_and_restores_catalogs
-            LiveBrowse::test_failed_provider_does_not_hide_ready_provider
-            LiveBrowse::test_partial_stale_and_error_notice_states
-            LiveBrowse::test_account_required_states_use_native_connect_and_reconnect_copy
-            LiveBrowse::test_event_card_keyboard_accessibility_and_long_text
-            LiveBrowse::test_unknown_channel_status_is_not_exposed_as_a_badge
-            LiveBrowse::test_live_vpn_policy_is_available_from_toolbar
-            LiveBrowse::test_responsive_card_geometry
-            LiveBrowse::test_extension_filter_types_render_native_controls
-            LiveBrowse::test_malicious_metadata_is_rendered_as_plain_text
-            LiveBrowse::test_theme_meets_normal_text_contrast
-            LiveBrowse::test_details_loading_error_and_long_metadata
-            Extensions::test_ready_live_provider_can_open_live
-            Extensions::test_live_provider_startup_is_dynamic_progress_not_needs_setup
-            Extensions::test_live_account_actions_target_the_exact_instance
-            Extensions::test_bundle_parts_live_on_the_bundle_page_with_uninstall_on_top_level_cards
-            Extensions::test_failed_stack_setup_offers_retry)
-    add_test(
-        NAME c21-live-player-qml
-        COMMAND elixir-client-qml-tests
-            LivePlayer::test_start_observation_and_track_contract
-            LivePlayer::test_dvr_controls_and_route_cleanup_are_live_native
-            LivePlayer::test_non_seekable_and_terminal_states_have_no_finite_progress
-            LivePlayer::test_terminal_failure_uses_server_message_and_action
-            LivePlayer::test_account_required_retries_once_after_matching_setup_completion
-            LivePlayer::test_stream_option_is_a_play_command
-            LivePlayer::test_compact_controls_stay_inside_view)
-    add_test(
-        NAME c22-live-recovery-qml
-        COMMAND elixir-client-qml-tests
-            LivePlayer::test_recovery_countdown_actions_and_compact_geometry
-            LivePlayer::test_heartbeat_source_key_rotation_does_not_reapply_tracks)
-    add_test(
-        NAME c30-live-player-qml
-        COMMAND elixir-client-qml-tests
-            LivePlayer::test_c30_preferences_source_switch_and_seek_clamp)
-    add_test(
-        NAME c31-live-admin-qml
-        COMMAND elixir-client-qml-tests
-            LiveAdmin::test_capability_and_owner_gates_are_exact
-            LiveAdmin::test_mutations_require_confirmation_and_preserve_revisions
-            LiveAdmin::test_destination_and_key_actions_are_bounded_and_secret_free)
-    add_test(
-        NAME n12-live-network-qml
-        COMMAND elixir-client-qml-tests
-            LiveNetworkSettings::test_capability_and_status_gate
-            LiveNetworkSettings::test_fallback_visibility_and_cas_mutation
-            LiveNetworkSettings::test_profile_scope_and_compact_accessibility)
-    add_test(
-        NAME marketplace-setup-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_MarketplaceSetup.qml")
-    add_test(
-        NAME marketplace-settings-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_MarketplaceSettings.qml")
-    add_test(
-        NAME marketplace-search-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_CommunityMarketplace.qml")
-    add_test(
-        NAME marketplace-installation-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_MarketplaceInstallation.qml")
-    add_test(
-        NAME marketplace-navigation-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_Extensions.qml"
-            Extensions::test_community_marketplace_navigation_preserves_owner_scope)
-    add_test(
-        NAME shared-buttons-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_SharedButtons.qml")
-    add_test(
-        NAME connect-sign-in-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_ConnectSignIn.qml")
-    set_tests_properties(shared-buttons-qml connect-sign-in-qml PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
-        TIMEOUT 30
-        LABELS "client;qml")
-    add_test(
-        NAME pages-keep-their-place-qml
-        COMMAND elixir-client-qml-tests
-            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_PagesKeepTheirPlace.qml")
-    set_tests_properties(pages-keep-their-place-qml PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
-        TIMEOUT 60
-        LABELS "client;qml")
-    add_test(
         NAME glasshouse-frame-qml
         COMMAND elixir-client-qml-tests
             -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_GlasshouseFrame.qml")
@@ -463,6 +371,43 @@ if(BUILD_TESTING)
     set_tests_properties(glasshouse-episode-names-qml PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
         TIMEOUT 60
+        LABELS "client;qml")
+    # Three checks of shared things that classic test files held: the keyed list model in a
+    # ListView and a Repeater, the shipped window, frame and page for fixing problems compiled from
+    # the app's resources, and the contrast of the classic colours the window and that page use.
+    add_test(
+        NAME keyed-list-in-views-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_KeyedListInViews.qml")
+    add_test(
+        NAME shipped-window-compiles-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_ShippedWindowCompiles.qml")
+    add_test(
+        NAME theme-contrast-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_ThemeContrast.qml")
+    # The first window's part that reads the kept look and writes it back as the new look only
+    # once the frame is built, held alone over settings files of its own.
+    add_test(
+        NAME kept-look-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_KeptLook.qml")
+    # The small shared button the page for fixing problems uses: pushed in while held, and its
+    # busy and disabled looks.
+    add_test(
+        NAME icon-button-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_IconButton.qml")
+    # The test program's settings are its own, never this computer's preferences: what the shipped
+    # first window's part for the kept look needs before a window can be made in a test.
+    add_test(
+        NAME first-window-qml
+        COMMAND elixir-client-qml-tests
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/qml/tst_FirstWindow.qml")
+    set_tests_properties(keyed-list-in-views-qml shipped-window-compiles-qml theme-contrast-qml kept-look-qml icon-button-qml first-window-qml PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1"
+        TIMEOUT 30
         LABELS "client;qml")
     # The Add-ons page and one add-on's page: their stand-in client, words, stores, parts and
     # pages, one file each, so a failure names its file. c10-qml runs them too.
@@ -553,15 +498,15 @@ if(BUILD_TESTING)
             LABELS "client;qml;live")
     endforeach()
     add_test(
-        NAME marketplace-packaged-native-qml
-        COMMAND elixir-marketplace-real-server-tests packaged_views_have_no_authority_without_login)
-    add_test(
         NAME marketplace-visual-item-native-qml
         COMMAND elixir-marketplace-real-server-tests visual_lookup_does_not_depend_on_qobject_ownership)
     add_test(
         NAME marketplace-keyboard-native-qml
         COMMAND elixir-marketplace-real-server-tests keyboard_input_replaces_existing_text)
-    set_tests_properties(marketplace-setup-qml marketplace-settings-qml marketplace-search-qml marketplace-installation-qml marketplace-navigation-qml marketplace-packaged-native-qml marketplace-visual-item-native-qml marketplace-keyboard-native-qml PROPERTIES
+    add_test(
+        NAME marketplace-packaged-store-native-qml
+        COMMAND elixir-marketplace-real-server-tests store_page_has_no_authority_without_login)
+    set_tests_properties(marketplace-packaged-store-native-qml marketplace-visual-item-native-qml marketplace-keyboard-native-qml PROPERTIES
         TIMEOUT 30
         LABELS "client;marketplace;qml"
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FATAL_WARNINGS=1")
@@ -570,14 +515,8 @@ if(BUILD_TESTING)
         c10-qml
         a13-auth-transport
         c11-live-client
-        c12-live-qml
-        c21-live-player-qml
         c22-live-recovery
-        c22-live-recovery-qml
         c30-live-player
-        c30-live-player-qml
-        c31-live-admin-qml
-        n12-live-network-qml
         PROPERTIES TIMEOUT 30)
     # c10-qml runs every QML test file in one go. That takes longer than the 30 seconds the
     # other tests are given, which went unnoticed while it stopped early on a QML warning. The
@@ -589,30 +528,18 @@ if(BUILD_TESTING)
     # no answer). With the add-on store's calls they took some 84 seconds, so they are given four
     # minutes.
     set_tests_properties(a13-auth-transport PROPERTIES TIMEOUT 240)
-    set_tests_properties(
-        c10-qml
-        c12-live-qml
-        c21-live-player-qml
-        c22-live-recovery-qml
-        c30-live-player-qml
-        c31-live-admin-qml
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software;QT_FATAL_WARNINGS=1")
+    set_tests_properties(c10-qml PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software;QT_FATAL_WARNINGS=1")
     set_tests_properties(c10-foundation c10-qml PROPERTIES LABELS "client;foundation")
     set_tests_properties(a13-auth-transport PROPERTIES LABELS "client;auth")
     set_tests_properties(c11-live-client PROPERTIES LABELS "client;live")
-    set_tests_properties(c12-live-qml PROPERTIES LABELS "client;live;qml")
-    set_tests_properties(c21-live-player-qml PROPERTIES LABELS "client;live;qml;player")
     set_tests_properties(c22-live-recovery PROPERTIES LABELS "client;live;player;recovery")
-    set_tests_properties(c22-live-recovery-qml PROPERTIES LABELS "client;live;qml;player;recovery")
-    # The same real app with no look stored: the app's own default is the new look.
+    # The same real app with nothing kept: the new look, nothing said, and nothing written that names the classic look.
     add_test(NAME full-app-default-look-is-the-new-look
         COMMAND elixir-marketplace-full-app-tests --offline-default-look)
     set_tests_properties(full-app-default-look-is-the-new-look PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
         TIMEOUT 30 LABELS "client")
     set_tests_properties(c30-live-player PROPERTIES LABELS "client;live;player;advanced")
-    set_tests_properties(c30-live-player-qml PROPERTIES LABELS "client;live;qml;player;advanced")
-    set_tests_properties(c31-live-admin-qml PROPERTIES LABELS "client;live;qml;admin")
 
     if(ELIXIR_ENABLE_CLIENT_COVERAGE)
         if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")

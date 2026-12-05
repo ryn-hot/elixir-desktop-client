@@ -411,8 +411,6 @@ Item {
     readonly property string setupCodeWrong: "That set-up code isn't right."
     readonly property string setupCodeEmpty: "Type the set-up code."
     readonly property string signupClosed: "This server isn't taking new accounts. Ask the person who runs it."
-    // The classic look's "Create account" cannot send a set-up code: its line says where to go.
-    readonly property string classicFirstAccount: "Switch to the new look to make the first account."
     // The codes the server's sign-up refuses with.
     readonly property var setupRefusals: ({
         "signup_closed": "closed",

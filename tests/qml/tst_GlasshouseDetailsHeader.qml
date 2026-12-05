@@ -16,6 +16,8 @@ TestCase {
     id: testCase
     name: "GlasshouseDetailsHeader"
     when: windowShown
+    // The tests' own picture: a file of the tests, so that no test leans on the app's resources.
+    readonly property string standInPicture: Qt.resolvedUrl("support/stand-in-picture.svg")
 
     LibraryModel { id: libraryModel }
     Support.DetailsClient { id: apiClient }
@@ -773,7 +775,7 @@ TestCase {
     function test_while_loading_it_shows_the_library_row_and_says_so() {
         libraryModel.setItems([{ id: filmId, type: "movie", title: "Quiet Orbit", year: 2022, updated_at: "2026-11-20 20:00:00",
             runtime_seconds: 7080, description: "From the library.", genres: ["Drama"], progress: 0,
-            poster_url: "qrc:/icons/play.svg", backdrop_url: "" }])
+            poster_url: standInPicture, backdrop_url: "" }])
         var title = createTemporaryObject(titleComponent, host, { mediaId: filmId, active: true })
         var season = createTemporaryObject(seasonComponent, host, {})
         title.load()

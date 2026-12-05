@@ -488,7 +488,7 @@ Item {
             return found.charAt(0) === found.charAt(0).toUpperCase() ? put.charAt(0).toUpperCase() + put.slice(1) : put
         })
     }
-    // The server's own phrases with its inside words put plainly: what today's page rewrote, and
+    // The server's own phrases with its inside words put plainly: what the classic page rewrote, and
     // "acquisition", "release", "candidate", "target", "imported" and the codes it leaves in its
     // sentences.
     // `kind` says what a target is: an episode of a show, a file of a film.
@@ -620,7 +620,7 @@ Item {
         return said !== "" ? said + " left" : ""
     }
 
-    // Steps of 1024, as today's page counts and as drawn ("9.1 of 14.7 GB", "10.7 MB/s"). Each
+    // Steps of 1024, as the classic page counted and as drawn ("9.1 of 14.7 GB", "10.7 MB/s"). Each
     // figure takes the unit in which it is at least 1 and below 1024 once rounded, so that
     // 1073741823 bytes is "1.0 GB", not "1024 MB"; one decimal below 100, none from 100 (also
     // when 99.96 rounds up to it).
@@ -717,7 +717,7 @@ Item {
         return sizes.size > 0 ? Math.max(0, Math.min(100, sizes.done * 100 / sizes.size)) : NaN
     }
 
-    // Rounded as today's page rounds it, but never "100%" before it is whole.
+    // Rounded as the classic page rounded it, but never "100%" before it is whole.
     function percentWords(percent) {
         var whole = Math.round(percent)
         return (whole >= 100 && percent < 100 ? 99 : whole) + "%"
@@ -1349,7 +1349,7 @@ Item {
         return r > 0 ? speedWords(r) : ""
     }
     // A stream route has a name of its own, from the route's evidence or the stream's runtime,
-    // as today's card shows it; the fixed words only when neither gives one.
+    // as the classic card showed it; the fixed words only when neither gives one.
     function routeWords(child, kind) {
         if (logicalIsStream(child)) {
             var evidence = child.evidence || []
@@ -1371,7 +1371,7 @@ Item {
         var n = number(value)
         return n >= 0 ? n.toFixed(n >= 10 ? 1 : 2) + "x" : ""
     }
-    // What today's card shows as chips and diagnostics, as label and value lines. A transfer's
+    // What the classic card showed as chips and diagnostics, as label and value lines. A transfer's
     // line that says again what a line of the download already says is left out (the source
     // and the route are often both); the same figure on two transfers is each one's own.
     function technicalOf(item) {
@@ -1475,7 +1475,7 @@ Item {
     }
 
     // A finished download whose episodes all came or were not found: "7 added, 1 not found, out
-    // of 8 episodes", as today's card sums it up.
+    // of 8 episodes", as the classic card summed it up.
     function resultWords(item) {
         var tally = resultOf(item)
         if (tally === null) return ""
@@ -1538,7 +1538,7 @@ Item {
         var title = Plain.text(item.title)
         var said = clean(field(action, "confirmText", "confirm_text"), kind)
         // For stop, remove and find another copy the app's own sentences win over the server's
-        // confirmText (the owner's ruling): the server's speaks of requests, queues and history,
+        // confirmText, by choice: the server's speaks of requests, queues and history,
         // and the app's says plainly what happens to the files.
         switch (String(actionId)) {
         case "cancel_acquisition_downloads":
@@ -1599,7 +1599,7 @@ Item {
         return action !== null && offerOf(item, action) !== null
     }
 
-    // The plain sender, as today's page sends each one. Returns false when nothing was sent.
+    // The plain sender, as the classic page sent each one. Returns false when nothing was sent.
     function run(id, actionId, options) {
         var item = itemOf(id)
         var action = item !== null ? actionOf(item, actionId) : null

@@ -3,9 +3,8 @@ import QtQuick
 // Frosted sidebar: the Elixir lockup, the places you can go, then Settings, download protection
 // and the signed-in person.
 //
-// It has the same request signals as the classic sidebar, and its rows carry the same object
-// names (navigation_home and so on), so the frame, the tests and the tours can treat the two
-// sidebars alike.
+// Its rows carry the object names navigation_home and so on, which the frame, the tests and the
+// tours use.
 Item {
     id: root
     property Item source: null
@@ -28,7 +27,6 @@ Item {
     signal acquisitionRequested()
     signal extensionsRequested()
     signal settingsRequested()
-    signal classicLookRequested()
     signal dragStarted()                    // the person started dragging the empty top of the pane
 
     width: Tokens.sidebarW
@@ -163,7 +161,7 @@ Item {
         }
     }
 
-    // pinned to the bottom: Settings, the way back to the classic look, protection, person
+    // pinned to the bottom: Settings, protection, person
     Column {
         id: foot
         x: 12; width: parent.width - 24
@@ -175,14 +173,6 @@ Item {
             label: "Settings"; icon: "sliders"
             selected: root.current === "settings"
             onClicked: root.settingsRequested()
-        }
-        Item { width: 1; height: 2 }
-        // Here while both looks exist. It goes when the classic look does.
-        NavItem {
-            objectName: "navigation_classic_look"
-            width: parent.width
-            label: "Classic look"; icon: "arrow-right"
-            onClicked: root.classicLookRequested()
         }
         Item { width: 1; height: 10 }
         Rectangle { x: 10; width: parent.width - 20; height: 1; color: Tokens.hairline }
