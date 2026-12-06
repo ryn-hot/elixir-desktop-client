@@ -436,4 +436,27 @@ TestCase {
         compare(child(group(page), "paneTitle").text, "Playback")
         verify(child(group(page), "paneFoot").visible)       // "Changes are saved as you make them."
     }
+
+    // In the narrowest window the page is 728 px wide (960 less the sidebar). Every row keeps at
+    // least 180 px for its words, and the drop-downs go under them; at the usual width they stay
+    // on the right.
+    function test_in_the_narrowest_window_every_row_keeps_room_for_its_words() {
+        var page = makePage()
+        var quality = row(page, "playback.quality"), choice = child(quality, "qualityChoice")
+        verify(!quality.under)
+        compare(Math.round(choice.mapToItem(quality, 0, 0).x + choice.width), quality.width - 18)
+        page.anchors.fill = undefined
+        page.width = 728
+        waitForRendering(page)
+        var names = ["playback.quality", "playback.max-size", "playback.max-speed", "playback.skip-intro", "playback.skip-recap",
+                     "playback.skip-preview", "playback.skip-credits", "playback.skip-outro", "playback.autoplay", "playback.autoplay-wait",
+                     "playback.autoplay-count", "playback.autoplay-time", "playback.lookup-shows", "playback.lookup-anime"]
+        for (var i = 0; i < names.length; ++i) {
+            verify(child(row(page, names[i]), "rowHelp").width >= 180, names[i] + " has room for its words")
+        }
+        verify(quality.under)
+        var help = child(quality, "rowHelp")
+        compare(choice.mapToItem(quality, 0, 0).x, 18)
+        verify(choice.mapToItem(quality, 0, 0).y >= help.mapToItem(quality, 0, 0).y + help.height)
+    }
 }

@@ -402,7 +402,8 @@ SettingsPart {
                 }
                 Btn {
                     objectName: "storeHelpMeans"
-                    anchors.right: parent.right
+                    // at the right under the control; at the left when the control is under the words
+                    x: helpRow.under ? 0 : parent.width - width
                     variant: "quiet"; size: "small"
                     text: root.text.whatThisMeans
                     Accessible.name: text
@@ -464,7 +465,7 @@ SettingsPart {
                 spacing: 4
                 Toggle {
                     objectName: "storePaidSwitch"
-                    anchors.right: parent.right
+                    x: paidRow.under ? 0 : parent.width - width
                     label: paidRow.title
                     checked: root.store !== null && root.store.paidOn
                     busy: paidAsk.busy
@@ -482,7 +483,7 @@ SettingsPart {
                 }
                 Btn {
                     objectName: "storePaidMeans"
-                    anchors.right: parent.right
+                    x: paidRow.under ? 0 : parent.width - width
                     variant: "quiet"; size: "small"
                     text: root.text.whatThisMeans
                     Accessible.name: text

@@ -143,6 +143,17 @@ TestCase {
             Item { objectName: "rowList"; width: stackedRow.innerWidth; height: 60 }
         }
     }
+    // A row with a wide control, saved on this computer: room for "Saved" is kept from the start.
+    Component {
+        id: wideControlRowComponent
+        Glasshouse.SettingsRow {
+            width: 700
+            savesHere: true
+            title: "Video quality"
+            help: "How sharp a video is when you stream. Automatic picks the best your connection can carry."
+            Rectangle { objectName: "rowControl"; width: 210; height: 36 }
+        }
+    }
     // A row that is one button, after a button the keyboard can start from.
     Component {
         id: pressableRowComponent
@@ -1782,5 +1793,71 @@ TestCase {
         row.keyPressed(key)
         compare(key.accepted, false, "a key the row's control lets through goes on past the row")
         compare(spy.count, 0)
+    }
+
+    // A row too narrow for its words beside its control puts the control under the words; one
+    // that leaves the words 180 px or more keeps it on the right, as it always has.
+    function test_a_narrow_settings_row_puts_its_control_under_its_words() {
+        var row = make(wideControlRowComponent)
+        var control = findChild(row, "rowControl"), title = findChild(row, "rowTitle"), help = findChild(row, "rowHelp")
+        verify(!row.under)
+        compare(control.mapToItem(row, 0, 0).x, 700 - 18 - 210)
+        verify(Math.abs(control.mapToItem(row, 0, 0).y + control.height / 2 - row.height / 2) <= 1)
+        compare(title.width, 700 - 36 - 210 - 24 - row.feedbackRoom)
+        row.width = 36 + 210 + 24 + row.feedbackRoom + 180       // exactly 180 px for the words
+        verify(!row.under)
+        compare(help.width, 180)
+        row.width -= 1                                           // 179: the control goes under
+        compare(help.width, row.width - 36)
+        verify(row.under)
+
+        row.width = 366
+        waitForRendering(row)
+        verify(row.under)
+        compare(title.width, 330)                                // the words have the row's whole inner width
+        compare(help.width, 330)
+        var at = control.mapToItem(row, 0, 0)
+        compare(at.x, 18)
+        verify(at.y >= help.mapToItem(row, 0, 0).y + help.height)
+        row.noteSaved()
+        waitForRendering(row)
+        var state = findChild(row, "rowState"), stateAt = state.mapToItem(row, 0, 0)
+        verify(findChild(row, "rowSaved").visible)
+        verify(stateAt.x >= at.x + control.width)                // beside the control...
+        verify(stateAt.x + state.width <= row.width - 18)
+        verify(stateAt.y >= title.mapToItem(row, 0, 0).y + title.height)   // ...not over the title
+        verify(Math.abs(stateAt.y + state.height / 2 - (at.y + control.height / 2)) <= 1)
+
+        // a control too wide for "Saved" beside it: "Saved" goes under the control, inside the
+        // row, on a line kept from the start
+        var wider = make(wideControlRowComponent, { width: 366 })
+        var widerControl = findChild(wider, "rowControl")
+        widerControl.width = 300
+        waitForRendering(wider)
+        verify(wider.under)
+        var before = wider.height
+        wider.noteSaved()
+        waitForRendering(wider)
+        compare(wider.height, before)
+        var widerAt = widerControl.mapToItem(wider, 0, 0)
+        var widerState = findChild(wider, "rowState"), widerStateAt = widerState.mapToItem(wider, 0, 0)
+        verify(findChild(wider, "rowSaved").visible)
+        compare(widerStateAt.x, 18)
+        verify(widerStateAt.y >= widerAt.y + widerControl.height)
+        verify(widerStateAt.x + widerState.width <= wider.width - 18)
+        verify(widerStateAt.y + widerState.height <= wider.height - 16)
+
+        // a stacked row and a pressable row are laid out as they always were
+        var stacked = make(stackedRowComponent, { width: 366 })
+        var action = findChild(stacked, "rowAction"), list = findChild(stacked, "rowList")
+        verify(!stacked.under)
+        compare(findChild(stacked, "rowTitle").width, 366 - 36 - action.width - 16)
+        compare(list.mapToItem(stacked, 0, 0).x, 18)
+        var pressRow = make(pressableRowComponent).row
+        pressRow.width = 366
+        var pressTitle = findChild(pressRow, "rowTitle"), status = findChild(pressRow, "rowStatus")
+        verify(!pressRow.under)
+        compare(Math.round(pressTitle.mapToItem(pressRow, 0, 0).x + pressTitle.width), Math.round(status.mapToItem(pressRow, 0, 0).x) - 36)
+        compare(Math.round(findChild(pressRow, "rowChevron").mapToItem(pressRow, 0, 0).x + 32), 366 - 18)
     }
 }

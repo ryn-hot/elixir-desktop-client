@@ -369,6 +369,28 @@ TestCase {
         compare(row("sources.store-help").detail, "Set to always on at the server.")
     }
 
+    // The switch and its link sit at the right of the row. When the page is so narrow that the
+    // control goes under the words, they start at the left, where the words start.
+    function test_a_control_with_a_link_starts_at_the_left_when_it_is_under_its_words() {
+        shown()
+        var paid = row("sources.store-paid"), help = row("sources.store-help")
+        var toggle = child(paid, "storePaidSwitch"), means = child(paid, "storePaidMeans")
+        verify(!paid.under)
+        compare(Math.round(toggle.mapToItem(paid, 0, 0).x + toggle.width), paid.width - 18)
+        compare(Math.round(means.mapToItem(paid, 0, 0).x + means.width), paid.width - 18)
+        page.anchors.fill = undefined
+        page.width = 728
+        waitForRendering(page)
+        tryVerify(function() { return paid.under && help.under })
+        tryCompare(toggle, "x", 0)
+        compare(Math.round(toggle.mapToItem(paid, 0, 0).x), 18)
+        compare(Math.round(means.mapToItem(paid, 0, 0).x), 18)
+        var words = child(paid, "rowHelp")
+        verify(toggle.mapToItem(paid, 0, 0).y >= words.mapToItem(paid, 0, 0).y + words.height)
+        compare(Math.round(child(help, "storeHelpMeans").mapToItem(help, 0, 0).x),
+                Math.round(child(help, "storeHelpChoice").mapToItem(help, 0, 0).x))
+    }
+
     function test_paid_support_on_asks_first_and_off_does_not() {
         shown()
         var toggle = child(row("sources.store-paid"), "storePaidSwitch")
