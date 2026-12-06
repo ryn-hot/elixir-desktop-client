@@ -18,6 +18,7 @@
 #include <QSGRendererInterface>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QStyleHints>
 #include <QTextStream>
 #include <QTimer>
 #include <QUrl>
@@ -132,6 +133,12 @@ int runClientApplication(int argc, char *argv[],
   QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
 
   QGuiApplication app(argc, argv);
+#if defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+  // The app is dark whatever the system is set to. On Windows the window's title bar and frame
+  // follow the system unless the app says otherwise, so say it: a light strip over a dark
+  // window looks broken.
+  QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+#endif
   QCoreApplication::setOrganizationName("ElixirMedia");
   QCoreApplication::setApplicationName("Elixir");
   QCoreApplication::setApplicationVersion("0.1.0");

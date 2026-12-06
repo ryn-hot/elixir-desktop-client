@@ -9,6 +9,8 @@ ApplicationWindow {
     objectName: "elixirApplication"
     width: 1280
     height: 720
+    // Narrower than this and Settings no longer fits beside its list of groups.
+    minimumWidth: 960
     visible: true
     // Under the see-through title bar the name would be drawn across the toolbar. With no frame
     // there is no toolbar, so the name shows again.

@@ -219,6 +219,26 @@ TestCase {
         tryVerify(function() { return windowProbe.Window.window === null })
     }
 
+    // The window cannot be dragged narrower than its pages hold: below this Settings loses its
+    // right-hand side.
+    function test_the_window_has_a_smallest_width() {
+        stand({ baseUrl: home, kept: [home] })
+        var component = Qt.createComponent("qrc:/qml/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var window = component.createObject(null, { footer: windowProbe })
+        verify(window !== null)
+        try {
+            compare(window.minimumWidth, 960)
+            verify(window.width >= window.minimumWidth)
+        } finally {
+            window.footer = null
+            windowProbe.parent = null
+            window.close()
+            window.destroy()
+        }
+        tryVerify(function() { return windowProbe.Window.window === null })
+    }
+
     // The window keeps its own ground and its own colours for the words it shows when the frame
     // cannot be built, apart from the frame's kit. Both colours of words read on that ground: at
     // least 4.5 to 1, the contrast normal text needs.
