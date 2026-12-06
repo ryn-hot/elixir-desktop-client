@@ -338,8 +338,12 @@ TestCase {
     function test_field_error_wraps(data) {
         var field = make(fieldComponent, { label: "Server address", width: data.w, wrapError: true,
                                            error: "An address has no spaces in it." })
-        compare(field.implicitHeight, 22 + 40 + 22)       // one line: the same height as before
         var words = findChild(field, "fieldError")
+        // The line under the field is 7 above its words, and at least 22 high. With the Mac's
+        // font one line is exactly the same height as before; other fonts draw taller lines.
+        compare(field.implicitHeight, 22 + 40 + Math.max(22, 7 + words.height))
+        if (Qt.platform.os === "osx")
+            compare(field.implicitHeight, 22 + 40 + 22)   // one line: the same height as before
         verify(shown(field, "fieldError"))
         verify(rightEdgeIn(words, field) <= field.width + 0.5)
         field.error = longError
@@ -357,7 +361,9 @@ TestCase {
         verify(shown(field, "fieldHelper"))
         compare(findChild(field, "fieldHelper").text, "At least 8 characters")
         verify(sameColour(findChild(field, "fieldHelper").color, Glasshouse.Tokens.text3))
-        compare(field.implicitHeight, 22 + 40 + 22)
+        compare(field.implicitHeight, 22 + 40 + Math.max(22, 7 + findChild(field, "fieldHelper").height))
+        if (Qt.platform.os === "osx")
+            compare(field.implicitHeight, 22 + 40 + 22)
         field.error = "Use at least 8 characters."
         verify(!shown(field, "fieldHelper"))
         verify(shown(field, "fieldError"))

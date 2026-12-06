@@ -158,6 +158,11 @@ if(ELIXIR_BUILD_PREVIEW)
     # The preview's tours press buttons and keys through Qt's own test helpers.
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
     target_link_libraries(elixir-client-preview PRIVATE Qt6::Test)
+    if(WIN32)
+        # The fence test uses Windows sockets and reads the firewall's settings; the refusal of
+        # other programs' schemes reads the system's list of classes.
+        target_link_libraries(elixir-client-preview PRIVATE ws2_32 advapi32 ole32 oleaut32)
+    endif()
 endif()
 
 if(BUILD_TESTING)

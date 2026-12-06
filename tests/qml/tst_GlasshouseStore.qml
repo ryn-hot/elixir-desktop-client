@@ -201,6 +201,14 @@ TestCase {
         settle()
         mouseClick(item, item.width / 2, item.height / 2)
     }
+    // A press on a card's row, away from its buttons, opens About for it. The list is settled
+    // first, as for any click, and the sheet is waited for: it is made when it is first asked for.
+    function openAbout(id) {
+        settle()
+        mouseClick(part("storeRow:" + id), 200, 32)
+        tryVerify(function() { return findChild(page, "storeAboutSheet") !== null })
+        return part("storeAboutSheet")
+    }
     function holdCatalog(catalog) {
         apiClient.fetchExtensionsCatalog()
         verify(apiClient.catalogArrives(catalog) === 0)
@@ -384,8 +392,7 @@ TestCase {
         compare(stack.currentItem, page)
 
         var id = card(0).extension_id
-        mouseClick(part("storeRow:" + id), 200, 32)
-        var about = part("storeAboutSheet")
+        var about = openAbout(id)
         tryVerify(function() { return about.opened })
         compare(about.title, "Subtitle Finder")
         compare(about.subtitle, "by Harbour Labs")
@@ -472,8 +479,7 @@ TestCase {
     function test_about_says_why_an_install_waits_and_its_button_installs() {
         ready()
         var id = card(0).extension_id
-        mouseClick(part("storeRow:" + id), 200, 32)
-        var about = part("storeAboutSheet")
+        var about = openAbout(id)
         tryVerify(function() { return about.opened })
         click(part("storeAboutInstall", about.contentItem))
         tryVerify(function() { return !about.opened })
@@ -507,8 +513,7 @@ TestCase {
         compare(frame.stepsAsked, 0)
 
         // The row itself opens About, which offers the same.
-        mouseClick(part("storeRow:" + id), 200, 32)
-        var about = part("storeAboutSheet")
+        var about = openAbout(id)
         tryVerify(function() { return about.opened })
         var go = part("storeAboutInstall", about.contentItem)
         compare(go.text, page.text.setUpRowWords)
@@ -1048,8 +1053,7 @@ TestCase {
     function test_about_follows_its_row() {
         ready()
         var id = card(0).extension_id
-        mouseClick(part("storeRow:" + id), 200, 32)
-        var about = part("storeAboutSheet")
+        var about = openAbout(id)
         tryVerify(function() { return about.opened })
         var install = part("storeAboutInstall", about.contentItem)
         verify(install.enabled)

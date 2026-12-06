@@ -103,7 +103,7 @@ TestCase {
             status: "driver_runtime_incompatible", status_reason: "startup_probe_failed:driver_runtime_incompatible",
             user_message_code: "nvidia_driver_update_required", gpu_vendor: "nvidia", gpu_model: "NVIDIA GeForce GTX 1050",
             gpu_driver_version: "470.256.02", capabilities: {}, probe_report: {}, stale: false,
-            last_checked_at: "2026-11-17T07:30:44.937502+00:00"
+            last_checked_at: "2026-11-17T10:30:44.937502+00:00"
         }
     }
     function intelRecord() {
@@ -111,7 +111,7 @@ TestCase {
             id: "0b6e2f1c-3a49-5d87-9c12-7e4f8a0d6b35", accelerator_id: "linux_intel_vaapi_qsv", api: "vaapi",
             status: "available", status_reason: "startup_probe_passed", user_message_code: "hardware_acceleration_available",
             gpu_vendor: "intel", gpu_model: "Intel UHD Graphics 770", gpu_driver_version: "24.1.0",
-            capabilities: {}, probe_report: {}, stale: false, last_checked_at: "2026-11-17T07:30:41.208114+00:00"
+            capabilities: {}, probe_report: {}, stale: false, last_checked_at: "2026-11-17T10:30:41.208114+00:00"
         }
     }
     function readiness(records, apis) {

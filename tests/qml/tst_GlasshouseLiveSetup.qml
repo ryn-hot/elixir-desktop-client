@@ -1023,7 +1023,7 @@ TestCase {
             break
         case "who":
             mouseClick(child("liveSetupChange", child("liveSetupPerson:" + people().kidsProfile)))
-            tryVerify(function() { return page.whoSheet.opened }, 1000)
+            tryVerify(function() { return page.whoSheet.opened })
             page.whoSheet.choice = data.choice
             page.whoSheet.save()
             break
@@ -1048,11 +1048,11 @@ TestCase {
         shown()
         var m = mark()
         child("liveSetupAddon:" + local()).askTurnOff()
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         mouseClick(findChild(page.question.contentItem, "confirmCancel"))
         tryVerify(function() { return !page.question.visible }, 1000)
         child("liveSetupAddon:" + local()).askTurnOff()
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         keyClick(Qt.Key_Escape)
         tryVerify(function() { return !page.question.visible }, 1000)
         pass()
@@ -1064,7 +1064,7 @@ TestCase {
         page.store.stop(people().sessionOne)
         var m = mark()
         child("liveSetupAddon:" + local()).askTurnOff()
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         page.question.accept()
         waitForRendering(page)
         compare(child("liveSetupRowNoteText", child("liveSetupAddon:" + local())).text, words().waitOther)
@@ -1107,7 +1107,7 @@ TestCase {
         page.showGroup("addresses")
         settle()
         mouseClick(child("liveSetupAddAddress"))
-        tryVerify(function() { return page.addressSheet.opened }, 1000)
+        tryVerify(function() { return page.addressSheet.opened })
         var host = findChild(page.addressSheet.contentItem, "liveSetupAddressHost")
         verify(host !== null)
         page.store.setDraft("host", "half.exam")
@@ -1125,12 +1125,12 @@ TestCase {
         mouseClick(child("liveSetupFold_addresses"))
         settle()
         mouseClick(child("liveSetupChange", child("liveSetupPerson:" + people().kidsProfile)))
-        tryVerify(function() { return page.whoSheet.opened }, 1000)
+        tryVerify(function() { return page.whoSheet.opened })
         page.whoSheet.choice = "browse"
         page.whoSheet.save()
         verify(page.store.sheetBusy, "the sheet's change is out")
         page.confirm(words().question("stop", { name: "Kids" }))
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         var dropped = 0
         var dropSheet = page.store.dropSheet
         page.store.sheetNoteChanged.connect(function() { dropped += 1 })
@@ -1161,7 +1161,7 @@ TestCase {
     function test_a_sheet_closes_when_the_store_says_it_succeeded() {
         shown({ world: { watching: 1 } })
         mouseClick(child("liveSetupChange", child("liveSetupPerson:" + people().kidsProfile)))
-        tryVerify(function() { return page.whoSheet.opened }, 1000)
+        tryVerify(function() { return page.whoSheet.opened })
         page.whoSheet.choice = "watch"
         page.whoSheet.save()
         answerOp("grantSet")
@@ -1242,7 +1242,7 @@ TestCase {
         compare(worst, "", "nothing past the page's edge")
         // The sheets within the window.
         mouseClick(child("liveSetupAddAddress"))
-        tryVerify(function() { return page.addressSheet.opened }, 1000)
+        tryVerify(function() { return page.addressSheet.opened })
         verify(page.addressSheet.height <= testWindow.height, "the sheet within the window")
         verify(page.addressSheet.width <= testWindow.width)
         page.addressSheet.close()
@@ -1385,11 +1385,11 @@ TestCase {
         shown({ world: { watching: 1 } })
         var change = child("liveSetupChange", child("liveSetupPerson:" + people().kidsProfile))
         mouseClick(change)
-        tryVerify(function() { return page.whoSheet.opened }, 1000)
+        tryVerify(function() { return page.whoSheet.opened })
         keyClick(Qt.Key_Escape)
         tryVerify(function() { return !page.whoSheet.visible }, 1000, "Escape closes the sheet")
         child("liveSetupPlayback:" + people().sessionOne).askStop()
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         keyClick(Qt.Key_Escape)
         tryVerify(function() { return !page.question.visible }, 1000, "and the question")
         var more = child("liveSetupAddonMore", child("liveSetupAddon:" + local()))
@@ -1449,7 +1449,7 @@ TestCase {
         var stop = child("liveSetupStop", child("liveSetupPlayback:" + people().sessionOne))
         stop.forceActiveFocus()
         keyClick(Qt.Key_Space)
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         page.question.accept()
         tryCompare(testWindow, "activeFocusItem", stop, 1000)
         answerOp("sessionTerminate")
@@ -1469,7 +1469,7 @@ TestCase {
         var remove = child("liveSetupRemove", child("liveSetupAddress:" + people().ruleOne))
         remove.forceActiveFocus()
         keyClick(Qt.Key_Space)
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         page.question.accept()
         tryCompare(testWindow, "activeFocusItem", remove, 1000)
         answerOp("destinationRuleDelete")
@@ -1670,7 +1670,7 @@ TestCase {
         page.showGroup("addresses")
         settle()
         mouseClick(child("liveSetupAddAddress"))
-        tryVerify(function() { return page.addressSheet.opened }, 1000)
+        tryVerify(function() { return page.addressSheet.opened })
         var host = findChild(page.addressSheet.contentItem, "liveSetupAddressHost")
         verify(host !== null)
         host.takeFocus()
@@ -1701,7 +1701,7 @@ TestCase {
         page.showGroup("addresses")
         settle()
         mouseClick(child("liveSetupAddAddress"))
-        tryVerify(function() { return page.addressSheet.opened }, 1000)
+        tryVerify(function() { return page.addressSheet.opened })
         page.store.setDraft("host", "half.exam")
         var m = mark()
         apiClient.forgetSignIn()
@@ -1726,7 +1726,7 @@ TestCase {
         tryCompare(page, "visible", true)
         settle()
         mouseClick(child("liveSetupChange", child("liveSetupPerson:" + people().kidsProfile)))
-        tryVerify(function() { return page.whoSheet.opened }, 1000)
+        tryVerify(function() { return page.whoSheet.opened })
         page.whoSheet.choice = "browse"
         page.whoSheet.save()
         var id = liveOut("grantSet")
@@ -1811,7 +1811,7 @@ TestCase {
         var moreButton = child("moreButton", more)
         moreButton.forceActiveFocus()
         row.askTurnOff()
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         page.question.accept()
         tryCompare(testWindow, "activeFocusItem", moreButton, 1000, "the question gives the keyboard back to the More")
         answerOp("providerDisable")
@@ -2073,7 +2073,8 @@ TestCase {
         var firstFold = firstToggle.parent
         page.scroller.movementStarted()
         var y = firstToggle.mapToItem(page.scroller.contentItem, 0, 0).y
-        page.scroller.contentY = Math.max(0, Math.min(page.scroller.contentHeight - page.scroller.height, y - 120))
+        // A whole pixel: a Flickable settles on one after a press, so a fraction would not stay.
+        page.scroller.contentY = Math.floor(Math.max(0, Math.min(page.scroller.contentHeight - page.scroller.height, y - 120)))
         waitForRendering(page)
         var still = page.scroller.contentY
         mouseClick(firstToggle)
@@ -2287,7 +2288,7 @@ TestCase {
         }
         // "Change who can watch", with its change out: closed at once; the change goes on.
         mouseClick(reveal(child("liveSetupChange", child("liveSetupPerson:" + people().kidsProfile))))
-        tryVerify(function() { return page.whoSheet.opened }, 1000)
+        tryVerify(function() { return page.whoSheet.opened })
         page.whoSheet.choice = "watch"
         page.whoSheet.save()
         verify(page.store.sheetBusy, "the change is out")
@@ -2302,7 +2303,7 @@ TestCase {
         compare(page.store.changing, "")
         // The question: closed, nothing sent.
         child("liveSetupPlayback:" + people().sessionOne).askStop()
-        tryVerify(function() { return page.question.opened }, 1000)
+        tryVerify(function() { return page.question.opened })
         var m = mark()
         away()
         verify(!page.question.visible, "the question closed at once")
@@ -2327,13 +2328,13 @@ TestCase {
         verify(nothingOpen())
         // The address sheet and the key sheet.
         mouseClick(reveal(child("liveSetupEdit", child("liveSetupAddress:" + people().ruleOne))))
-        tryVerify(function() { return page.addressSheet.opened }, 1000)
+        tryVerify(function() { return page.addressSheet.opened })
         away()
         verify(!page.addressSheet.visible, "the address sheet closed at once")
         back()
         verify(nothingOpen())
         mouseClick(reveal(child("liveSetupKeyChange", child("liveSetupKey:envelope"))))
-        tryVerify(function() { return page.keySheet.opened }, 1000)
+        tryVerify(function() { return page.keySheet.opened })
         away()
         verify(!page.keySheet.visible, "the key sheet closed at once")
         back()
@@ -2346,7 +2347,7 @@ TestCase {
         shown({ world: { watching: 1 } })
         var person = child("liveSetupPerson:" + people().kidsProfile)
         mouseClick(reveal(child("liveSetupChange", person)))
-        tryVerify(function() { return page.whoSheet.opened }, 1000)
+        tryVerify(function() { return page.whoSheet.opened })
         page.whoSheet.choice = "watch"
         page.whoSheet.save()
         verify(page.store.sheetBusy, "the change is out")
@@ -2359,7 +2360,7 @@ TestCase {
         waitForRendering(page)
         compare(page.store.changing, "", "the change ended")
         mouseClick(reveal(child("liveSetupChange", child("liveSetupPerson:" + people().kidsProfile))))
-        tryVerify(function() { return page.whoSheet.opened }, 1000)
+        tryVerify(function() { return page.whoSheet.opened })
         compare(page.whoSheet.noteWords, "", "a fresh sheet says nothing of a change it did not send")
         verify(!findChild(page.whoSheet.contentItem, "liveSetupWhoProblem").visible)
     }

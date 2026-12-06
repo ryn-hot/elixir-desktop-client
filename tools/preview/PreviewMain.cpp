@@ -16,6 +16,19 @@
 // attempt. (Qt's own proxy hooks cannot do this job: Qt does not consult them for addresses
 // on this computer.)
 //
+// On Windows the fence is a Windows Firewall rule that blocks every outgoing connection of
+// this program file, named by its path. Windows Firewall does not filter connections to this
+// computer itself, so there the fence keeps the program from other computers only: the
+// program tests that the system refuses it an address outside this computer over TCP, IPv4
+// and IPv6, reads from the firewall's settings that the rule covers every protocol, and
+// refuses to run otherwise. The rule covers this one program file and
+// nothing it might start, so on Windows the program also refuses to run while a helper the
+// video player would start can be found, or while the video player's own settings file
+// exists; it turns off the system's crash reporting for itself, keeps Qt off the system's
+// proxy, and refuses to open any address in another program. Windows looks names up in a
+// system service of its own, which the rule does not cover, so the program answers every
+// lookup of a name itself, with "no such host", before the system is asked.
+//
 // It is built only with -DELIXIR_BUILD_PREVIEW=ON and is never packaged.
 //
 // usage: elixir-client-preview [--server http://127.0.0.1:44391] [--root DIR] [--signed-out]
@@ -81,6 +94,7 @@
 //                   one's own profile read it. Not with --signed-out.
 //   --stay          keep the app open after the plan has run.
 //   --size          window size for the plan, for example 1280x720.
+//   --fence-check   Windows only: test the fence, say whether it holds, and end.
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -138,6 +152,27 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <netfw.h>
+#include <objbase.h>
+#include <oleauto.h>
+#include <psapi.h>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <QStandardPaths>
 #endif
 
 #include "ClientApplication.h"
@@ -362,6 +397,729 @@ bool listeningIsDenied() {
 }
 #endif
 
+#ifdef Q_OS_WIN
+// The answer Windows gives when a firewall rule blocks this program: "access denied". Only
+// this counts. A timeout, a refusal by the other end, "unreachable" and success all mean the
+// attempt was let out, or may have been.
+bool deniedBySystem(int error) { return error == WSAEACCES; }
+
+// True when the system refuses this program a TCP connection to the address. The answer may
+// come at once or a moment after the attempt has begun, so it is waited for, up to two seconds.
+// The socket error seen is put in *seen (0 when the connection was made).
+bool tcpIsDeniedBySystem(int family, const sockaddr *address, int length, int *seen) {
+  const SOCKET handle = ::socket(family, SOCK_STREAM, IPPROTO_TCP);
+  if (handle == INVALID_SOCKET) {
+    *seen = ::WSAGetLastError();
+    // No such kind of address on this computer: nothing can leave that way either.
+    return deniedBySystem(*seen) || *seen == WSAEAFNOSUPPORT || *seen == WSAEPROTONOSUPPORT;
+  }
+  u_long nonBlocking = 1;
+  ::ioctlsocket(handle, FIONBIO, &nonBlocking);
+  int error = 0;
+  if (::connect(handle, address, length) != 0) {
+    error = ::WSAGetLastError();
+    if (error == WSAEWOULDBLOCK) {
+      fd_set writable;
+      fd_set failed;
+      FD_ZERO(&writable);
+      FD_ZERO(&failed);
+      FD_SET(handle, &writable);
+      FD_SET(handle, &failed);
+      timeval wait{2, 0};
+      const int ready = ::select(0, nullptr, &writable, &failed, &wait);
+      if (ready > 0) {
+        int value = 0;
+        int size = int(sizeof value);
+        ::getsockopt(handle, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&value), &size);
+        error = value;
+      } else {
+        // Still on its way after two seconds: the system let it out.
+        error = WSAETIMEDOUT;
+      }
+    }
+  }
+  ::closesocket(handle);
+  *seen = error;
+  return deniedBySystem(error);
+}
+
+// A blocked UDP send is dropped by Windows without a word, so the program cannot see the
+// system refuse one. What it can read is the firewall's own settings: true when the firewall
+// is on in every network profile in use, with no network left out, and holds an enabled rule
+// that blocks this program file's outgoing traffic over every protocol, to every address, in
+// every profile, for every user. Together with the TCP refusals the program does see, this
+// shows that the rule is in force for this program and that it covers UDP as well.
+QString bstrText(BSTR text) {
+  return text ? QString::fromWCharArray(text, int(::SysStringLen(text))) : QString();
+}
+
+QString samePath(const QString &path) {
+  wchar_t expanded[32768] = {};
+  const DWORD length = ::ExpandEnvironmentStringsW(
+      reinterpret_cast<const wchar_t *>(path.utf16()), expanded, 32768);
+  const QString full = length > 0 && length <= 32768 ? QString::fromWCharArray(expanded) : path;
+  return QDir::cleanPath(QDir::fromNativeSeparators(full.trimmed())).toLower();
+}
+
+bool ruleCoversEverything(INetFwRule *rule, const QString &self) {
+  VARIANT_BOOL enabled = VARIANT_FALSE;
+  NET_FW_RULE_DIRECTION direction = NET_FW_RULE_DIR_IN;
+  NET_FW_ACTION action = NET_FW_ACTION_ALLOW;
+  long protocol = 0;
+  long profiles = 0;
+  if (FAILED(rule->get_Enabled(&enabled)) || enabled != VARIANT_TRUE ||
+      FAILED(rule->get_Direction(&direction)) || direction != NET_FW_RULE_DIR_OUT ||
+      FAILED(rule->get_Action(&action)) || action != NET_FW_ACTION_BLOCK ||
+      FAILED(rule->get_Protocol(&protocol)) || protocol != NET_FW_IP_PROTOCOL_ANY ||
+      FAILED(rule->get_Profiles(&profiles)) || profiles != NET_FW_PROFILE2_ALL) {
+    return false;
+  }
+  // Each text is read first and then looked at: the call must happen before its result is used.
+  const auto text = [](const std::function<HRESULT(BSTR *)> &read) {
+    BSTR value = nullptr;
+    const HRESULT result = read(&value);
+    const QString out = SUCCEEDED(result) ? bstrText(value) : QStringLiteral("(unreadable)");
+    ::SysFreeString(value);
+    return out;
+  };
+  if (samePath(text([rule](BSTR *v) { return rule->get_ApplicationName(v); })) != self ||
+      text([rule](BSTR *v) { return rule->get_RemoteAddresses(v); }) != QLatin1String("*") ||
+      text([rule](BSTR *v) { return rule->get_LocalAddresses(v); }) != QLatin1String("*") ||
+      text([rule](BSTR *v) { return rule->get_InterfaceTypes(v); }) != QLatin1String("All") ||
+      !text([rule](BSTR *v) { return rule->get_ServiceName(v); }).isEmpty()) {
+    return false;
+  }
+  VARIANT interfaces;
+  ::VariantInit(&interfaces);
+  const bool everyInterface = SUCCEEDED(rule->get_Interfaces(&interfaces)) &&
+                              (interfaces.vt == VT_EMPTY || interfaces.vt == VT_NULL);
+  ::VariantClear(&interfaces);
+  if (!everyInterface) {
+    return false;
+  }
+  // A rule kept to some users or to an app package does not cover this program for everyone.
+  INetFwRule3 *more = nullptr;
+  if (SUCCEEDED(rule->QueryInterface(__uuidof(INetFwRule3), reinterpret_cast<void **>(&more)))) {
+    const bool forEveryone =
+        text([more](BSTR *v) { return more->get_LocalUserAuthorizedList(v); }).isEmpty();
+    const bool noPackage =
+        text([more](BSTR *v) { return more->get_LocalAppPackageId(v); }).isEmpty();
+    more->Release();
+    if (!forEveryone || !noPackage) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool firewallBlocksThisProgram() {
+  wchar_t own[32768] = {};
+  const DWORD length = ::GetModuleFileNameW(nullptr, own, 32768);
+  if (length == 0 || length >= 32768) {
+    return false;
+  }
+  const QString self = samePath(QString::fromWCharArray(own, int(length)));
+  const HRESULT started = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  bool covered = false;
+  INetFwPolicy2 *policy = nullptr;
+  if (SUCCEEDED(::CoCreateInstance(__uuidof(NetFwPolicy2), nullptr, CLSCTX_INPROC_SERVER,
+                                   __uuidof(INetFwPolicy2), reinterpret_cast<void **>(&policy)))) {
+    // The rules kept on this computer must be the ones in force: not overridden by a policy set
+    // from elsewhere. (A block on incoming connections only leaves outgoing rules as they are.)
+    NET_FW_MODIFY_STATE localRules = NET_FW_MODIFY_STATE_GP_OVERRIDE;
+    long inUse = 0;
+    bool on = SUCCEEDED(policy->get_LocalPolicyModifyState(&localRules)) &&
+              (localRules == NET_FW_MODIFY_STATE_OK ||
+               localRules == NET_FW_MODIFY_STATE_INBOUND_BLOCKED) &&
+              SUCCEEDED(policy->get_CurrentProfileTypes(&inUse)) && inUse != 0;
+    for (const NET_FW_PROFILE_TYPE2 profile :
+         {NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC}) {
+      if (!on || !(inUse & profile)) {
+        continue;
+      }
+      VARIANT_BOOL enabled = VARIANT_FALSE;
+      VARIANT leftOut;
+      ::VariantInit(&leftOut);
+      on = SUCCEEDED(policy->get_FirewallEnabled(profile, &enabled)) && enabled == VARIANT_TRUE &&
+           SUCCEEDED(policy->get_ExcludedInterfaces(profile, &leftOut)) &&
+           (leftOut.vt == VT_EMPTY || leftOut.vt == VT_NULL ||
+            ((leftOut.vt & VT_ARRAY) && leftOut.parray && leftOut.parray->rgsabound[0].cElements == 0));
+      ::VariantClear(&leftOut);
+    }
+    INetFwRules *rules = nullptr;
+    if (on && SUCCEEDED(policy->get_Rules(&rules))) {
+      IUnknown *listing = nullptr;
+      if (SUCCEEDED(rules->get__NewEnum(&listing))) {
+        IEnumVARIANT *items = nullptr;
+        if (SUCCEEDED(listing->QueryInterface(__uuidof(IEnumVARIANT),
+                                              reinterpret_cast<void **>(&items)))) {
+          VARIANT item;
+          ::VariantInit(&item);
+          ULONG fetched = 0;
+          while (!covered && items->Next(1, &item, &fetched) == S_OK && fetched == 1) {
+            INetFwRule *rule = nullptr;
+            if (item.vt == VT_DISPATCH && item.pdispVal &&
+                SUCCEEDED(item.pdispVal->QueryInterface(__uuidof(INetFwRule),
+                                                        reinterpret_cast<void **>(&rule)))) {
+              covered = ruleCoversEverything(rule, self);
+              rule->Release();
+            }
+            ::VariantClear(&item);
+          }
+          items->Release();
+        }
+        listing->Release();
+      }
+      rules->Release();
+    }
+    policy->Release();
+  }
+  if (SUCCEEDED(started)) {
+    ::CoUninitialize();
+  }
+  return covered;
+}
+
+// The video player starts the first of these it finds when it is asked to play an address it
+// cannot open itself. A program it starts is not covered by the firewall rule, which names
+// this program file only. SearchPathW looks where starting it by name would look: this
+// program's folder, the current folder, the system's folders and PATH.
+QString videoHelperFound() {
+  for (const wchar_t *name : {L"yt-dlp.exe", L"yt-dlp_x86.exe", L"youtube-dl.exe"}) {
+    wchar_t found[MAX_PATH + 1] = {};
+    if (::SearchPathW(nullptr, name, nullptr, MAX_PATH, found, nullptr) > 0) {
+      return QString::fromWCharArray(found);
+    }
+  }
+  return {};
+}
+
+// The video player's settings file that the player library reads each time a player starts
+// (MpvQt: <the config folder>/mpvqt/mpvqt.conf, worked out once the app has named itself).
+// It could point the player at a proxy or have it start another program, so the preview does
+// not run while it exists. Both places Qt may give for the config folder are looked at.
+QString videoSettingsFile() {
+  QCoreApplication::setOrganizationName(QStringLiteral("ElixirMedia"));
+  QCoreApplication::setApplicationName(QStringLiteral("Elixir"));
+  const QStringList folders{QStandardPaths::writableLocation(QStandardPaths::ConfigLocation),
+                            QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)};
+  QCoreApplication::setOrganizationName(QString());
+  QCoreApplication::setApplicationName(QString());
+  for (const QString &folder : folders) {
+    const QString file = folder + QStringLiteral("/mpvqt/mpvqt.conf");
+    if (!folder.isEmpty() && QFileInfo::exists(file)) {
+      return file;
+    }
+  }
+  return {};
+}
+
+// A crash must not start the system's crash reporter, a program outside the fence that may
+// send a report away: the process ends at once instead, and abort() neither reports nor shows
+// a message box.
+LONG WINAPI endWithoutReport(EXCEPTION_POINTERS *) {
+  ::TerminateProcess(::GetCurrentProcess(), 9);
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void noCrashReports() {
+  ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  ::SetUnhandledExceptionFilter(endWithoutReport);
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+}
+
+// Name lookups. Windows looks names up in a system service of its own, which the firewall
+// rule does not cover, so a name this program were asked to reach would leave the computer as
+// a lookup, though the connection after it is blocked. So the program answers every lookup of
+// a name itself, with "no such host", before the system is asked. It replaces the lookup
+// functions of the system's socket and name libraries twice over: in the import table of every
+// library already loaded, and in the socket and name libraries' own lists of what they offer,
+// which is where a library loaded later, or a function asked for by name, finds them. An
+// address written as numbers is still made into an address, which needs no lookup.
+namespace names {
+
+using GetAddrInfoA = INT(WSAAPI *)(PCSTR, PCSTR, const ADDRINFOA *, PADDRINFOA *);
+using GetAddrInfoW = INT(WSAAPI *)(PCWSTR, PCWSTR, const ADDRINFOW *, PADDRINFOW *);
+using GetAddrInfoExA = INT(WSAAPI *)(PCSTR, PCSTR, DWORD, LPGUID, const ADDRINFOEXA *,
+                                     PADDRINFOEXA *, timeval *, LPOVERLAPPED,
+                                     LPLOOKUPSERVICE_COMPLETION_ROUTINE, LPHANDLE);
+using GetAddrInfoExW = INT(WSAAPI *)(PCWSTR, PCWSTR, DWORD, LPGUID, const ADDRINFOEXW *,
+                                     PADDRINFOEXW *, timeval *, LPOVERLAPPED,
+                                     LPLOOKUPSERVICE_COMPLETION_ROUTINE, LPHANDLE);
+using GetNameInfoA = INT(WSAAPI *)(const SOCKADDR *, socklen_t, PCHAR, DWORD, PCHAR, DWORD, INT);
+using GetNameInfoW = INT(WSAAPI *)(const SOCKADDR *, socklen_t, PWCHAR, DWORD, PWCHAR, DWORD, INT);
+using GetHostByName = hostent *(WSAAPI *)(const char *);
+using LookupBeginA = INT(WSAAPI *)(LPWSAQUERYSETA, DWORD, LPHANDLE);
+using LookupBeginW = INT(WSAAPI *)(LPWSAQUERYSETW, DWORD, LPHANDLE);
+
+GetAddrInfoA realGetAddrInfoA = nullptr;
+GetAddrInfoW realGetAddrInfoW = nullptr;
+GetAddrInfoExA realGetAddrInfoExA = nullptr;
+GetAddrInfoExW realGetAddrInfoExW = nullptr;
+GetNameInfoA realGetNameInfoA = nullptr;
+GetNameInfoW realGetNameInfoW = nullptr;
+GetHostByName realGetHostByName = nullptr;
+LookupBeginA realLookupBeginA = nullptr;
+LookupBeginW realLookupBeginW = nullptr;
+
+// How many lookups of a name were refused; the fence test sees its own refusal counted here.
+std::atomic<int> refused{0};
+
+// Whether the text is an address written as numbers: asked of the system with the flag that
+// forbids a lookup, so the question itself never leaves the computer.
+bool isAddressA(PCSTR text) {
+  ADDRINFOA hints{};
+  hints.ai_flags = AI_NUMERICHOST;
+  PADDRINFOA found = nullptr;
+  if (!realGetAddrInfoA || realGetAddrInfoA(text, nullptr, &hints, &found) != 0) {
+    return false;
+  }
+  ::freeaddrinfo(found);
+  return true;
+}
+
+bool isAddressW(PCWSTR text) {
+  ADDRINFOW hints{};
+  hints.ai_flags = AI_NUMERICHOST;
+  PADDRINFOW found = nullptr;
+  if (!realGetAddrInfoW || realGetAddrInfoW(text, nullptr, &hints, &found) != 0) {
+    return false;
+  }
+  ::FreeAddrInfoW(found);
+  return true;
+}
+
+int refuse() {
+  refused.fetch_add(1);
+  ::WSASetLastError(WSAHOST_NOT_FOUND);
+  return WSAHOST_NOT_FOUND;
+}
+
+INT WSAAPI getAddrInfoA(PCSTR node, PCSTR service, const ADDRINFOA *hints, PADDRINFOA *out) {
+  if (node && !isAddressA(node)) {
+    if (out) *out = nullptr;
+    return refuse();
+  }
+  return realGetAddrInfoA(node, service, hints, out);
+}
+
+INT WSAAPI getAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW *hints, PADDRINFOW *out) {
+  if (node && !isAddressW(node)) {
+    if (out) *out = nullptr;
+    return refuse();
+  }
+  return realGetAddrInfoW(node, service, hints, out);
+}
+
+INT WSAAPI getAddrInfoExA(PCSTR node, PCSTR service, DWORD space, LPGUID provider,
+                          const ADDRINFOEXA *hints, PADDRINFOEXA *out, timeval *wait,
+                          LPOVERLAPPED overlapped, LPLOOKUPSERVICE_COMPLETION_ROUTINE done,
+                          LPHANDLE cancel) {
+  if (node && !isAddressA(node)) {
+    if (out) *out = nullptr;
+    return refuse();
+  }
+  return realGetAddrInfoExA(node, service, space, provider, hints, out, wait, overlapped, done,
+                            cancel);
+}
+
+INT WSAAPI getAddrInfoExW(PCWSTR node, PCWSTR service, DWORD space, LPGUID provider,
+                          const ADDRINFOEXW *hints, PADDRINFOEXW *out, timeval *wait,
+                          LPOVERLAPPED overlapped, LPLOOKUPSERVICE_COMPLETION_ROUTINE done,
+                          LPHANDLE cancel) {
+  if (node && !isAddressW(node)) {
+    if (out) *out = nullptr;
+    return refuse();
+  }
+  return realGetAddrInfoExW(node, service, space, provider, hints, out, wait, overlapped, done,
+                            cancel);
+}
+
+// Finding the name of an address is a lookup too: only the address written as numbers is given.
+INT WSAAPI getNameInfoA(const SOCKADDR *address, socklen_t length, PCHAR host, DWORD hostSize,
+                        PCHAR service, DWORD serviceSize, INT flags) {
+  return realGetNameInfoA(address, length, host, hostSize, service, serviceSize,
+                          flags | NI_NUMERICHOST);
+}
+
+INT WSAAPI getNameInfoW(const SOCKADDR *address, socklen_t length, PWCHAR host, DWORD hostSize,
+                        PWCHAR service, DWORD serviceSize, INT flags) {
+  return realGetNameInfoW(address, length, host, hostSize, service, serviceSize,
+                          flags | NI_NUMERICHOST);
+}
+
+hostent *WSAAPI getHostByName(const char *name) {
+  if (name && isAddressA(name)) {
+    return realGetHostByName(name);
+  }
+  refuse();
+  return nullptr;
+}
+
+hostent *WSAAPI getHostByAddr(const char *, int, int) {
+  refuse();
+  return nullptr;
+}
+
+HANDLE WSAAPI asyncGetHostByName(HWND, u_int, const char *, char *, int) {
+  refuse();
+  return nullptr;
+}
+
+HANDLE WSAAPI asyncGetHostByAddr(HWND, u_int, const char *, int, int, char *, int) {
+  refuse();
+  return nullptr;
+}
+
+// The older way into the system's name services. Only the network-location service (what kind
+// of network this is, answered on this computer) is let through.
+INT WSAAPI lookupBeginA(LPWSAQUERYSETA query, DWORD flags, LPHANDLE lookup) {
+  if (query && query->dwNameSpace == NS_NLA) {
+    return realLookupBeginA(query, flags, lookup);
+  }
+  refuse();
+  ::WSASetLastError(WSASERVICE_NOT_FOUND);
+  return SOCKET_ERROR;
+}
+
+INT WSAAPI lookupBeginW(LPWSAQUERYSETW query, DWORD flags, LPHANDLE lookup) {
+  if (query && query->dwNameSpace == NS_NLA) {
+    return realLookupBeginW(query, flags, lookup);
+  }
+  refuse();
+  ::WSASetLastError(WSASERVICE_NOT_FOUND);
+  return SOCKET_ERROR;
+}
+
+// The name library's own questions (by name, by service, and on the local network) are
+// refused whole: the preview has no use for them.
+LONG WINAPI dnsQuery(const void *, WORD, DWORD, void *, void **results, void **) {
+  if (results) *results = nullptr;
+  refuse();
+  return DNS_ERROR_RCODE_NAME_ERROR;
+}
+
+LONG WINAPI dnsThree(void *, void *, void *) {
+  refuse();
+  return DNS_ERROR_RCODE_NAME_ERROR;
+}
+
+LONG WINAPI dnsTwo(void *, void *) {
+  refuse();
+  return DNS_ERROR_RCODE_NAME_ERROR;
+}
+
+struct Swap {
+  const wchar_t *library;
+  const char *name;
+  void *replacement;
+  void **real;        // where the system's own function is kept for the replacement, if it uses it
+  void *original = nullptr;
+  void *stub = nullptr;
+};
+
+Swap swaps[] = {
+    {L"ws2_32.dll", "getaddrinfo", reinterpret_cast<void *>(&getAddrInfoA),
+     reinterpret_cast<void **>(&realGetAddrInfoA)},
+    {L"ws2_32.dll", "GetAddrInfoW", reinterpret_cast<void *>(&getAddrInfoW),
+     reinterpret_cast<void **>(&realGetAddrInfoW)},
+    {L"ws2_32.dll", "GetAddrInfoExA", reinterpret_cast<void *>(&getAddrInfoExA),
+     reinterpret_cast<void **>(&realGetAddrInfoExA)},
+    {L"ws2_32.dll", "GetAddrInfoExW", reinterpret_cast<void *>(&getAddrInfoExW),
+     reinterpret_cast<void **>(&realGetAddrInfoExW)},
+    {L"ws2_32.dll", "getnameinfo", reinterpret_cast<void *>(&getNameInfoA),
+     reinterpret_cast<void **>(&realGetNameInfoA)},
+    {L"ws2_32.dll", "GetNameInfoW", reinterpret_cast<void *>(&getNameInfoW),
+     reinterpret_cast<void **>(&realGetNameInfoW)},
+    {L"ws2_32.dll", "gethostbyname", reinterpret_cast<void *>(&getHostByName),
+     reinterpret_cast<void **>(&realGetHostByName)},
+    {L"ws2_32.dll", "gethostbyaddr", reinterpret_cast<void *>(&getHostByAddr), nullptr},
+    {L"ws2_32.dll", "WSAAsyncGetHostByName", reinterpret_cast<void *>(&asyncGetHostByName),
+     nullptr},
+    {L"ws2_32.dll", "WSAAsyncGetHostByAddr", reinterpret_cast<void *>(&asyncGetHostByAddr),
+     nullptr},
+    {L"ws2_32.dll", "WSALookupServiceBeginA", reinterpret_cast<void *>(&lookupBeginA),
+     reinterpret_cast<void **>(&realLookupBeginA)},
+    {L"ws2_32.dll", "WSALookupServiceBeginW", reinterpret_cast<void *>(&lookupBeginW),
+     reinterpret_cast<void **>(&realLookupBeginW)},
+    {L"dnsapi.dll", "DnsQuery_A", reinterpret_cast<void *>(&dnsQuery), nullptr},
+    {L"dnsapi.dll", "DnsQuery_W", reinterpret_cast<void *>(&dnsQuery), nullptr},
+    {L"dnsapi.dll", "DnsQuery_UTF8", reinterpret_cast<void *>(&dnsQuery), nullptr},
+    {L"dnsapi.dll", "DnsQueryEx", reinterpret_cast<void *>(&dnsThree), nullptr},
+    {L"dnsapi.dll", "DnsQueryRaw", reinterpret_cast<void *>(&dnsTwo), nullptr},
+    {L"dnsapi.dll", "DnsServiceBrowse", reinterpret_cast<void *>(&dnsTwo), nullptr},
+    {L"dnsapi.dll", "DnsServiceResolve", reinterpret_cast<void *>(&dnsTwo), nullptr},
+    {L"dnsapi.dll", "DnsServiceRegister", reinterpret_cast<void *>(&dnsTwo), nullptr},
+    {L"dnsapi.dll", "DnsStartMulticastQuery", reinterpret_cast<void *>(&dnsTwo), nullptr},
+};
+
+// Why the replacement could not be made; empty when it was.
+QString problem = QStringLiteral("the name lookups were never replaced");
+
+const IMAGE_NT_HEADERS *headersOf(HMODULE module) {
+  const auto base = reinterpret_cast<const unsigned char *>(module);
+  const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+  if (!module || dos->e_magic != IMAGE_DOS_SIGNATURE) {
+    return nullptr;
+  }
+  const auto *headers = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+  return headers->Signature == IMAGE_NT_SIGNATURE ? headers : nullptr;
+}
+
+// Writes into a page that is normally read only, and reads the value back.
+template <typename T> bool writeInto(T *where, T value) {
+  DWORD before = 0;
+  if (!::VirtualProtect(where, sizeof(T), PAGE_READWRITE, &before)) {
+    return false;
+  }
+  *where = value;
+  DWORD unused = 0;
+  ::VirtualProtect(where, sizeof(T), before, &unused);
+  return *where == value;
+}
+
+#if defined(_M_X64)
+// A jump to the replacement, placed above the library within reach of the library's own list
+// (which holds distances from the library's start that must fit in 32 bits).
+void *jumpNear(HMODULE module, void *target) {
+  const IMAGE_NT_HEADERS *headers = headersOf(module);
+  if (!headers) {
+    return nullptr;
+  }
+  const auto base = reinterpret_cast<ULONG_PTR>(module);
+  const ULONG_PTR grain = 0x10000;
+  const ULONG_PTR last = base + 0xFFFF0000ULL;
+  ULONG_PTR at = (base + headers->OptionalHeader.SizeOfImage + grain - 1) & ~(grain - 1);
+  while (at < last) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (::VirtualQuery(reinterpret_cast<void *>(at), &info, sizeof info) == 0) {
+      return nullptr;
+    }
+    if (info.State == MEM_FREE) {
+      auto *code = static_cast<unsigned char *>(::VirtualAlloc(
+          reinterpret_cast<void *>(at), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+      if (code) {
+        // jmp qword ptr [rip+0], followed by the address.
+        const unsigned char jump[6] = {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00};
+        std::memcpy(code, jump, sizeof jump);
+        std::memcpy(code + sizeof jump, &target, sizeof target);
+        DWORD unused = 0;
+        ::VirtualProtect(code, 4096, PAGE_EXECUTE_READ, &unused);
+        ::FlushInstructionCache(::GetCurrentProcess(), code, 4096);
+        return code;
+      }
+    }
+    at = (reinterpret_cast<ULONG_PTR>(info.BaseAddress) + info.RegionSize + grain - 1) &
+         ~(grain - 1);
+  }
+  return nullptr;
+}
+#endif
+
+// Points every entry of the library's list that names the function at the jump instead.
+bool pointListAt(HMODULE module, void *function, void *jump) {
+  const IMAGE_NT_HEADERS *headers = headersOf(module);
+  if (!headers) {
+    return false;
+  }
+  const IMAGE_DATA_DIRECTORY &directory =
+      headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+  if (directory.VirtualAddress == 0) {
+    return false;
+  }
+  const auto base = reinterpret_cast<unsigned char *>(module);
+  const auto *list = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY *>(base + directory.VirtualAddress);
+  auto *entries = reinterpret_cast<DWORD *>(base + list->AddressOfFunctions);
+  const DWORD from = DWORD(static_cast<unsigned char *>(function) - base);
+  const DWORD to = DWORD(static_cast<unsigned char *>(jump) - base);
+  bool pointed = false;
+  for (DWORD index = 0; index < list->NumberOfFunctions; ++index) {
+    if (entries[index] == from) {
+      if (!writeInto(&entries[index], to)) {
+        return false;
+      }
+      pointed = true;
+    }
+  }
+  return pointed;
+}
+
+// Puts the replacements into one table of addresses. Returns how many entries still hold one
+// of the system's own lookup functions afterwards (none, when all went well).
+int replaceInTable(ULONGLONG *entry) {
+  int left = 0;
+  for (; *entry != 0; ++entry) {
+    for (const Swap &swap : swaps) {
+      if (swap.original && *entry == reinterpret_cast<ULONGLONG>(swap.original) &&
+          !writeInto(entry, reinterpret_cast<ULONGLONG>(swap.replacement))) {
+        ++left;
+      }
+    }
+  }
+  return left;
+}
+
+// Every library loaded now: its import table and the table of what it loads only when first
+// used. Returns how many entries still hold a system lookup function, or -1 when the loaded
+// libraries could not be listed.
+int replaceInLoadedLibraries() {
+  std::vector<HMODULE> modules(1024);
+  DWORD needed = 0;
+  for (;;) {
+    if (!::K32EnumProcessModules(::GetCurrentProcess(), modules.data(),
+                                 DWORD(modules.size() * sizeof(HMODULE)), &needed)) {
+      return -1;
+    }
+    if (needed <= modules.size() * sizeof(HMODULE)) {
+      modules.resize(needed / sizeof(HMODULE));
+      break;
+    }
+    modules.resize(needed / sizeof(HMODULE) + 64);
+  }
+  int left = 0;
+  for (HMODULE module : modules) {
+    const IMAGE_NT_HEADERS *headers = headersOf(module);
+    if (!headers) {
+      continue;
+    }
+    const auto base = reinterpret_cast<unsigned char *>(module);
+    const IMAGE_DATA_DIRECTORY &imports =
+        headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (imports.VirtualAddress != 0) {
+      for (auto *item = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(base + imports.VirtualAddress);
+           item->Name != 0; ++item) {
+        left += replaceInTable(reinterpret_cast<ULONGLONG *>(base + item->FirstThunk));
+      }
+    }
+    const IMAGE_DATA_DIRECTORY &later =
+        headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+    if (later.VirtualAddress != 0) {
+      for (auto *item = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR *>(base + later.VirtualAddress);
+           item->DllNameRVA != 0; ++item) {
+        if (item->Attributes.RvaBased && item->ImportAddressTableRVA != 0) {
+          left += replaceInTable(reinterpret_cast<ULONGLONG *>(base + item->ImportAddressTableRVA));
+        }
+      }
+    }
+  }
+  return left;
+}
+
+// Made once, first thing in main, before Qt loads anything of its own.
+void replaceLookups() {
+#if defined(_M_X64)
+  for (Swap &swap : swaps) {
+    const HMODULE library = ::LoadLibraryExW(swap.library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) {
+      problem = QStringLiteral("the system's library %1 could not be loaded")
+                    .arg(QString::fromWCharArray(swap.library));
+      return;
+    }
+    void *function = reinterpret_cast<void *>(::GetProcAddress(library, swap.name));
+    if (!function) {
+      continue;   // This version of Windows has no such function, so nothing can call it.
+    }
+    HMODULE holder = nullptr;
+    if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              static_cast<LPCWSTR>(function), &holder)) {
+      problem = QStringLiteral("the library holding %1 was not found").arg(QLatin1String(swap.name));
+      return;
+    }
+    swap.original = function;
+    if (swap.real) {
+      *swap.real = function;
+    }
+    swap.stub = jumpNear(holder, swap.replacement);
+    if (!swap.stub || !pointListAt(holder, function, swap.stub)) {
+      problem = QStringLiteral("%1 could not be replaced in its library's list")
+                    .arg(QLatin1String(swap.name));
+      return;
+    }
+  }
+  if (replaceInLoadedLibraries() != 0) {
+    problem = QStringLiteral("the name lookups could not be replaced in every loaded library");
+    return;
+  }
+  problem.clear();
+#else
+  problem = QStringLiteral("name lookups can be refused on 64-bit x86 Windows only");
+#endif
+}
+
+// The test, made with the fence test: every loaded library (those loaded since included) holds
+// the replacements, the libraries' lists give them, and a lookup of a name that does not exist,
+// made through the function the socket library's list now gives, comes to the refusal. When
+// the first two hold, that lookup is refused here and never reaches the system.
+bool lookupsRefused(QString *why) {
+  if (!problem.isEmpty()) {
+    *why = problem;
+    return false;
+  }
+  if (replaceInLoadedLibraries() != 0) {
+    *why = QStringLiteral("a loaded library still holds the system's own name lookup");
+    return false;
+  }
+  for (const Swap &swap : swaps) {
+    if (!swap.original) {
+      continue;
+    }
+    const HMODULE library = ::GetModuleHandleW(swap.library);
+    if (!library || reinterpret_cast<void *>(::GetProcAddress(library, swap.name)) != swap.stub) {
+      *why = QStringLiteral("the system's list still gives its own %1").arg(QLatin1String(swap.name));
+      return false;
+    }
+  }
+  const HMODULE sockets = ::GetModuleHandleW(L"ws2_32.dll");
+  const auto askA = reinterpret_cast<GetAddrInfoA>(::GetProcAddress(sockets, "getaddrinfo"));
+  const auto askW = reinterpret_cast<GetAddrInfoW>(::GetProcAddress(sockets, "GetAddrInfoW"));
+  const int before = refused.load();
+  PADDRINFOA foundA = nullptr;
+  PADDRINFOW foundW = nullptr;
+  const bool refusedA = askA && askA("name-check.invalid", nullptr, nullptr, &foundA) == WSAHOST_NOT_FOUND;
+  const bool refusedW = askW && askW(L"name-check.invalid", nullptr, nullptr, &foundW) == WSAHOST_NOT_FOUND;
+  if (foundA) ::freeaddrinfo(foundA);
+  if (foundW) ::FreeAddrInfoW(foundW);
+  if (!refusedA || !refusedW || refused.load() - before != 2) {
+    *why = QStringLiteral("a lookup of a name did not come to the program's refusal");
+    return false;
+  }
+  return true;
+}
+
+}  // namespace names
+
+// Every scheme an address may open another program with on this computer: each name under
+// the system's classes that could be a scheme, and the drive letters (Windows reads "c:/..." as
+// a file to start). Each gets the refusing handler, so no address reaches the shell.
+QStringList schemesOfOtherPrograms() {
+  QStringList schemes;
+  for (char letter = 'a'; letter <= 'z'; ++letter) {
+    schemes.append(QString(QLatin1Char(letter)));
+  }
+  schemes.append(QStringLiteral("qrc"));
+  static const QRegularExpression scheme(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*$"));
+  // Room for the longest name the registry allows, so no name is passed over for its length.
+  std::vector<wchar_t> name(32768);
+  for (DWORD index = 0;; ++index) {
+    DWORD length = DWORD(name.size());
+    const LONG result = ::RegEnumKeyExW(HKEY_CLASSES_ROOT, index, name.data(), &length, nullptr,
+                                        nullptr, nullptr, nullptr);
+    if (result == ERROR_NO_MORE_ITEMS) {
+      break;
+    }
+    if (result != ERROR_SUCCESS) {
+      continue;
+    }
+    const QString key = QString::fromWCharArray(name.data(), int(length));
+    if (scheme.match(key).hasMatch()) {
+      schemes.append(key.toLower());
+    }
+  }
+  return schemes;
+}
+#endif
+
 // True only when the operating system stops this process from reaching anything but the
 // stand-in. It tries two other ports on this computer (never the real server's), over both
 // kinds of address and over UDP, then tries to listen, and last tries an address outside this
@@ -414,6 +1172,68 @@ bool networkIsFenced(int standinPort, QString *why) {
     return false;
   }
   return true;
+#elif defined(Q_OS_WIN)
+  // Windows Firewall does not filter connections to this computer itself, so this computer's
+  // own ports cannot be shown closed here. What is shown: the system refuses this program a TCP
+  // connection to an address outside this computer, over IPv4 and over IPv6, and the
+  // firewall's settings hold a rule that blocks this program file over every protocol (a
+  // blocked UDP send cannot be seen: Windows drops it without a word). The addresses are
+  // reserved for documentation and belong to nobody, and the test stops at the first attempt
+  // that is let out, so without the rule one attempt leaves, as on other systems. Last, the
+  // program's own refusal of name lookups must be in place everywhere (names::lookupsRefused).
+  Q_UNUSED(standinPort);
+  WSADATA started{};
+  if (::WSAStartup(MAKEWORD(2, 2), &started) != 0) {
+    *why = QStringLiteral("the network could not be tested");
+    return false;
+  }
+  sockaddr_in outside4{};
+  outside4.sin_family = AF_INET;
+  outside4.sin_port = htons(9);
+  ::inet_pton(AF_INET, "192.0.2.1", &outside4.sin_addr);
+  sockaddr_in6 outside6{};
+  outside6.sin6_family = AF_INET6;
+  outside6.sin6_port = htons(9);
+  ::inet_pton(AF_INET6, "2001:db8::1", &outside6.sin6_addr);
+  const auto *v4 = reinterpret_cast<const sockaddr *>(&outside4);
+  const auto *v6 = reinterpret_cast<const sockaddr *>(&outside6);
+  struct Attempt {
+    const char *what;
+    int family;
+    const sockaddr *address;
+    int length;
+  };
+  const Attempt attempts[] = {
+      {"over TCP and IPv4", AF_INET, v4, int(sizeof outside4)},
+      {"over TCP and IPv6", AF_INET6, v6, int(sizeof outside6)},
+  };
+  bool fenced = true;
+  for (const Attempt &attempt : attempts) {
+    int seen = 0;
+    if (!tcpIsDeniedBySystem(attempt.family, attempt.address, attempt.length, &seen)) {
+      *why = QStringLiteral("an address outside this computer was not refused by the system %1 "
+                            "(socket error %2)")
+                 .arg(QLatin1String(attempt.what))
+                 .arg(seen);
+      fenced = false;
+      break;
+    }
+  }
+  ::WSACleanup();
+  if (fenced && !firewallBlocksThisProgram()) {
+    *why = QStringLiteral("the firewall's settings show no enabled rule that blocks this program "
+                          "file over every protocol, to every address, in every network profile, "
+                          "with the firewall on; without one, UDP is not shown to be fenced");
+    fenced = false;
+  }
+  QString lookups;
+  if (fenced && !names::lookupsRefused(&lookups)) {
+    *why = QStringLiteral("a name could still be looked up through the system, which no firewall "
+                          "rule covers (%1)")
+               .arg(lookups);
+    fenced = false;
+  }
+  return fenced;
 #else
   Q_UNUSED(standinPort);
   *why = QStringLiteral("this system has no fence the preview knows how to test");
@@ -1218,6 +2038,16 @@ void startDriver() {
   for (const char *scheme : {"http", "https", "ftp", "file", "mailto"}) {
     QDesktopServices::setUrlHandler(QString::fromLatin1(scheme), refuser, "refuse");
   }
+#ifdef Q_OS_WIN
+  // No sandbox stops the shell here: every scheme that could open another program is refused.
+  for (const QString &scheme : schemesOfOtherPrograms()) {
+    QDesktopServices::setUrlHandler(scheme, refuser, "refuse");
+  }
+  // The system's proxy is never used: a proxy on this computer would carry traffic past the
+  // firewall rule, which does not filter connections to this computer.
+  QNetworkProxyFactory::setUseSystemConfiguration(false);
+  QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+#endif
   // Once the app has set itself up, its settings must be the private .ini file.
   QTimer::singleShot(0, QCoreApplication::instance(), []() {
     const QSettings settings;
@@ -1300,9 +2130,22 @@ int main(int argc, char *argv[]) {
   QString personType;
   QStringList personCapabilities;
   QString personProfileId;
+#ifdef Q_OS_WIN
+  noCrashReports();
+  // Before Qt loads anything of its own: every lookup of a name is answered here.
+  names::replaceLookups();
+  // --fence-check: test the fence, say whether it holds, and end, reaching nothing else.
+  bool fenceCheckOnly = false;
+#endif
   for (int i = 1; i < argc; ++i) {
     const QByteArray argument(argv[i]);
     const bool hasValue = i + 1 < argc;
+#ifdef Q_OS_WIN
+    if (argument == "--fence-check") {
+      fenceCheckOnly = true;
+      continue;
+    }
+#endif
     if (argument == "--server" && hasValue) {
       server = QString::fromLocal8Bit(argv[++i]);
     } else if (argument == "--root" && hasValue) {
@@ -1428,13 +2271,49 @@ int main(int argc, char *argv[]) {
   }
   QString unfenced;
   if (!networkIsFenced(g.server.port(), &unfenced)) {
+#ifdef Q_OS_WIN
+    std::fprintf(stderr,
+                 "preview: the network is not fenced (%s). On Windows the fence is a Windows "
+                 "Firewall rule that blocks every outgoing connection of this program file, "
+                 "named by its full path, for every network profile. No such rule covers this "
+                 "copy of the program: run the program at the path the rule names, through the "
+                 "runner that starts this program\n",
+                 qPrintable(unfenced));
+#else
     std::fprintf(stderr,
                  "preview: the network is not fenced (%s). The preview only runs inside the "
                  "sandbox that the runner that starts this program sets up; start it "
                  "through that runner\n",
                  qPrintable(unfenced));
+#endif
     return 2;
   }
+#ifdef Q_OS_WIN
+  if (fenceCheckOnly) {
+    std::fprintf(stdout, "preview: the network is fenced: the system refused this program TCP to "
+                         "an address outside this computer over IPv4 and IPv6, a firewall "
+                         "rule blocks this program file over every protocol, and names are "
+                         "not looked up\n");
+    return 0;
+  }
+  const QString helper = videoHelperFound();
+  if (!helper.isEmpty()) {
+    std::fprintf(stderr,
+                 "preview: the video player would start %s, which no fence covers. The preview "
+                 "does not run while such a helper can be found from here; start it with a PATH "
+                 "that does not reach one, from a folder that holds none\n",
+                 qPrintable(QDir::toNativeSeparators(helper)));
+    return 2;
+  }
+  const QString playerSettings = videoSettingsFile();
+  if (!playerSettings.isEmpty()) {
+    std::fprintf(stderr,
+                 "preview: the video player would read its settings from %s, which could send "
+                 "it past the fence. The preview does not run while that file exists\n",
+                 qPrintable(QDir::toNativeSeparators(playerSettings)));
+    return 2;
+  }
+#endif
   const QString serverText =
       QStringLiteral("http://127.0.0.1:%1").arg(g.server.port());
   if (!standinAnswers(g.server)) {
@@ -1559,7 +2438,17 @@ int main(int argc, char *argv[]) {
 
   int applicationArgc = 1;
   char *applicationArgv[] = {argv[0], nullptr};
+#ifdef Q_OS_WIN
+  // How many lookups of a name the app asked for while it ran, all answered here.
+  const int refusedBefore = names::refused.load();
+  const int finished =
+      runClientApplication(applicationArgc, applicationArgv, {credentials, logRoot});
+  std::fprintf(stdout, "preview: %d lookup(s) of a name refused while the app ran\n",
+               names::refused.load() - refusedBefore);
+  return finished;
+#else
   return runClientApplication(applicationArgc, applicationArgv, {credentials, logRoot});
+#endif
 }
 
 #include "PreviewMain.moc"

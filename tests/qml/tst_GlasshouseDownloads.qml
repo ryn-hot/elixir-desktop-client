@@ -804,6 +804,7 @@ TestCase {
         // A list arriving keeps the mark; a press on another row takes it away.
         apiClient.says({ mediaAcquisitionStatus: sample(items, { activeCount: 24 }), mediaAcquisitionItems: items })
         verify(target.focused)
+        tryVerify(function() { return row(page, "bulk-23") !== null })   // the new list's rows are drawn
         pressRow(page, "bulk-23")
         verify(!target.focused)
         verify(target.open)

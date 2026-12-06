@@ -391,7 +391,11 @@ TestCase {
         compare(head.Accessible.checkable, true)
         compare(head.Accessible.checked, false)
         compare(head.activeFocusOnTab, true)
-        compare(Math.round(head.height), 60)
+        var headTitle = part(g, "liveSetupFoldTitle"), headSummary = part(g, "liveSetupFoldSummary")
+        compare(Math.round(head.height), Math.round(Math.max(60, headTitle.height + 3 + headSummary.height + 22)),
+                "the words with 11 above and below, at least 60")
+        if (Qt.platform.os === "osx")
+            compare(Math.round(head.height), 60, "a head of a title and one line is 60, as drawn")
         compare(part(g, "liveSetupFoldTitle").text, "Allowed addresses")
         compare(part(g, "liveSetupFoldSummary").text, "Where the server may fetch Live TV from.")
         compare(part(g, "liveSetupFoldChevron").name, "chevron-right")
@@ -422,7 +426,7 @@ TestCase {
         compare(spy.count, 2)
         compare(g.open, false)
         tryVerify(function() { return findChild(g, "testRows") === null }, 1000, "closing takes the inside away")
-        tryVerify(function() { return Math.round(g.height) === 60 }, 1000, "and the group is its head again")
+        tryVerify(function() { return Math.round(g.height) === Math.round(head.height) }, 1000, "and the group is its head again")
 
         // The keyboard: the ring, and Return, Enter and Space toggle once each.
         head.forceActiveFocus()
@@ -490,7 +494,8 @@ TestCase {
         var r = make(rowWithButtonMaker)
         var title = part(r, "liveSetupRowTitle"), line = part(r, "liveSetupRowLine"), button = part(r, "testChange")
         compare(Math.round(r.height), Math.round(Math.max(58, title.height + 3 + line.height + 22)), "the words with 11 above and below, at least 58")
-        compare(Math.round(r.height), 58, "a row of a title and one line is 58, as drawn")
+        if (Qt.platform.os === "osx")   // with the Mac's font; other fonts draw taller lines
+            compare(Math.round(r.height), 58, "a row of a title and one line is 58, as drawn")
         compare(line.lineHeight, 1, "the line is set as the drawing sets it")
         compare(leftIn(title, r), 62, "after the initial")
         verify(!r.stackedTrail)

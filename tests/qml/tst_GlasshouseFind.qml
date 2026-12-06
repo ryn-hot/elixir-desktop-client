@@ -1300,6 +1300,11 @@ TestCase {
 
     function test_the_keyboard() {
         tvResults()
+        // The page links each row to its neighbours on a later frame: wait for the first two.
+        tryVerify(function() {
+            var first = page.rowAt(0), second = page.rowAt(1)
+            return first !== null && second !== null && first.below === second && second.above === first
+        })
         var input = part("findInput")
         input.forceActiveFocus()
         // Down from the field goes to the first row; Up and Down move between rows.
