@@ -1,11 +1,14 @@
-# Elixir Desktop Client (Qt 6 + QML + QTMPV)
+# Elixir Desktop Client (Qt 6 + QML + mpvqt)
 
-This is the Qt 6/QML rewrite of the Elixir desktop client. It speaks to the Rust server over HTTP and uses QTMPV (libmpv) for playback.
+The Elixir desktop client, in Qt 6 and QML. It speaks to the Rust server over HTTP and plays
+video with libmpv through KDE's mpvqt. It builds and passes its tests on macOS and on Windows 11.
 
 ## Prerequisites
 
-- Qt 6.5+ (Core, Gui, Qml, Quick, QuickControls2, Network, Test, QuickTest)
+- CMake 3.21+
+- Qt 6.5+ (Core, Gui, Qml, Quick, QuickControls2, Network; Test and QuickTest for the tests)
 - libmpv + KDE/mpvqt (Qt 6 wrapper)
+- On Windows: Visual Studio's compiler (MSVC)
 
 ## Build
 
@@ -15,6 +18,9 @@ cd build
 cmake ..
 cmake --build .
 ```
+
+On Windows, run these (with `mkdir build`) from a Visual Studio developer prompt, with `CMAKE_PREFIX_PATH` naming
+the Qt and mpvqt installs.
 
 ## Tests
 
@@ -34,12 +40,28 @@ data, cache or keychain files. No test it runs needs a real Elixir server.
 
 ```sh
 tools/run_tests_sandboxed.py                 # every registered test
-tools/run_tests_sandboxed.py -R sign-in      # ctest options pass through
+tools/run_tests_sandboxed.py -R auth         # ctest options pass through
 tools/run_tests_sandboxed.py --program elixir-client-qml-tests   # every QML test function, warnings not fatal
 ```
 
 Most QML runs treat a QML warning as fatal, so one warning in a screen stops every test that
 loads it. The `--program` form runs without that rule and shows each test function's own result.
+
+On Windows the runner (`tools/run_tests_windows.py`) does not build. Build the tests into
+`build\tests` (its default folder) from the developer prompt, then run them from a plain prompt:
+
+```bat
+py tools\run_tests_windows.py --build-dir build\tests
+py tools\run_tests_windows.py --build-dir build\tests -R auth
+```
+
+It gives the run a clean environment and no window, and leaves out the whole-app tests while
+something answers on the real server's port, as on the Mac. Windows has no sandbox for it: it
+cannot keep the tests off the network or stop a write outside the build folder. It checks the
+everyday app's registry key and folders before and after, and fails the run if they changed.
+
+Three checks in `tests/AuthTransportTests.cpp` read a marketplace fixture that is not in this
+repository; without it they fail.
 
 For an LLVM source-coverage report, use a separate Clang build:
 
@@ -96,6 +118,10 @@ window offers tests and tools a few names of the frame's (`navigationStack`, `si
   its own over the title bar. These words use the window's own colours and font (kept in
   `main.qml`), not the frame's kit. Nothing is written, so a person who still had the classic
   look kept is told at the next start whose frame is built.
+- **Its size and frame.** The window is at least 960 px wide on every system; narrower, Settings
+  no longer fits beside its list of groups. On Windows its title bar and frame are dark whatever
+  the system is set to (`src/main.cpp`, with Qt 6.8 or newer). `tst_FirstWindow.qml` checks the
+  smallest width.
 
 The blur needs the graphics card; without one (the software renderer the tests use) the glass is
 a plain tint. On a Mac the frame runs under the title bar when Qt is 6.9 or newer.
@@ -141,6 +167,9 @@ and the one that is open on the right.
   `Select`, `Check`, `Segmented`, `NumberBox`) shows what the server says and never changes
   itself: it moves when the store's value does. The row (`SettingsRow`) shows a spinner when the
   answer is slow, "Saved" when it worked, and what went wrong with "Try again" when it did not.
+  When the words would have less than 180 px beside the control, the control goes under them,
+  and so do the spinner, "Saved" or the note when there is no room beside it. This holds for
+  every `SettingsRow` that is neither stacked nor pressable, in Settings and elsewhere.
   Anything hard to take back asks first (`page.confirm({...})`, a `ConfirmSheet`).
 - **A request that never answers.** The app's requests have no time limit of their own, so
   nothing on the screen may wait for one to end. A change gives up through its `Ask` (ten
@@ -1052,9 +1081,14 @@ fetched again.
 
 ## Run
 
+On a Mac the build makes an app bundle:
+
 ```
-./elixir-client
+open build/elixir-client.app
 ```
+
+On Windows, the built `elixir-client.exe` starts only where Windows can find the Qt and mpv DLLs
+(with their folders on `PATH`, for example); there is no deploy step or installer yet.
 
 ## macOS packaging (macdeployqt)
 
