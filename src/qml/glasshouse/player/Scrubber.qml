@@ -25,6 +25,8 @@ Item {
     property real target: -1
     property var timeWords: null
     property real labelBottom: NaN
+    property var previewTile: null
+    property real previewRightEdge: width
     signal released(real seconds)
     signal stepRequested(real seconds)
 
@@ -34,6 +36,7 @@ Item {
     readonly property real pointerSeconds: held ? secondsAt(tap.point.position.x)
                                          : hovering ? secondsAt(hover.point.position.x) : -1
     readonly property real shownSeconds: held ? pointerSeconds : target >= 0 ? target : position
+    readonly property real popupTop: preview.visible ? preview.y : label.visible ? label.y : 0
     readonly property bool thick: held || hovering || activeFocus
     readonly property real trackH: thick ? 6 : 4
 
@@ -121,6 +124,38 @@ Item {
             text: label.text
             font.pixelSize: Tokens.fsControl; font.weight: Font.DemiBold
             font.features: { "tnum": 1 }
+        }
+    }
+
+    Item {
+        id: preview
+        objectName: "scrubberPreview"
+        readonly property var tile: root.previewTile
+        readonly property real room: Math.max(0, Math.min(root.width, root.previewRightEdge))
+        readonly property real cropScale: tile ? width / tile.width : 0
+        width: Math.min(160, room)
+        height: tile ? Math.round(tile.height * cropScale) : 0
+        x: Math.max(0, Math.min(room - width, label.cx - width / 2))
+        y: label.y - height - 6
+        visible: label.visible && room >= 72 && tile !== null && sprite.status === Image.Ready
+        clip: true
+
+        Image {
+            id: sprite
+            objectName: "scrubberPreviewSprite"
+            x: preview.tile ? -preview.tile.x * preview.cropScale : 0
+            y: preview.tile ? -preview.tile.y * preview.cropScale : 0
+            width: preview.tile ? preview.tile.pageWidth * preview.cropScale : 0
+            height: preview.tile ? preview.tile.pageHeight * preview.cropScale : 0
+            source: label.visible && preview.tile && preview.room >= 72 ? preview.tile.url : ""
+            fillMode: Image.Stretch
+            cache: false
+            asynchronous: true
+        }
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            border.color: Qt.rgba(1, 1, 1, 0.30)
         }
     }
 

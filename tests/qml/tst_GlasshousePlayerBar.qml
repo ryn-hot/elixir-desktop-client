@@ -249,6 +249,41 @@ TestCase {
         compare(released.signalArguments[1][0], 400)
     }
 
+    function test_the_preview_crops_the_sprite_above_the_time_and_leaves_seeking_alone() {
+        var spriteUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="
+        var scrubber = make(scrubberComponent, { previewRightEdge: 250 })
+        var preview = named(scrubber, "scrubberPreview")
+        var label = named(scrubber, "scrubberLabel")
+        var released = spy(scrubber, "released")
+        var pointer = scrubber.width - 15
+
+        mouseMove(scrubber, pointer, 16)
+        tryCompare(label, "visible", true)
+        compare(preview.visible, false)
+        compare(scrubber.popupTop, label.y)
+        scrubber.previewTile = { x: 160, y: 0, width: 160, height: 90,
+                                 pageWidth: 320, pageHeight: 90, url: spriteUrl }
+        tryCompare(preview, "visible", true)
+        compare(preview.width, 160)
+        compare(preview.height, 90)
+        compare(preview.x + preview.width, 250)
+        verify(preview.y + preview.height < label.y)
+        compare(scrubber.popupTop, preview.y)
+        var area = box(preview)
+        var color = grabImage(host).pixel(Math.round(area.x + 120), Math.round(area.y + 40))
+        verify(color.b > 0.75 && color.r < 0.25, "the right, blue tile is selected")
+        compare(released.count, 0)
+
+        mousePress(scrubber, pointer, 16)
+        mouseMove(scrubber, 220, 16)
+        compare(released.count, 0)
+        mouseRelease(scrubber, 220, 16)
+        compare(released.count, 1)
+        mouseMove(host, 5, 5)
+        tryCompare(preview, "visible", false)
+        compare(scrubber.popupTop, 0)
+    }
+
     function test_with_no_length_it_is_empty_and_takes_no_press() {
         var scrubber = make(scrubberComponent, { duration: 0, position: 0 })
         var released = spy(scrubber, "released")

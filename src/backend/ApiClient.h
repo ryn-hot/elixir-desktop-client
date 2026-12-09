@@ -303,7 +303,23 @@ public:
     Q_INVOKABLE void retryLastPlayback();
     Q_INVOKABLE void retryLastPlaybackFrom(double seconds);
     Q_INVOKABLE void retryLastPlaybackWithLowerQuality(double seconds, int maxBitrateBps);
-    Q_INVOKABLE void seekPlayback(const QString &sessionId, double seconds);
+    Q_INVOKABLE void seekPlayback(const QString &sessionId, double seconds, bool prepareBitmap = false);
+    Q_INVOKABLE void preparePlaybackBitmapSeek(const QString &sessionId, double seconds);
+    Q_INVOKABLE void requestPlaybackSubtitleTracks(const QString &sessionId);
+    Q_INVOKABLE void requestPlaybackTimeline(const QString &sessionId);
+    Q_INVOKABLE void requestPlaybackTimelinePage(
+        const QString &sessionId, const QString &revision, const QString &page);
+    Q_INVOKABLE void searchPlaybackSubtitles(const QString &sessionId, const QString &language);
+    Q_INVOKABLE void downloadPlaybackSubtitle(const QString &sessionId, const QString &resultId);
+    Q_INVOKABLE void startPlaybackSubtitleTiming(
+        const QString &sessionId, const QString &trackId, const QString &mediaRevision,
+        int audioStreamIndex = -1);
+    Q_INVOKABLE void requestPlaybackSubtitleTiming(const QString &sessionId, const QString &jobId);
+    Q_INVOKABLE void cancelPlaybackSubtitleTiming(const QString &sessionId, const QString &jobId);
+    Q_INVOKABLE void applyPlaybackSubtitleTiming(const QString &sessionId, const QString &jobId);
+    Q_INVOKABLE void selectPlaybackSubtitle(
+        const QString &sessionId, const QString &trackId, const QString &mediaRevision,
+        double position, bool paused, int audioStreamIndex = -1, bool prepareBitmap = false);
     Q_INVOKABLE void pollSession(const QString &sessionId);
     Q_INVOKABLE void heartbeatSession(const QString &sessionId);
     Q_INVOKABLE void reportPlaybackProgress(
@@ -711,10 +727,15 @@ signals:
     // (on one line; empty when the episode has none).
     void episodeNamesReceived(const QString &seasonId, const QVariantList &episodes);
     void playbackStarted(const QVariantMap &info);
+    void playbackExtrasReceived(
+        const QString &sessionId, const QString &operation, const QVariantMap &data);
+    void playbackExtrasFailed(
+        const QString &sessionId, const QString &operation, const QString &message);
     void playbackFailed(const QVariantMap &error);
     void sessionPolled(const QVariantMap &info);
     void seekCompleted(const QString &sessionId, double positionSeconds);
     void seekFailed(const QString &sessionId, const QString &error, double seconds);
+    void bitmapSeekPreparationRequired(const QString &sessionId, double seconds);
     void scanCompleted();
     void reviewQueueReceived(const QVariantList &items);
     void reviewDetailReceived(const QVariantMap &detail);
@@ -760,6 +781,8 @@ private:
         // two requests of a renewal of the kept sign-in have one, and the store's removal of an
         // add-on.
         int timeLimitMs = 0;
+        qint64 maxResponseBytes = 0;
+        bool acceptTimelineJpeg = false;
     };
 
     QString normalizeBaseUrl(const QString &value) const;
@@ -859,6 +882,10 @@ private:
         const QString &message);
     void applyCurrentPlaybackContext(QJsonObject &body) const;
     void sendPlaybackRequest(const QJsonObject &body);
+    void sendPlaybackExtra(
+        const QString &sessionId, const QString &operation, const QString &method,
+        const QString &suffix, const QJsonObject &body = {},
+        const QVariantMap &context = {}, bool jpeg = false);
     // Seek, heartbeat and progress: a 401 that outlives a renewed sign-in is playbackSessionGone.
     void sendPlaybackSessionRequest(
         const QString &sessionId,
@@ -866,7 +893,8 @@ private:
         const QJsonObject &body,
         const SuccessHandler &onSuccess,
         const ErrorHandler &onError = ErrorHandler(),
-        bool allowNonJson = false);
+        bool allowNonJson = false,
+        const std::function<void(const QVariantMap &)> &onErrorDetail = {});
 
     QNetworkAccessManager m_manager;
     QString m_baseUrl;

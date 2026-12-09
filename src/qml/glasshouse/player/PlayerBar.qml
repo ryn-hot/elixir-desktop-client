@@ -41,6 +41,8 @@ Item {
     property string clockText: ""
     property var timeWords: null
     property bool controlsShown: true
+    property var previewTile: null
+    property real previewRightEdge: width
     signal playPauseRequested()
     signal seekRequested(real seconds)
     signal stepRequested(real seconds)
@@ -50,6 +52,8 @@ Item {
     signal fullScreenRequested()
 
     readonly property bool held: scrubber.held
+    readonly property real previewSeconds: scrubber.pointerSeconds
+    readonly property real scrubberPopupTop: Math.min(0, scrubber.y + scrubber.popupTop)
     readonly property bool resting: barHover.hovered || volumeControl.open
     readonly property real tracksX: tracks.visible ? right.x + tracks.x + lower.x : -1
     readonly property Item tracksButton: tracks
@@ -93,6 +97,8 @@ Item {
         x: Tokens.s4; y: Tokens.s3; width: parent.width - Tokens.s4 * 2
         position: root.position; duration: root.duration; target: root.target
         timeWords: root.timeWords
+        previewTile: root.previewTile
+        previewRightEdge: root.previewRightEdge - x
         labelBottom: -Tokens.s3 - 8            // 8 above the bar's top edge
         onReleased: function(seconds) { root.seekRequested(seconds) }
         onStepRequested: function(seconds) { root.stepRequested(seconds) }

@@ -360,6 +360,11 @@ usual keys
 picture to pause and a double click for full screen, the volume kept on this computer, the
 pointer hidden with the controls, and a sign when the picture stalls.
 
+With a capable server, **Audio and subtitles** offers subtitle search and download and a
+timing correction preview with **Restore original**. The track menu keeps the current stream
+available while the server prepares a bitmap subtitle switch. The scrubber can show a preview
+frame above its timestamp and seeks when the viewer releases the control.
+
 - **The files.** `PlayerPage` puts the parts together and decides what shows when.
   `PlayerCore` is the logic, not visual. `PlayerText` makes every word, and the rows of
   "Technical details". `NowPlaying` finds the title: the server's answer to "play" names none, so

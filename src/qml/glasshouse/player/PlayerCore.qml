@@ -311,9 +311,17 @@ Item {
     property int lastSubtitleTrackCount: 0
     property string lastTrackDumpSignature: ""
     property string preferredAudioLabel: ""
+    property bool userSelectedAudio: false
     property int pendingSubtitleSid: -1
     property int subtitleSwitchAttempts: 0
     property bool userSelectedSubtitle: false
+    property bool replacementFileLoaded: false
+    property bool timelinePreviewsAvailable: false
+    property int subtitleControlsMargin: 0
+    property int savedPlainSubtitleMargin: -1
+    property int appliedPlainSubtitleMargin: -1
+    onTimelinePreviewsAvailableChanged: updatePlainSubtitleMargin()
+    onSubtitleControlsMarginChanged: updatePlainSubtitleMargin()
     property bool subtitleReloadPending: false
     property bool videoSelectionRepairRequested: false
 
@@ -339,7 +347,17 @@ Item {
     // place wanted is kept (O1, and after the limit); after a seek on a film the player
     // seeks itself, the place asked for until the clock is within 1.5 s of it or shownTargetMs
     // has passed, so that the scrubber does not jump back for a read.
-    readonly property double shownTarget: busy === "seeking" || wantedTarget >= 0 ? busyTarget : askedTarget
+    readonly property double shownTarget: bitmapSeekPreparing ? bitmapSeekTarget
+        : busy === "seeking" || wantedTarget >= 0 ? busyTarget : askedTarget
+    readonly property bool bitmapSeekPreparing: bitmapSeekTarget >= 0
+    property bool bitmapSeekWaiting: false
+    property bool bitmapTrackReady: false
+    property double bitmapSeekTarget: -1
+    property double bitmapSeekRequestedTarget: -1
+    property int bitmapSeekRevision: 0
+    property double bitmapCommitTarget: -1
+    property bool bitmapCommitPaused: false
+    property int bitmapCommitRevision: 0
     property bool stalled: false            // the picture stood still for two reads while it should play
     property bool noAnswer: false           // a busy state ran into the limit
     property string noAnswerOf: ""          // which one
@@ -529,7 +547,92 @@ Item {
         return matchIndex
     }
 
+    function exactSubtitleSid() {
+        const id = String(playerController.exactSubtitleId || "")
+        if (id === "off") return "no"
+        const external = String(playerController.subtitleUrl || "")
+        const tracks = mpv.getProperty("track-list") || []
+        for (const track of tracks) {
+            if (track.type !== "sub") continue
+            if (external && track.external && track["external-filename"] === external) return Number(track.id)
+            if (!external && playerController.serverSeekRequired
+                    && playerController.exactSubtitleAction === "convert_text_to_webvtt") return Number(track.id)
+            if (!external && !track.external && !playerController.serverSeekRequired
+                    && id === "embedded:" + track["ff-index"]) return Number(track.id)
+        }
+        return null
+    }
+
+    // mpv scales text margins to 720 pixels. Keep native positions for styled and bitmap
+    // tracks, and restore the viewer's own margin once the controls are gone.
+    function restorePlainSubtitleMargin() {
+        if (savedPlainSubtitleMargin < 0) return
+        if (mpv && appliedPlainSubtitleMargin !== savedPlainSubtitleMargin)
+            mpv.setPropertyAsync("sub-margin-y", savedPlainSubtitleMargin)
+        savedPlainSubtitleMargin = -1
+        appliedPlainSubtitleMargin = -1
+    }
+
+    function updatePlainSubtitleMargin(trackId) {
+        const exact = String(playerController.exactSubtitleId || "")
+        if (!mpv || typeof mpv.getProperty !== "function" || subtitleControlsMargin <= 0
+                || (!timelinePreviewsAvailable && (exact === "" || exact === "off"))) {
+            restorePlainSubtitleMargin()
+            return
+        }
+        const sid = trackId === undefined ? String(mpv.getProperty("sid")) : String(trackId)
+        const selected = (mpv.getProperty("track-list") || []).find(track => track.type === "sub"
+            && (String(track.id) === sid || sid === "auto" && track.selected === true))
+        const codec = String(selected && selected.codec || "").toLowerCase()
+        if (!["subrip", "srt", "webvtt", "mov_text", "tx3g"].includes(codec)
+                || (!timelinePreviewsAvailable && exactSubtitleSid() !== Number(selected.id))) {
+            restorePlainSubtitleMargin()
+            return
+        }
+        if (savedPlainSubtitleMargin < 0) {
+            const margin = mpv.getProperty("sub-margin-y")
+            if (margin === null || margin === undefined || !Number.isFinite(Number(margin))) return
+            savedPlainSubtitleMargin = Number(margin)
+            appliedPlainSubtitleMargin = savedPlainSubtitleMargin
+        }
+        const target = Math.max(savedPlainSubtitleMargin, subtitleControlsMargin)
+        if (target !== appliedPlainSubtitleMargin) {
+            mpv.setPropertyAsync("sub-margin-y", target)
+            appliedPlainSubtitleMargin = target
+        }
+    }
+
+    function exactNativeAudioId() {
+        const index = playerController.replacementAudioStream
+        if (!Number.isInteger(index) || index < 0 || playerController.mode !== "direct_play" || userSelectedAudio)
+            return null
+        const track = (mpv.getProperty("track-list") || []).find(track =>
+            track.type === "audio" && track["ff-index"] === index)
+        return track ? track.id : null
+    }
+
+    function replacementSubtitleReady() {
+        if (!replacementFileLoaded) return false
+        const audio = exactNativeAudioId()
+        if (audio !== null && String(mpv.getProperty("aid")) !== String(audio)) return false
+        const action = playerController.exactSubtitleAction
+        if (action === "burn_in") return true
+        const expected = exactSubtitleSid()
+        if (expected === null) return false
+        const current = mpv.getProperty("sid")
+        return (expected === "no" && current === false || String(current) === String(expected))
+            && (expected === "no" || mpv.getProperty("sub-visibility") === true)
+    }
+
     function applySubtitlePreference(selectedIndex) {
+        if ((playerController.exactSubtitleId || playerController.subtitleUrl) && !userSelectedSubtitle) {
+            const expected = exactSubtitleSid()
+            if (expected !== null) {
+                root.subtitleIndex = expected === "no" ? 0 : selectedIndex
+                applySubtitleSid(expected, "exact-track")
+            }
+            return
+        }
         var mode = sessionManager.subtitleMode || "default"
         if (mode === "off") {
             root.subtitleIndex = 0
@@ -583,6 +686,7 @@ Item {
     function applySubtitleSid(targetSid, reason) {
         var target = targetSid
         var current = mpv.getProperty("sid")
+        updatePlainSubtitleMargin(target)
         if (target === "no") {
             mpv.setPropertyAsync("sid", "no")
             mpv.setPropertyAsync("sub-visibility", false)
@@ -644,6 +748,7 @@ Item {
     }
 
     function resetTrackState() {
+        restorePlainSubtitleMargin()
         lastTrackCount = -1
         lastAudioTrackCount = 0
         lastSubtitleTrackCount = 0
@@ -686,6 +791,7 @@ Item {
         }
         applyHeaders()
         resetTrackState()
+        replacementFileLoaded = false
         mpv.setPropertyAsync("vid", "auto")
         // The end of a film: the last picture stays there, and mpv can say it reached it. mpv
         // would also pause there, and stay paused after a seek back; that pause is nobody's.
@@ -703,8 +809,17 @@ Item {
         }
         mpv.setPropertyAsync("volume", volume)
         mpv.setPropertyAsync("mute", muted)
-        mpv.commandAsync(["loadfile", playerController.streamUrl, "replace"])
-        mpv.setPropertyAsync("pause", false)
+        const load = ["loadfile", playerController.streamUrl, "replace"]
+        const delivery = playerController.delivery
+        if (playerController.exactSubtitleId && playerController.exactSubtitleAction === "convert_text_to_webvtt"
+                && (delivery === "hls_mpegts" || delivery === "hls_adaptive_mpegts")) {
+            // Older libavformat can skip an active WebVTT cue while probing the TS frame rate.
+            load.push("-1", "demuxer-lavf-o-add=fpsprobesize=0")
+        }
+        mpv.commandAsync(load)
+        mpv.setPropertyAsync("pause", (playerController.subtitleReplacementPending === true
+                                      || playerController.subtitleRestoreStart >= 0)
+                                      && playerController.paused)
         trackRefreshTimer.interval = mpv.hlsDelivery ? firstTracksHlsMs : firstTracksMs
         trackRefreshTimer.restart()
         showControls()
@@ -829,7 +944,16 @@ Item {
         root.subtitleIndex = Math.min(subtitleIndex, subtitleTracks.count - 1)
         trackChoiceNow = subtitleTracks.count > 1 || audioTracks.count > 2
 
-        if (preferredAudioLabel !== "") {
+        const exactAudio = exactNativeAudioId()
+        if (exactAudio !== null) {
+            for (let i = 1; i < audioTracks.count; ++i) {
+                if (audioTracks.get(i).trackId === String(exactAudio)) {
+                    root.audioIndex = i
+                    break
+                }
+            }
+            if (String(mpv.getProperty("aid")) !== String(exactAudio)) mpv.setPropertyAsync("aid", exactAudio)
+        } else if (preferredAudioLabel !== "") {
             for (var prefAudioIndex = 1; prefAudioIndex < audioTracks.count; prefAudioIndex++) {
                 if (audioTracks.get(prefAudioIndex).label === preferredAudioLabel) {
                     root.audioIndex = prefAudioIndex
@@ -838,6 +962,7 @@ Item {
                 }
             }
         }
+        updatePlainSubtitleMargin()
         applySubtitlePreference(subtitleIndex)
 
         lastAudioTrackCount = nextAudio.length
@@ -855,6 +980,7 @@ Item {
         if (index < 0 || index >= audioTracks.count) {
             return
         }
+        userSelectedAudio = true
         root.audioIndex = index
         var entry = audioTracks.get(index)
         if (entry.trackId === "auto") {
@@ -891,7 +1017,7 @@ Item {
 
     // The slider's release (PlayerView.qml 1516-1527). A seek on a stream the server restarts
     // makes the page busy until the server has answered and the picture moves again.
-    function seekTo(seconds) {
+    function seekTo(seconds, bitmapPrepared) {
         if (finished || serverDone) {
             return
         }
@@ -919,12 +1045,30 @@ Item {
                 keepWanted(value, false)
                 return
             }
+            const bitmapSeek = value > 0 && playerController.bitmapSeekPreparation === true
+                && typeof apiClient.preparePlaybackBitmapSeek === "function"
+                && typeof playerController.seekPreparedBitmap === "function"
+            const usePrepared = bitmapSeek && (bitmapPrepared === true || bitmapTrackReady)
+            if (bitmapSeek && !usePrepared) {
+                bitmapSeekTarget = value
+                bitmapSeekRevision = playerController.seekRevision()
+                requestBitmapSeekPreparation()
+                return
+            }
+            cancelBitmapSeek()
             resumeReached = true
             resumeTimer.stop()
+            bitmapCommitTarget = usePrepared ? value : -1
+            bitmapCommitPaused = playerController.paused
             beginSeeking(value)
             // A refusal can arrive inside this call; onSeekFailed then ends "seeking" at once,
             // which is why the target is set first.
-            playerController.seek(value)
+            if (usePrepared) {
+                playerController.seekPreparedBitmap(value)
+                bitmapCommitRevision = playerController.seekRevision()
+            } else {
+                playerController.seek(value)
+            }
             followLogicsTarget()
         } else {
             resumeReached = true
@@ -941,6 +1085,53 @@ Item {
             shownTargetTimer.restart()
         }
         noteLogicReset(hadSession)
+    }
+
+    function cancelBitmapSeek() {
+        bitmapSeekTarget = -1
+        bitmapSeekWaiting = false
+        bitmapSeekRetry.stop()
+    }
+
+    function requestBitmapSeekPreparation() {
+        if (!bitmapSeekPreparing || bitmapSeekRequestedTarget >= 0) return
+        if (!playerController.active || finished || serverDone || opening()
+                || bitmapSeekRevision !== playerController.seekRevision()) {
+            cancelBitmapSeek()
+            return
+        }
+        bitmapSeekRequestedTarget = bitmapSeekTarget
+        apiClient.preparePlaybackBitmapSeek(playerController.sessionId, bitmapSeekRequestedTarget)
+    }
+
+    function bitmapSeekPreparationAnswered(data) {
+        const requested = bitmapSeekRequestedTarget
+        bitmapSeekRequestedTarget = -1
+        if (!bitmapSeekPreparing || requested < 0) return
+        if (!playerController.active || finished || serverDone || opening()
+                || bitmapSeekRevision !== playerController.seekRevision()) {
+            cancelBitmapSeek()
+            return
+        }
+        if (!sameSeconds(requested, bitmapSeekTarget)) {
+            requestBitmapSeekPreparation()
+            return
+        }
+        if (data && data.status === "preparing_bitmap") {
+            bitmapSeekWaiting = true
+            bitmapSeekRetry.interval = Math.max(500, Math.min(5000, Number(data.retry_after_ms) || 1000))
+            bitmapSeekRetry.restart()
+            return
+        }
+        const target = bitmapSeekTarget
+        cancelBitmapSeek()
+        if (data && data.ready === true) {
+            bitmapTrackReady = true
+            seekTo(target, true)
+        } else {
+            refusedSeekTarget = target
+            seekNoticeTimer.restart()
+        }
     }
 
     // The Play/Pause button (PlayerView.qml 1536-1540). Not offered while the page is busy with
@@ -1522,13 +1713,15 @@ Item {
     // itself, else nowhere (a stream the server restarts already begins at its place).
     function startFor() {
         if (playerController.serverSeekRequired) {
-            return 0
+            return playerController.subtitleRestoreStart >= 0
+                ? playerController.subtitleRestoreStart : 0
         }
         var place = playerController.position
         return isFinite(place) && place > 0 ? place : 0
     }
     function waitingForStart() {
-        return !resumeReached && resumeStart > 0 && !playerController.serverSeekRequired
+        return !resumeReached && resumeStart > 0 && (!playerController.serverSeekRequired
+            || (playerController.subtitleReplacementPending === true || playerController.subtitleRestoreStart >= 0))
     }
     // O1: the page waits for the picture of a load.
     function opening() {
@@ -1537,9 +1730,15 @@ Item {
     // O1: a load's picture is there, and the busy state it brought ends. A place the person
     // wanted meanwhile goes now by the ordinary road, as if pressed now. Returns whether one went.
     function pictureThere() {
+        if (playerController.subtitleReplacementPending === true && !replacementSubtitleReady()) return false
         var place = wantedTarget
         var asSkip = wantedSkip
         endBusy()
+        if ((playerController.subtitleReplacementPending === true
+                || playerController.subtitleRestoreStart >= 0)
+                && typeof playerController.confirmSubtitleReplacement === "function") {
+            playerController.confirmSubtitleReplacement()
+        }
         // K-D: a place where the clock already is asks for nothing.
         if (place < 0 || nearClock(place)) {
             return false
@@ -1976,6 +2175,10 @@ Item {
             if (root.busy === "" || root.personPaused()) {
                 return
             }
+            if (playerController.subtitleReplacementPending === true
+                    && playerController.restoreSubtitleReplacement()) {
+                return
+            }
             var kind = root.busy
             var place = root.wantedTarget
             var asSkip = root.wantedSkip
@@ -2032,6 +2235,10 @@ Item {
         repeat: false
         onTriggered: root.refusedSeekTarget = -1
     }
+    readonly property Timer bitmapSeekRetry: Timer {
+        interval: 1000
+        onTriggered: root.requestBitmapSeekPreparation()
+    }
     // How long the scrubber waits for mpv to reach a place the player seeks itself.
     readonly property Timer shownTargetTimer: Timer {
         interval: root.shownTargetMs
@@ -2056,8 +2263,31 @@ Item {
         function onSessionPolled(info) {
             playerController.applySessionPoll(info)
         }
+        function onPlaybackExtrasReceived(sessionId, operation, data) {
+            if (operation === "bitmap-seek-preparation" && sessionId === playerController.sessionId
+                    && root.bitmapSeekRequestedTarget >= 0
+                    && root.sameSeconds(Number(data.position_seconds), root.bitmapSeekRequestedTarget))
+                root.bitmapSeekPreparationAnswered(data)
+        }
+        function onPlaybackExtrasFailed(sessionId, operation, message) {
+            if (operation === "bitmap-seek-preparation" && sessionId === playerController.sessionId)
+                root.bitmapSeekPreparationAnswered(null)
+        }
+        function onBitmapSeekPreparationRequired(sessionId, seconds) {
+            if (sessionId !== playerController.sessionId || root.bitmapSeekPreparing || root.finished || root.serverDone
+                    || !root.sameSeconds(seconds, root.bitmapCommitTarget)
+                    || playerController.seekRevision() !== root.bitmapCommitRevision) return
+            root.bitmapCommitTarget = -1
+            root.bitmapTrackReady = false
+            root.clearRefusedSeek()
+            root.mpv.setPropertyAsync("pause", root.bitmapCommitPaused)
+            playerController.setPaused(root.bitmapCommitPaused)
+            root.seekTo(seconds)
+        }
         // The seek the page is busy with has been answered: it ends when the picture moves.
         function onSeekCompleted(sessionId, seconds) {
+            if (sessionId === playerController.sessionId && root.sameSeconds(seconds, root.bitmapCommitTarget))
+                root.bitmapCommitTarget = -1
             root.reviveHungSeek(sessionId, seconds)
             if (root.busy === "seeking" && sessionId === playerController.sessionId
                     && root.sameSeconds(seconds, root.seekTarget)) {
@@ -2115,9 +2345,35 @@ Item {
         }
     }
 
+    Timer {
+        interval: 15000
+        running: playerController.subtitleReplacementPending === true
+        onTriggered: playerController.restoreSubtitleReplacement()
+    }
+
+    Connections {
+        target: root.mpv
+        ignoreUnknownSignals: true
+        function onVodFileLoaded() {
+            if (!root.mpv || root.loadedSession !== playerController.sessionId
+                    || String(root.mpv.getProperty("path")) !== playerController.streamUrl) return
+            root.replacementFileLoaded = true
+            if (playerController.subtitleUrl) {
+                root.mpv.setPropertyAsync("sub-visibility", true)
+                root.mpv.commandAsync(["sub-add", playerController.subtitleUrl, "select"])
+            }
+            root.refreshTracks()
+        }
+    }
+
     Connections {
         target: playerController
         function onSessionIdChanged() {
+            root.cancelBitmapSeek()
+            root.bitmapSeekRequestedTarget = -1
+            root.bitmapCommitTarget = -1
+            root.bitmapTrackReady = false
+            root.userSelectedAudio = false
             // The page's own subtitle restart keeps the person's choice.
             if (!root.subtitleRestarting) {
                 root.userSelectedSubtitle = false
@@ -2170,6 +2426,11 @@ Item {
         }
         function onSessionStateChanged() {
             if (playerController.sessionState === "ended" || playerController.sessionState === "error") {
+                if (playerController.subtitleReplacementPending === true
+                        && playerController.restoreSubtitleReplacement()) {
+                    Qt.callLater(root.loadAfterUrlChange)
+                    return
+                }
                 if (root.mpv) {
                     root.mpv.commandAsync(["stop"])
                 }

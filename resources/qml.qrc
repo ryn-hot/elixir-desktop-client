@@ -197,6 +197,7 @@
         <file alias="glasshouse/player/Scrubber.qml">../src/qml/glasshouse/player/Scrubber.qml</file>
         <file alias="glasshouse/player/SeekNotice.qml">../src/qml/glasshouse/player/SeekNotice.qml</file>
         <file alias="glasshouse/player/SkipButton.qml">../src/qml/glasshouse/player/SkipButton.qml</file>
+        <file alias="glasshouse/player/SubtitleTools.qml">../src/qml/glasshouse/player/SubtitleTools.qml</file>
         <file alias="glasshouse/player/StatePanel.qml">../src/qml/glasshouse/player/StatePanel.qml</file>
         <file alias="glasshouse/player/TechPanel.qml">../src/qml/glasshouse/player/TechPanel.qml</file>
         <file alias="glasshouse/player/TrackMenu.qml">../src/qml/glasshouse/player/TrackMenu.qml</file>

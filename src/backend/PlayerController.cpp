@@ -16,6 +16,7 @@
 #include <QRegularExpression>
 #include <QMetaType>
 #include <cmath>
+#include <utility>
 #include <QtGlobal>
 
 namespace {
@@ -599,6 +600,10 @@ int PlayerController::upNextCountdownRemaining() const {
 }
 
 void PlayerController::beginPlayback(const QVariantMap &info) {
+    if (!m_beginningSubtitleReplacement) {
+        confirmSubtitleReplacement();
+    }
+    m_lastPlaybackInfo = info;
     m_autoSkipWaitsForFedTime = true;
     // A new playback gives the server a fresh try at every skip it refused, and at every skip of
     // the playback before whose seek was never answered.
@@ -608,12 +613,28 @@ void PlayerController::beginPlayback(const QVariantMap &info) {
     m_pendingAutomaticUpNextPlayback = false;
     if (automaticUpNextStart) {
         m_autoplayConsecutiveCount += 1;
-    } else {
+    } else if (!m_beginningSubtitleReplacement) {
         m_autoplayConsecutiveCount = 0;
     }
 
     const QString baseUrl = m_apiClient ? m_apiClient->baseUrl() : QString();
     const QString path = info.value("stream_url").toString();
+    const QUrl subtitlePath(info.value("subtitle_url").toString());
+    const QString subtitleRoute = subtitlePath.path();
+    m_subtitleUrl.clear();
+    m_exactSubtitleId = info.value(QStringLiteral("selected_id")).toString();
+    const auto plan = info.value(QStringLiteral("playback_plan")).toMap();
+    m_exactSubtitleAction = plan.value(QStringLiteral("subtitle_action")).toString();
+    bool hasAudio = false;
+    const int plannedAudio = plan.value(QStringLiteral("selected_audio_track")).toInt(&hasAudio);
+    m_replacementAudioStream = m_beginningSubtitleReplacement && hasAudio ? plannedAudio : -1;
+    if (!baseUrl.isEmpty() && subtitlePath.isRelative() && subtitlePath.authority().isEmpty()
+        && (subtitleRoute.startsWith(QStringLiteral("/stream/subtitle/"))
+            || (subtitleRoute.startsWith(QStringLiteral("/api/v1/sessions/"))
+                && subtitleRoute.contains(QStringLiteral("/subtitle-files/"))))) {
+        m_subtitleUrl = QUrl(baseUrl).resolved(subtitlePath).toString();
+    }
+    emit subtitleReplacementChanged();
     qInfo() << "Playback start"
             << "session" << info.value("session_id").toString()
             << "mode" << info.value("mode").toString()
@@ -626,15 +647,22 @@ void PlayerController::beginPlayback(const QVariantMap &info) {
     setSessionError(QString());
     setLastStructuredError(QVariantMap());
     setDuration(info.value("duration_seconds").toDouble());
-    setSeekOffsetInternal(info.value("logical_start_seconds").toDouble());
+    const QString initialPosition = info.contains(QStringLiteral("replaces_session_id"))
+        ? QStringLiteral("logical_position_seconds") : QStringLiteral("logical_start_seconds");
+    setSeekOffsetInternal(info.value(initialPosition).toDouble());
     setServerSeekRequired(info.value("server_seek_required").toBool());
-    setPlaybackState(mapFromKeys(info, {"playback_state", "playbackState"}));
+    const auto playbackState = mapFromKeys(info, {"playback_state", "playbackState"});
+    if (!m_beginningSubtitleReplacement || !playbackState.isEmpty()) {
+        setPlaybackState(playbackState);
+    }
     setPlaybackPreferences(mapFromKeys(info, {"playback_preferences", "playbackPreferences"}));
     setUpNext(mapFromKeys(info, {"up_next", "upNext"}));
     setMediaSegments(variantListValue(valueFromKeys(info, {"segments", "media_segments", "mediaSegments"})));
     updatePlaybackDiagnostics(info);
-    setLocalPositionInternal(0.0);
-    setPaused(false);
+    const double initialLocalPosition = m_beginningSubtitleReplacement && m_serverSeekRequired
+        ? std::max(0.0, m_subtitleRestoreStart) : 0.0;
+    setLocalPositionInternal(initialLocalPosition);
+    setPaused(m_beginningSubtitleReplacement && m_subtitleReplacementStartsPaused);
     setActive(true);
     // A new playback never inherits a seek, so these are cleared before the parts are looked at.
     m_seekInFlight = false;
@@ -663,7 +691,102 @@ void PlayerController::beginPlayback(const QVariantMap &info) {
     });
 }
 
+bool PlayerController::subtitleReplacementPending() const {
+    return !m_previousSubtitleSession.isEmpty();
+}
+
+QString PlayerController::subtitleUrl() const {
+    return m_subtitleUrl;
+}
+
+QString PlayerController::exactSubtitleId() const {
+    return m_exactSubtitleId;
+}
+
+double PlayerController::subtitleRestoreStart() const {
+    return m_subtitleRestoreStart;
+}
+
+bool PlayerController::beginSubtitleReplacement(const QString &currentSessionId, const QVariantMap &info,
+                                                double currentLocalPosition) {
+    const QString nextSession = info.value(QStringLiteral("session_id")).toString();
+    if (nextSession.isEmpty() || nextSession == currentSessionId
+        || info.value(QStringLiteral("replaces_session_id")).toString() != currentSessionId) {
+        return false;
+    }
+    if (!m_active || currentSessionId != m_sessionId || m_seekInFlight
+        || subtitleReplacementPending()
+        || info.value(QStringLiteral("media_file_id")).toString() != m_mediaFileId
+        || info.value(QStringLiteral("stream_url")).toString().isEmpty()) {
+        if (m_apiClient && nextSession != m_sessionId) {
+            m_apiClient->endSession(nextSession, -1.0, -1.0, QStringLiteral("subtitle_switch"));
+        }
+        return false;
+    }
+    m_previousSubtitleSession = currentSessionId;
+    m_previousSubtitleInfo = m_lastPlaybackInfo;
+    m_previousSubtitleInfo.insert(QStringLiteral("stream_url"), m_streamUrl);
+    m_previousSubtitleInfo.insert(QStringLiteral("subtitle_url"),
+                                  m_lastPlaybackInfo.value(QStringLiteral("subtitle_url")));
+    const bool hasSample = std::isfinite(currentLocalPosition) && currentLocalPosition >= 0.0;
+    const double currentPosition = hasSample
+        ? currentLocalPosition + (m_serverSeekRequired ? m_seekOffset : 0.0) : position();
+    const double priorStart = m_serverSeekRequired ? m_seekOffset : currentPosition;
+    m_previousSubtitleInfo.insert(QStringLiteral("logical_start_seconds"), priorStart);
+    m_previousSubtitleInfo.insert(QStringLiteral("logical_position_seconds"), priorStart);
+    m_previousSubtitleLocalTime = m_serverSeekRequired ? currentPosition - m_seekOffset : 0.0;
+    m_subtitleReplacementStartsPaused = m_paused;
+    QVariantMap replacement = info;
+    const double stagedAt = info.value(QStringLiteral("logical_position_seconds"),
+                                      info.value(QStringLiteral("logical_start_seconds"))).toDouble();
+    const double latestPosition = std::max(stagedAt, currentPosition);
+    if (info.value(QStringLiteral("server_seek_required")).toBool()) {
+        m_subtitleRestoreStart = latestPosition > stagedAt ? latestPosition - stagedAt : -1.0;
+    } else {
+        replacement.insert(QStringLiteral("logical_position_seconds"), latestPosition);
+    }
+    m_beginningSubtitleReplacement = true;
+    emit subtitleReplacementChanged();
+    beginPlayback(replacement);
+    m_beginningSubtitleReplacement = false;
+    return true;
+}
+
+void PlayerController::confirmSubtitleReplacement() {
+    const QString previous = std::exchange(m_previousSubtitleSession, QString());
+    m_previousSubtitleInfo.clear();
+    if (previous.isEmpty() && m_subtitleRestoreStart < 0) {
+        return;
+    }
+    m_subtitleRestoreStart = -1.0;
+    emit subtitleReplacementChanged();
+    if (m_apiClient && !previous.isEmpty()) {
+        m_apiClient->endSession(previous, -1.0, -1.0, QStringLiteral("subtitle_switch"));
+    }
+}
+
+bool PlayerController::restoreSubtitleReplacement() {
+    if (!subtitleReplacementPending() || m_previousSubtitleInfo.isEmpty()) {
+        return false;
+    }
+    const QString failed = m_sessionId;
+    const QVariantMap previous = std::exchange(m_previousSubtitleInfo, QVariantMap());
+    m_previousSubtitleSession.clear();
+    m_subtitleRestoreStart = m_previousSubtitleLocalTime;
+    m_beginningSubtitleReplacement = true;
+    emit subtitleReplacementChanged();
+    beginPlayback(previous);
+    m_beginningSubtitleReplacement = false;
+    if (m_apiClient && !failed.isEmpty()) {
+        m_apiClient->endSession(failed, -1.0, -1.0, QStringLiteral("subtitle_switch"));
+    }
+    return true;
+}
+
 void PlayerController::applyPlaybackFailure(const QVariantMap &error) {
+    if (restoreSubtitleReplacement()) {
+        return;
+    }
     const QVariantMap safeError = redactDiagnosticMap(error);
     const QVariantMap details = variantMapValue(safeError.value("details"));
     QString message = safeError.value("message").toString().trimmed();
@@ -723,6 +846,10 @@ void PlayerController::applySessionPoll(const QVariantMap &info) {
     }
 
     const QString state = info.value("state").toString();
+    if ((state == QStringLiteral("error") || state == QStringLiteral("ended"))
+        && restoreSubtitleReplacement()) {
+        return;
+    }
     if (!state.isEmpty()) {
         if (state != m_sessionState) {
             qInfo() << "Session state update" << state;
@@ -803,11 +930,16 @@ void PlayerController::seek(double seconds) {
     seekFor(seconds, false);
 }
 
+void PlayerController::seekPreparedBitmap(double seconds) {
+    seekFor(seconds, false, bitmapSeekPreparation());
+}
+
 // forSkip: the seek is a skip's own. Any other seek overtakes the skips out, even to the same place.
-void PlayerController::seekFor(double seconds, bool forSkip) {
+void PlayerController::seekFor(double seconds, bool forSkip, bool prepareBitmap) {
     if (!m_active || m_sessionId.isEmpty()) {
         return;
     }
+    ++m_seekRevision;
     // A seek ends the wait for a fed time; one that lands in a part that skips by itself skips on.
     m_autoSkipWaitsForFedTime = false;
     // An overtaken skip is no longer reported at the run's success, but it is kept until the run
@@ -828,7 +960,7 @@ void PlayerController::seekFor(double seconds, bool forSkip) {
                 {QStringLiteral("position_seconds"), seconds},
                 {QStringLiteral("server_seek_required"), true}
             });
-            m_apiClient->seekPlayback(m_sessionId, seconds);
+            m_apiClient->seekPlayback(m_sessionId, seconds, prepareBitmap);
             if (!m_seekInFlight) {      // refused before it was sent: the clock stays
                 return;
             }
@@ -1008,6 +1140,7 @@ void PlayerController::tickUpNextCountdown() {
 }
 
 void PlayerController::endSession() {
+    confirmSubtitleReplacement();
     if (!m_sessionId.isEmpty()) {
         appendAutomationEvent(QStringLiteral("session_end_requested"), {
             {QStringLiteral("session_id"), m_sessionId},
@@ -1038,6 +1171,13 @@ void PlayerController::recordAutomationEvent(const QString &event, const QVarian
 }
 
 void PlayerController::reset() {
+    confirmSubtitleReplacement();
+    m_lastPlaybackInfo.clear();
+    m_subtitleUrl.clear();
+    m_exactSubtitleId.clear();
+    m_exactSubtitleAction.clear();
+    m_replacementAudioStream = -1;
+    emit subtitleReplacementChanged();
     setActive(false);
     setSessionId(QString());
     setMode(QString());
@@ -1443,7 +1583,7 @@ void PlayerController::updateUpNextState() {
 }
 
 void PlayerController::maybeReportProgress(const QString &eventType, bool force) {
-    if (!m_apiClient || !m_active || m_sessionId.isEmpty()) {
+    if (!m_apiClient || !m_active || m_sessionId.isEmpty() || subtitleReplacementPending()) {
         return;
     }
     const double current = position();
@@ -1860,6 +2000,9 @@ void PlayerController::beginServerSeek() {
 // is asked about it any more; the id stays so that leaving still tells the server.
 void PlayerController::handlePlaybackSessionGone(const QString &sessionId) {
     if (sessionId.isEmpty() || sessionId != m_sessionId) {
+        return;
+    }
+    if (restoreSubtitleReplacement()) {
         return;
     }
     qWarning() << "Playback session gone" << sessionId;

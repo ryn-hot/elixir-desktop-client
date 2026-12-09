@@ -17,6 +17,8 @@ MpvItem::MpvItem(QQuickItem *parent) : MpvAbstractItem(parent) {
   connect(controller, &MpvController::fileLoaded, this, [this]() {
     if (m_liveProfileActive) {
       emit liveFileLoaded();
+    } else {
+      emit vodFileLoaded();
     }
   });
   connect(controller, &MpvController::endFile, this,

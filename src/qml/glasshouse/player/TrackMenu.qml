@@ -30,11 +30,14 @@ FocusScope {
     property int audioIndex: -1
     property int subtitleIndex: -1
     property bool showAudio: true
+    property bool showFind: false
+    property bool showSync: false
     property bool narrow: false
     property real maxHeight: 0
     signal audioChosen(int index)
     signal subtitleChosen(int index)
     signal closeRequested()
+    signal subtitleToolRequested(string tool)
 
     readonly property int rowH: 32
     readonly property int headH: 30
@@ -44,6 +47,13 @@ FocusScope {
     readonly property bool two: !narrow && showAudio
     readonly property int audioCount: showAudio && audioModel ? audioModel.count : 0
     readonly property int subtitleCount: subtitleModel ? subtitleModel.count : 0
+    readonly property var tools: {
+        var available = []
+        if (showFind) available.push({ key: "find", text: "Find subtitles", icon: "search" })
+        if (showSync) available.push({ key: "sync", text: "Sync subtitles", icon: "clock" })
+        return available
+    }
+    readonly property int toolsHeight: tools.length > 0 ? tools.length * rowH + gap : 0
 
     // The page rereads the tracks by emptying the lists and filling them again in one go. The
     // sizes follow the counts a moment later, so that the empty moment never shrinks the menu
@@ -61,8 +71,8 @@ FocusScope {
     readonly property bool limited: maxHeight > 0
     readonly property real audioFull: settledAudio * rowH
     readonly property real subtitleFull: settledSubtitles * rowH
-    readonly property real rowsRoom: two ? maxHeight - pad * 2 - headH
-                                         : maxHeight - pad * 2 - headH - (showAudio ? headH + gap : 0)
+    readonly property real rowsRoom: maxHeight - pad * 2 - headH - toolsHeight
+                                    - (!two && showAudio ? headH + gap : 0)
     readonly property real audioShown: {
         if (!showAudio) return 0
         if (!limited) return audioFull
@@ -78,20 +88,27 @@ FocusScope {
     }
 
     width: two ? colW * 2 + pad * 3 : colW + pad * 2
-    height: two ? pad * 2 + headH + Math.max(audioShown, subtitleShown)
-                : pad * 2 + (showAudio ? headH + audioShown + gap : 0) + headH + subtitleShown
+    height: pad * 2 + headH + toolsHeight + (two ? Math.max(audioShown, subtitleShown)
+            : (showAudio ? headH + audioShown + gap : 0) + subtitleShown)
 
     // ---- the keyboard's mark: one row of one list ----
     property string markList: "subtitle"
     property int markIndex: 0
     readonly property string markedList: markList === "audio" && audioCount > 0 ? "audio"
+                                       : markList === "tools" && tools.length > 0 ? "tools"
                                        : subtitleCount > 0 ? "subtitle"
-                                       : audioCount > 0 ? "audio" : ""
+                                       : audioCount > 0 ? "audio" : tools.length > 0 ? "tools" : ""
     readonly property int markedRow: {
-        var count = markedList === "audio" ? audioCount : markedList === "subtitle" ? subtitleCount : 0
+        var count = countFor(markedList)
         return count > 0 ? Math.max(0, Math.min(markIndex, count - 1)) : -1
     }
+    function countFor(list) {
+        if (list === "audio") return audioCount
+        if (list === "subtitle") return subtitleCount
+        return list === "tools" ? tools.length : 0
+    }
     function chosenIn(list) {
+        if (list === "tools") return 0
         return Math.max(0, list === "audio" ? audioIndex : subtitleIndex)
     }
     function markAt(list, index) {
@@ -105,18 +122,32 @@ FocusScope {
     }
     function moveWithin(by) {
         if (markedList === "") return
-        var count = markedList === "audio" ? audioCount : subtitleCount
-        moveTo(markedList, Math.max(0, Math.min(count - 1, markedRow + by)))
+        var count = countFor(markedList)
+        var next = markedRow + by
+        if (tools.length > 0 && next >= count && (markedList === "subtitle" || subtitleCount === 0 && markedList === "audio")) {
+            moveTo("tools", 0)
+        } else if (markedList === "tools" && next < 0 && (subtitleCount > 0 || audioCount > 0)) {
+            var list = subtitleCount > 0 ? "subtitle" : "audio"
+            moveTo(list, countFor(list) - 1)
+        } else {
+            moveTo(markedList, Math.max(0, Math.min(count - 1, next)))
+        }
     }
     function moveToList(list) {
         if (list === markedList || markedList === "") return
-        if ((list === "audio" ? audioCount : subtitleCount) <= 0) return
+        if (countFor(list) <= 0) return
         moveTo(list, chosenIn(list))
+    }
+    function tabToNext(by) {
+        var lists = ["audio", "subtitle", "tools"].filter(list => countFor(list) > 0)
+        if (lists.length < 2) return
+        moveToList(lists[(lists.indexOf(markedList) + lists.length + by) % lists.length])
     }
     function chooseMarked() {
         if (markedRow < 0) return
         if (markedList === "audio") audioChosen(markedRow)
-        else subtitleChosen(markedRow)
+        else if (markedList === "subtitle") subtitleChosen(markedRow)
+        else subtitleToolRequested(tools[markedRow].key)
     }
     function reveal() {
         var list = markedList === "audio" ? audioList : markedList === "subtitle" ? subtitleList : null
@@ -139,8 +170,8 @@ FocusScope {
         case Qt.Key_Down: root.moveWithin(1); break
         case Qt.Key_Left: root.moveToList("audio"); break
         case Qt.Key_Right: root.moveToList("subtitle"); break
-        case Qt.Key_Tab:
-        case Qt.Key_Backtab: root.moveToList(root.markedList === "audio" ? "subtitle" : "audio"); break
+        case Qt.Key_Tab: root.tabToNext(event.modifiers & Qt.ShiftModifier ? -1 : 1); break
+        case Qt.Key_Backtab: root.tabToNext(-1); break
         case Qt.Key_Return:
         case Qt.Key_Enter:
         case Qt.Key_Space: root.chooseMarked(); break
@@ -153,7 +184,8 @@ FocusScope {
     // on the chosen row.
     Component.onCompleted: {
         settleRows()
-        var first = subtitleCount > 1 || (subtitleCount > 0 && audioCount <= 0) ? "subtitle" : "audio"
+        var first = subtitleCount > 1 || (subtitleCount > 0 && audioCount <= 0) ? "subtitle"
+                   : audioCount > 0 ? "audio" : "tools"
         markAt(first, chosenIn(first))
         forceActiveFocus()
         reveal()
@@ -168,13 +200,14 @@ FocusScope {
         property string list: ""
         property int at: -1
         property string words: ""
+        property string icon: ""
         property bool chosen: false
         signal chosenNow()
         readonly property bool hot: root.markedList === list && root.markedRow === at
         height: root.rowH
         Accessible.role: Accessible.MenuItem
         Accessible.name: words
-        Accessible.checkable: true
+        Accessible.checkable: list !== "tools"
         Accessible.checked: chosen
         Accessible.onPressAction: chosenNow()
         Rectangle {
@@ -185,8 +218,8 @@ FocusScope {
         Icon {
             objectName: "trackTick"
             x: 10; anchors.verticalCenter: parent.verticalCenter
-            visible: row.chosen
-            name: "check"; size: 14; strokeWidth: 2.4
+            visible: row.chosen || row.icon !== ""
+            name: row.icon !== "" ? row.icon : "check"; size: 14; strokeWidth: 2.4
             color: row.hot ? "white" : Tokens.accentText
         }
         Txt {
@@ -296,6 +329,25 @@ FocusScope {
                     chosen: index === root.subtitleIndex
                     onChosenNow: root.subtitleChosen(index)
                 }
+            }
+        }
+    }
+    Column {
+        visible: root.tools.length > 0
+        x: subtitleList.x
+        y: root.height - root.pad - root.toolsHeight + root.gap
+        width: root.colW
+
+        Repeater {
+            model: root.tools
+            Row_ {
+                required property int index
+                required property var modelData
+                objectName: modelData.key === "find" ? "playerFindSubtitles" : "playerSyncSubtitles"
+                width: root.colW
+                list: "tools"; at: index
+                words: modelData.text; icon: modelData.icon
+                onChosenNow: root.subtitleToolRequested(modelData.key)
             }
         }
     }

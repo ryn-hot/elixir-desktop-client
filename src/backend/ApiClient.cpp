@@ -1664,8 +1664,24 @@ void ApiClient::retryLastPlaybackWithLowerQuality(double seconds, int maxBitrate
     sendPlaybackRequest(body);
 }
 
-void ApiClient::seekPlayback(const QString &sessionId, double seconds) {
+void ApiClient::seekPlayback(const QString &sessionId, double seconds, bool prepareBitmap) {
     QJsonObject body{{"position_seconds", seconds}};
+    std::function<void(const QVariantMap &)> onErrorDetail;
+    if (prepareBitmap) {
+        body.insert(QStringLiteral("prepare_bitmap"), true);
+        onErrorDetail = [this, sessionId, seconds, generation = m_requestGeneration](const QVariantMap &error) {
+            if (error.value(QStringLiteral("code")).toString() != QStringLiteral("subtitle_preparing")) {
+                return;
+            }
+            // A prepared track can be evicted before the seek request arrives.
+            // Let the ordinary failure handler restore the picture before retrying preparation.
+            QTimer::singleShot(0, this, [this, sessionId, seconds, generation] {
+                if (generation == m_requestGeneration) {
+                    emit bitmapSeekPreparationRequired(sessionId, seconds);
+                }
+            });
+        };
+    }
     sendPlaybackSessionRequest(sessionId, QString("/api/v1/sessions/%1/seek").arg(sessionId), body,
                 [this, sessionId, seconds](const QJsonDocument &) {
                     emit seekCompleted(sessionId, seconds);
@@ -1673,7 +1689,7 @@ void ApiClient::seekPlayback(const QString &sessionId, double seconds) {
                 [this, sessionId, seconds](const QString &error) {
                     emit seekFailed(sessionId, error, seconds);
                 },
-                true);
+                true, onErrorDetail);
 }
 
 void ApiClient::pollSession(const QString &sessionId) {
@@ -6385,14 +6401,18 @@ void ApiClient::dispatchRequest(PendingRequest request) {
         || request.path == "/api/v1/marketplace/install/targets"
         || request.path == "/api/v1/marketplace/installations"
         || request.path.startsWith("/api/v1/marketplace/installations/");
-    if (boundedMarketplace) {
+    const qint64 responseLimit = boundedMarketplace
+        ? (request.path == kMarketplaceSettingsPath ? 16 * 1024 : 128 * 1024)
+        : request.maxResponseBytes;
+    if (responseLimit > 0) {
         // A finite response budget and absolute deadline, including drip feeds.
-        const qint64 limit = request.path == kMarketplaceSettingsPath ? 16 * 1024 : 128 * 1024;
-        reply->setReadBufferSize(limit + 1);
-        connect(reply, &QIODevice::readyRead, reply, [reply, limit]() {
-            if (reply->bytesAvailable() > limit)
+        reply->setReadBufferSize(responseLimit + 1);
+        connect(reply, &QIODevice::readyRead, reply, [reply, responseLimit]() {
+            if (reply->bytesAvailable() > responseLimit)
                 reply->abort();
         });
+    }
+    if (boundedMarketplace) {
         // The explicit reference check may wait for the existing protected
         // health cycle. Ordinary cached search/status keeps its 15s bound.
         // A request with a limit of its own (the store's removal) ends at that limit instead.
@@ -6422,7 +6442,7 @@ void ApiClient::dispatchRequest(PendingRequest request) {
 
     connect(
         reply, &QNetworkReply::finished, this,
-        [this, reply, boundedMarketplace, timedOut, request = std::move(request)]() mutable {
+        [this, reply, responseLimit, timedOut, request = std::move(request)]() mutable {
             m_activeReplies.remove(reply);
             if (request.generation != m_requestGeneration) {
                 settleTicketRequest(request, true);
@@ -6445,7 +6465,7 @@ void ApiClient::dispatchRequest(PendingRequest request) {
             }
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const QByteArray payload =
-                boundedMarketplace && !reply->isOpen() ? QByteArray() : reply->readAll();
+                responseLimit > 0 && !reply->isOpen() ? QByteArray() : reply->readAll();
             const bool okStatus = status >= 200 && status < 300;
             qInfo() << "API response" << request.path << "status" << status << "bytes"
                     << payload.size() << "error" << reply->error();
@@ -6496,6 +6516,30 @@ void ApiClient::dispatchRequest(PendingRequest request) {
 
             if (!request.onSuccess) {
                 settleTicketRequest(request, false);
+                reply->deleteLater();
+                return;
+            }
+
+            if (request.acceptTimelineJpeg) {
+                const QString type = reply->header(QNetworkRequest::ContentTypeHeader).toString()
+                    .section(';', 0, 0).trimmed().toLower();
+                const bool valid = type == QStringLiteral("image/jpeg")
+                    && payload.size() <= responseLimit
+                    && payload.startsWith(QByteArray::fromHex("ffd8ff"))
+                    && payload.endsWith(QByteArray::fromHex("ffd9"));
+                if (!valid) {
+                    const QString message = QStringLiteral("The preview image was unavailable.");
+                    emitRequestError(request, {
+                        {"endpoint", request.path}, {"code", "invalid_preview"}, {"message", message}
+                    }, message);
+                    reply->deleteLater();
+                    return;
+                }
+                const QJsonDocument image(QJsonObject{
+                    {"url", QStringLiteral("data:image/jpeg;base64,")
+                        + QString::fromLatin1(payload.toBase64())}
+                });
+                finishTicketRequest(request, [&request, &image]() { request.onSuccess(image); });
                 reply->deleteLater();
                 return;
             }
@@ -6948,6 +6992,171 @@ QStringList ApiClient::mediaAcquisitionItemTexts() {
     return m_mediaAcquisitionItemTexts;
 }
 
+void ApiClient::sendPlaybackExtra(
+    const QString &sessionId, const QString &operation, const QString &method,
+    const QString &suffix, const QJsonObject &body, const QVariantMap &context, bool jpeg) {
+    const QUuid id(sessionId);
+    if (id.isNull()) {
+        return;
+    }
+    const QString session = id.toString(QUuid::WithoutBraces);
+    PendingRequest request;
+    request.method = method;
+    request.path = QStringLiteral("/api/v1/sessions/%1/%2").arg(session, suffix);
+    request.body = body;
+    request.generation = m_requestGeneration;
+    request.quiet = true;
+    request.timeLimitMs = method == QStringLiteral("GET") ? 8000 : 25000;
+    if (operation == QStringLiteral("subtitle-select")) {
+        request.timeLimitMs = 45000;
+    }
+    request.maxResponseBytes = 512 * 1024;
+    request.acceptTimelineJpeg = jpeg;
+    if (operation == QStringLiteral("subtitle-select") || operation == QStringLiteral("bitmap-seek-preparation")) {
+        request.onErrorDetail = [this, session, operation, context](const QVariantMap &error) {
+            if (error.value(QStringLiteral("code")).toString() == QStringLiteral("subtitle_preparing")) {
+                QVariantMap result = context;
+                result.insert(QStringLiteral("status"), QStringLiteral("preparing_bitmap"));
+                result.insert(QStringLiteral("retry_after_ms"),
+                              error.value(QStringLiteral("details")).toMap().value(QStringLiteral("retry_after_ms")));
+                emit playbackExtrasReceived(session, operation, result);
+                return;
+            }
+            emit playbackExtrasFailed(session, operation, error.value(QStringLiteral("message")).toString());
+        };
+    } else {
+        request.onError = [this, session, operation](const QString &message) {
+            emit playbackExtrasFailed(session, operation, message);
+        };
+    }
+    request.onPlaybackSessionGone = [this, session, operation]() {
+        emit playbackExtrasFailed(session, operation, QStringLiteral("This playback has ended."));
+    };
+    request.onSuccess = [this, session, operation, context](const QJsonDocument &document) {
+        if (!document.isObject()) {
+            emit playbackExtrasFailed(session, operation, QStringLiteral("The server response was incomplete."));
+            return;
+        }
+        QVariantMap result = document.object().toVariantMap();
+        for (auto it = context.cbegin(); it != context.cend(); ++it) {
+            result.insert(it.key(), it.value());
+        }
+        emit playbackExtrasReceived(session, operation, result);
+    };
+    submitRequest(std::move(request));
+}
+
+void ApiClient::requestPlaybackSubtitleTracks(const QString &sessionId) {
+    sendPlaybackExtra(sessionId, QStringLiteral("tracks"), QStringLiteral("GET"),
+                      QStringLiteral("subtitle-tracks"));
+}
+
+void ApiClient::preparePlaybackBitmapSeek(const QString &sessionId, double seconds) {
+    if (!std::isfinite(seconds) || seconds <= 0.0) {
+        return;
+    }
+    sendPlaybackExtra(sessionId, QStringLiteral("bitmap-seek-preparation"), QStringLiteral("POST"),
+                      QStringLiteral("seek"), {{"position_seconds", seconds}, {"prepare_only", true}},
+                      {{"position_seconds", seconds}});
+}
+
+void ApiClient::requestPlaybackTimeline(const QString &sessionId) {
+    sendPlaybackExtra(sessionId, QStringLiteral("timeline"), QStringLiteral("GET"),
+                      QStringLiteral("timeline-previews"));
+}
+
+void ApiClient::requestPlaybackTimelinePage(
+    const QString &sessionId, const QString &revision, const QString &page) {
+    static const QRegularExpression digest(QStringLiteral("^[0-9a-f]{64}$"));
+    static const QRegularExpression pageName(QStringLiteral("^page-(0|[1-9][0-9]?)\\.jpg$"));
+    if (!digest.match(revision).hasMatch() || !pageName.match(page).hasMatch()) {
+        return;
+    }
+    sendPlaybackExtra(sessionId, QStringLiteral("timeline-page"), QStringLiteral("GET"),
+                      QStringLiteral("timeline-previews/%1/%2").arg(revision, page),
+                      {}, {{"revision", revision}, {"page", page}}, true);
+}
+
+void ApiClient::searchPlaybackSubtitles(const QString &sessionId, const QString &language) {
+    static const QRegularExpression languageTag(QStringLiteral("^[a-z]{2,3}(-[a-z]{2})?$"));
+    const QString requested = language.trimmed().toLower();
+    if (!languageTag.match(requested).hasMatch()) {
+        emit playbackExtrasFailed(sessionId, QStringLiteral("subtitle-search"),
+                                  QStringLiteral("Choose a subtitle language."));
+        return;
+    }
+    sendPlaybackExtra(sessionId, QStringLiteral("subtitle-search"), QStringLiteral("POST"),
+                      QStringLiteral("subtitles/search"),
+                      {{"languages", QJsonArray{requested}}});
+}
+
+void ApiClient::downloadPlaybackSubtitle(const QString &sessionId, const QString &resultId) {
+    const QUuid id(resultId);
+    if (id.isNull()) {
+        return;
+    }
+    sendPlaybackExtra(sessionId, QStringLiteral("subtitle-download"), QStringLiteral("POST"),
+                      QStringLiteral("subtitles/download"),
+                      {{"result_id", id.toString(QUuid::WithoutBraces)}});
+}
+
+void ApiClient::startPlaybackSubtitleTiming(
+    const QString &sessionId, const QString &trackId, const QString &mediaRevision,
+    int audioStreamIndex) {
+    QJsonObject body{{"track_id", trackId}, {"media_revision", mediaRevision}};
+    if (audioStreamIndex >= 0) {
+        body.insert("audio_stream_index", audioStreamIndex);
+    }
+    sendPlaybackExtra(sessionId, QStringLiteral("subtitle-timing"), QStringLiteral("POST"),
+                      QStringLiteral("subtitles/timing"), body);
+}
+
+void ApiClient::requestPlaybackSubtitleTiming(const QString &sessionId, const QString &jobId) {
+    const QUuid id(jobId);
+    if (!id.isNull()) {
+        sendPlaybackExtra(sessionId, QStringLiteral("subtitle-timing-status"), QStringLiteral("GET"),
+                          QStringLiteral("subtitles/timing/%1").arg(id.toString(QUuid::WithoutBraces)));
+    }
+}
+
+void ApiClient::cancelPlaybackSubtitleTiming(const QString &sessionId, const QString &jobId) {
+    const QUuid id(jobId);
+    if (!id.isNull()) {
+        sendPlaybackExtra(sessionId, QStringLiteral("subtitle-timing-cancel"), QStringLiteral("DELETE"),
+                          QStringLiteral("subtitles/timing/%1").arg(id.toString(QUuid::WithoutBraces)));
+    }
+}
+
+void ApiClient::applyPlaybackSubtitleTiming(const QString &sessionId, const QString &jobId) {
+    const QUuid id(jobId);
+    if (!id.isNull()) {
+        sendPlaybackExtra(sessionId, QStringLiteral("subtitle-timing-apply"), QStringLiteral("POST"),
+                          QStringLiteral("subtitles/timing/%1/apply").arg(id.toString(QUuid::WithoutBraces)));
+    }
+}
+
+void ApiClient::selectPlaybackSubtitle(
+    const QString &sessionId, const QString &trackId, const QString &mediaRevision,
+    double position, bool paused, int audioStreamIndex, bool prepareBitmap) {
+    static const QRegularExpression digest(QStringLiteral("^[0-9a-f]{64}$"));
+    if (!digest.match(mediaRevision).hasMatch() || trackId.size() > 64
+        || !std::isfinite(position) || position < 0) {
+        emit playbackExtrasFailed(sessionId, QStringLiteral("subtitle-select"),
+                                  QStringLiteral("This subtitle selection was no longer available."));
+        return;
+    }
+    QJsonObject body{{"track_id", trackId}, {"media_revision", mediaRevision},
+                     {"position_seconds", position}, {"paused", paused}};
+    if (audioStreamIndex >= 0) {
+        body.insert(QStringLiteral("audio_stream_index"), audioStreamIndex);
+    }
+    if (prepareBitmap) {
+        body.insert(QStringLiteral("prepare_bitmap"), true);
+    }
+    sendPlaybackExtra(sessionId, QStringLiteral("subtitle-select"), QStringLiteral("POST"),
+                      QStringLiteral("subtitles/select"), body);
+}
+
 // For the three requests a playing film sends by itself: seek, heartbeat and progress. The server
 // answers 401 "invalid session" for a playback it no longer holds as active. Refused again with a
 // sign-in that was just renewed, that is about the playback, not the sign-in: playbackSessionGone,
@@ -6959,13 +7168,15 @@ void ApiClient::sendPlaybackSessionRequest(
     const QJsonObject &body,
     const SuccessHandler &onSuccess,
     const ErrorHandler &onError,
-    bool allowNonJson) {
+    bool allowNonJson,
+    const std::function<void(const QVariantMap &)> &onErrorDetail) {
     PendingRequest request;
     request.method = "POST";
     request.path = path;
     request.body = body;
     request.onSuccess = onSuccess;
     request.onError = onError;
+    request.onErrorDetail = onErrorDetail;
     request.allowNonJson = allowNonJson;
     request.attachAuthorization = !isPublicAuthPath(path);
     request.generation = m_requestGeneration;

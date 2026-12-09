@@ -67,8 +67,11 @@ QtObject {
     signal sessionPolled(var info)
     signal seekCompleted(string sessionId, double seconds)
     signal seekFailed(string sessionId, string error, double seconds)
+    signal bitmapSeekPreparationRequired(string sessionId, double seconds)
     signal playbackSessionGone(string sessionId)
     signal requestFailed(string endpoint, string error)
+    signal playbackExtrasReceived(string sessionId, string operation, var data)
+    signal playbackExtrasFailed(string sessionId, string operation, string message)
 
     property var calls: []
     property int lastId: 0
@@ -133,11 +136,15 @@ QtObject {
         }
         return body
     }
-    function seekPlayback(sessionId, seconds) {
-        var call = note("seekPlayback", [sessionId, seconds], null, false)
+    function seekPlayback(sessionId, seconds, prepareBitmap) {
+        const args = prepareBitmap ? [sessionId, seconds, true] : [sessionId, seconds]
+        var call = note("seekPlayback", args, null, false)
         if (refuseSeeksAtOnce !== "") {
             failSeek(refuseSeeksAtOnce, call.id)
         }
+    }
+    function preparePlaybackBitmapSeek(sessionId, seconds) {
+        note("preparePlaybackBitmapSeek", [sessionId, seconds], null, false)
     }
     function pollSession(sessionId) {
         if (String(sessionId || "").trim() === "") return

@@ -289,6 +289,34 @@ TestCase {
         compare(core.subtitleIndex, 1)
     }
 
+    function test_timeline_lifts_plain_native_captions_and_restores_their_margin() {
+        var core = make()
+        var surface = core.mpv
+        surface.set("sub-margin-y", 41)
+        surface.set("sid", 1)
+        surface.set("track-list", [
+            { id: 1, type: "sub", codec: "mov_text" },
+            { id: 2, type: "sub", codec: "ass" },
+            { id: 3, type: "sub", codec: "hdmv_pgs_subtitle" }
+        ])
+        core.subtitleControlsMargin = 136
+        compare(surface.sets("sub-margin-y"), [])
+
+        core.timelinePreviewsAvailable = true
+        compare(surface.getProperty("sub-margin-y"), 136)
+        core.subtitleControlsMargin = 270
+        compare(surface.getProperty("sub-margin-y"), 270)
+
+        core.applySubtitleSid(2, "test")
+        compare(surface.getProperty("sub-margin-y"), 41)
+        core.applySubtitleSid(3, "test")
+        compare(surface.getProperty("sub-margin-y"), 41)
+        core.applySubtitleSid(1, "test")
+        compare(surface.getProperty("sub-margin-y"), 270)
+        core.subtitleControlsMargin = 0
+        compare(surface.getProperty("sub-margin-y"), 41)
+    }
+
     function test_the_subtitle_preference_picks_as_today() {
         var core = opened(directFilm())
         var cases = [
@@ -443,6 +471,34 @@ TestCase {
         verify(core.trackRefreshTimer.running)
     }
 
+    function test_only_exact_mpegts_webvtt_uses_file_local_frame_rate_probing() {
+        const exactText = { subtitle_action: "convert_text_to_webvtt" }
+        const options = ["replace", "-1", "demuxer-lavf-o-add=fpsprobesize=0"]
+        const core = opened(convertedFilm({ delivery: "hls_mpegts", selected_id: "embedded:2",
+                                           playback_plan: exactText }))
+        compare(core.mpv.commands("loadfile")[0].slice(2), options)
+
+        playing(core, 100)
+        core.seekTo(150)
+        apiClient.answerSeek()
+        settle()
+        const afterSeek = core.mpv.commands("loadfile")
+        compare(afterSeek.length, 2)
+        compare(afterSeek[1].slice(2), options)
+
+        for (const next of [
+            { delivery: "hls_adaptive_mpegts", selected_id: "embedded:2", playback_plan: exactText, expected: options },
+            { delivery: "hls_mpegts", playback_plan: exactText, expected: ["replace"] },
+            { delivery: "hls_mpegts", selected_id: "embedded:2", playback_plan: { subtitle_action: "burn_in" }, expected: ["replace"] },
+            { delivery: "hls_fmp4", selected_id: "embedded:2", playback_plan: exactText, expected: ["replace"] }
+        ]) {
+            const id = "s" + (core.mpv.commands("loadfile").length + 1)
+            begin(convertedFilm(Object.assign({ session_id: id,
+                stream_url: "/sessions/" + id + "/master.m3u8" }, next)))
+            compare(core.mpv.commands("loadfile").pop().slice(2), next.expected)
+        }
+    }
+
     function test_a_new_address_stops_and_loads_again() {
         var core = opened(episode())
         playing(core, 22.5)
@@ -517,6 +573,61 @@ TestCase {
         compare(apiClient.calls[1].args, ["s1", 3540])
         compare(apiClient.calls[2].args[4], "seek")
         compare(playerController.position, 3540, "the clock is at the target at once, as today")
+    }
+
+    function test_bitmap_seek_prepares_without_pausing_and_ignores_a_superseded_target() {
+        var core = opened(convertedFilm({ bitmap_seek_preparation: true }))
+        playing(core, 100)
+        apiClient.clearCalls()
+        core.mpv.clearLog()
+        const priorPosition = playerController.position
+
+        core.seekTo(3540)
+        compare(apiClient.last("preparePlaybackBitmapSeek").args, ["s1", 3540])
+        compare(apiClient.sent("seekPlayback"), 0)
+        compare(playerController.position, priorPosition)
+        compare(core.mpv.sets("pause"), [])
+
+        apiClient.playbackExtrasReceived("s1", "bitmap-seek-preparation",
+                                         { position_seconds: 3540, status: "preparing_bitmap" })
+        verify(core.bitmapSeekWaiting)
+        core.seekTo(3550)
+        compare(apiClient.last("preparePlaybackBitmapSeek").args, ["s1", 3550])
+        apiClient.playbackExtrasReceived("s1", "bitmap-seek-preparation",
+                                         { position_seconds: 3540, ready: true })
+        compare(apiClient.sent("seekPlayback"), 0)
+
+        apiClient.playbackExtrasReceived("s1", "bitmap-seek-preparation",
+                                         { position_seconds: 3550, ready: true })
+        verify(!core.bitmapSeekWaiting)
+        compare(core.mpv.sets("pause"), [true])
+        compare(apiClient.last("seekPlayback").args, ["s1", 3550, true])
+        compare(playerController.position, 3550)
+
+        apiClient.failSeek("Preparing bitmap subtitles.")
+        apiClient.bitmapSeekPreparationRequired("s1", 3550)
+        compare(apiClient.last("preparePlaybackBitmapSeek").args, ["s1", 3550])
+        compare(core.mpv.sets("pause"), [true, false])
+        compare(playerController.position, priorPosition)
+    }
+
+    function test_cancel_bitmap_preparation_ignores_a_late_ready_answer() {
+        var core = opened(convertedFilm({ bitmap_seek_preparation: true }))
+        playing(core, 100)
+        apiClient.clearCalls()
+        core.mpv.clearLog()
+        const priorPosition = playerController.position
+        core.seekTo(3540)
+        apiClient.playbackExtrasReceived("s1", "bitmap-seek-preparation",
+                                         { position_seconds: 3540, status: "preparing_bitmap" })
+        verify(core.bitmapSeekWaiting)
+        core.cancelBitmapSeek()
+        apiClient.playbackExtrasReceived("s1", "bitmap-seek-preparation",
+                                         { position_seconds: 3540, ready: true })
+        verify(!core.bitmapSeekPreparing)
+        compare(apiClient.sent("seekPlayback"), 0)
+        compare(core.mpv.sets("pause"), [])
+        compare(playerController.position, priorPosition)
     }
 
     function test_a_seek_the_player_makes_itself() {

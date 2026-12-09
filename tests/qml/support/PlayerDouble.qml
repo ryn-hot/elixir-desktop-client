@@ -160,6 +160,9 @@ Item {
     readonly property string decisionReason: d.decisionReason
     readonly property string selectedAudioTrack: d.selectedAudioTrack
     readonly property string selectedSubtitleTrack: d.selectedSubtitleTrack
+    readonly property string exactSubtitleId: d.exactSubtitleId
+    readonly property string exactSubtitleAction: d.exactSubtitleAction
+    readonly property bool bitmapSeekPreparation: d.bitmapSeekPreparation
     readonly property var planSummary: d.planSummary
     readonly property var jobState: d.jobState
     readonly property string ffmpegLogTail: d.ffmpegLogTail
@@ -194,6 +197,10 @@ Item {
         property string sessionId: ""
         property string mode: ""
         property string delivery: ""
+        property string exactSubtitleId: ""
+        property string exactSubtitleAction: ""
+        property bool bitmapSeekPreparation: false
+        property int seekRevision: 0
         property string mediaFileId: ""
         property string sessionState: ""
         property string sessionError: ""
@@ -273,6 +280,9 @@ Item {
         }
         var baseUrl = client ? String(client.baseUrl || "") : ""
         var path = text(info.stream_url)
+        d.exactSubtitleId = text(info.selected_id)
+        d.exactSubtitleAction = text((info.playback_plan || {}).subtitle_action)
+        d.bitmapSeekPreparation = toBool(info.bitmap_seek_preparation)
         setStreamUrl(buildStreamUrl(baseUrl, path))
         setSessionId(text(info.session_id))
         setMode(text(info.mode))
@@ -383,9 +393,14 @@ Item {
     function seek(seconds) {
         seekFor(seconds, false)
     }
+    function seekPreparedBitmap(seconds) {
+        seekFor(seconds, false, bitmapSeekPreparation)
+    }
+    function seekRevision() { return d.seekRevision }
     // forSkip: the seek is a skip's own. Any other seek overtakes the skips out, even to the same place.
-    function seekFor(seconds, forSkip) {
+    function seekFor(seconds, forSkip, prepareBitmap) {
         if (!d.active || d.sessionId === "") return
+        ++d.seekRevision
         // A seek ends the wait for a fed time; one that lands in a part that skips by itself skips on.
         d.autoSkipWaitsForFedTime = false
         // An overtaken skip is no longer reported at the run's success, but it is kept until the run
@@ -399,7 +414,7 @@ Item {
                 d.pendingStreamUrl = cacheBustUrl(d.streamUrl)
                 beginServerSeek()
                 appendAutomationEvent("seek_requested", { session_id: d.sessionId, position_seconds: seconds, server_seek_required: true })
-                client.seekPlayback(d.sessionId, seconds)
+                client.seekPlayback(d.sessionId, seconds, prepareBitmap)
                 // Corrected: refused before it was sent (the failure came inside that call), the
                 // clock stays where it is.
                 if (!d.seekInFlight) return
@@ -551,6 +566,9 @@ Item {
     }
 
     function reset() {
+        d.exactSubtitleId = ""
+        d.exactSubtitleAction = ""
+        d.bitmapSeekPreparation = false
         setActive(false)
         setSessionId("")
         setMode("")

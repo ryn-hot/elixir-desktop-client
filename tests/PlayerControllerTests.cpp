@@ -264,6 +264,7 @@ private slots:
     void threeSeeksAnsweredOutOfOrder();
     void aSeekAnswerAfterThePlaybackChangedIsIgnored();
     void aFailedPlaybackFoundGoneStaysFailed();
+    void aFailedSubtitleReplacementRestoresThePausedPredecessor();
     void aStoredVolumeThatIsNotANumberReadsAsFull();
     void aPlaybackFoundGoneEndsItsSeeks();
     void aRefusedSeekKeepsTheReasonOfAFailedPlayback();
@@ -1930,6 +1931,48 @@ void PlayerControllerTests::twoRunsOutAtOnceAreEachDecidedByTheirOwnRule() {
         cleanup();
         QFile::remove(m_dir.filePath(QStringLiteral("automation.jsonl")));
     }
+}
+
+void PlayerControllerTests::aFailedSubtitleReplacementRestoresThePausedPredecessor() {
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.setHandler([](const LocalHttpRequest &) -> LocalHttpResponse { return {200, "{}", 0}; });
+    connectTo(server);
+
+    auto original = convertedPlayback();
+    original.insert("media_file_id", "fixed-media");
+    m_player->beginPlayback(original);
+    m_player->updateLocalPosition(42.375);
+    m_player->setPaused(true);
+    const QString currentUrl = m_player->streamUrl();
+
+    const QString child = QStringLiteral("88000000-0000-4000-8000-000000000008");
+    auto replacement = original;
+    replacement.insert("session_id", child);
+    replacement.insert("stream_url", "/sessions/" + child + "/master.m3u8?session=new-token");
+    replacement.insert("replaces_session_id", kPlayback);
+    replacement.insert("logical_position_seconds", 42.375);
+    replacement.insert("selected_id", "embedded:2");
+    QVERIFY(m_player->beginSubtitleReplacement(kPlayback, replacement));
+    QCOMPARE(m_player->position(), 42.375);
+    QVERIFY(m_player->paused());
+    QVERIFY(m_player->subtitleReplacementPending());
+    QVERIFY(bodiesOf(server, sessionPath("end")).isEmpty());
+
+    m_player->applySessionPoll({{"id", child}, {"state", "error"}, {"error", "Conversion stopped."}});
+    QCOMPARE(m_player->sessionId(), kPlayback);
+    QCOMPARE(m_player->streamUrl(), currentUrl);
+    QCOMPARE(m_player->sessionState(), QStringLiteral("active"));
+    QCOMPARE(m_player->subtitleRestoreStart(), 42.375);
+    QCOMPARE(m_player->position(), 42.375);
+    QVERIFY(m_player->sessionError().isEmpty());
+    QVERIFY(m_player->active());
+    QVERIFY(m_player->paused());
+    QVERIFY(!m_player->subtitleReplacementPending());
+    const QByteArray endChild = "/api/v1/sessions/" + child.toUtf8() + "/end";
+    QTRY_COMPARE_WITH_TIMEOUT(bodiesOf(server, endChild).size(), 1, kWait);
+    QCOMPARE(bodiesOf(server, endChild).front().value("eventType").toString(), QStringLiteral("subtitle_switch"));
+    QVERIFY(bodiesOf(server, sessionPath("end")).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(PlayerControllerTests)

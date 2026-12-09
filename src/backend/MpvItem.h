@@ -44,6 +44,7 @@ signals:
   void liveProfileChanged();
   void liveFileStarted();
   void liveFileLoaded();
+  void vodFileLoaded();
   void liveFileEnded(const QString &reason);
 
 private:

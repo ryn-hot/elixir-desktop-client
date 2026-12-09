@@ -9,6 +9,12 @@ class ApiClient;
 class PlayerController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString streamUrl READ streamUrl NOTIFY streamUrlChanged)
+    Q_PROPERTY(QString subtitleUrl READ subtitleUrl NOTIFY subtitleReplacementChanged)
+    Q_PROPERTY(QString exactSubtitleId READ exactSubtitleId NOTIFY subtitleReplacementChanged)
+    Q_PROPERTY(QString exactSubtitleAction READ exactSubtitleAction NOTIFY subtitleReplacementChanged)
+    Q_PROPERTY(bool bitmapSeekPreparation READ bitmapSeekPreparation NOTIFY subtitleReplacementChanged)
+    Q_PROPERTY(int replacementAudioStream READ replacementAudioStream NOTIFY subtitleReplacementChanged)
+    Q_PROPERTY(double subtitleRestoreStart READ subtitleRestoreStart NOTIFY subtitleReplacementChanged)
     Q_PROPERTY(QString sessionId READ sessionId NOTIFY sessionIdChanged)
     Q_PROPERTY(QString mode READ mode NOTIFY modeChanged)
     Q_PROPERTY(QString delivery READ delivery NOTIFY diagnosticsChanged)
@@ -21,6 +27,7 @@ class PlayerController : public QObject {
     Q_PROPERTY(double seekOffset READ seekOffset NOTIFY seekOffsetChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY pausedChanged)
     Q_PROPERTY(bool active READ active NOTIFY activeChanged)
+    Q_PROPERTY(bool subtitleReplacementPending READ subtitleReplacementPending NOTIFY subtitleReplacementChanged)
     Q_PROPERTY(bool serverSeekRequired READ serverSeekRequired NOTIFY serverSeekRequiredChanged)
     Q_PROPERTY(QString qualityLabel READ qualityLabel NOTIFY qualityChanged)
     Q_PROPERTY(QVariantMap activeRung READ activeRung NOTIFY qualityChanged)
@@ -48,6 +55,13 @@ public:
     void setApiClient(ApiClient *client);
 
     QString streamUrl() const;
+    QString subtitleUrl() const;
+    QString exactSubtitleId() const;
+    QString exactSubtitleAction() const { return m_exactSubtitleAction; }
+    bool bitmapSeekPreparation() const { return m_lastPlaybackInfo.value("bitmap_seek_preparation").toBool(); }
+    int replacementAudioStream() const { return m_replacementAudioStream; }
+    Q_INVOKABLE quint32 seekRevision() const { return m_seekRevision; }
+    double subtitleRestoreStart() const;
     QString sessionId() const;
     QString mode() const;
     QString delivery() const;
@@ -60,6 +74,7 @@ public:
     double seekOffset() const;
     bool paused() const;
     bool active() const;
+    bool subtitleReplacementPending() const;
     bool serverSeekRequired() const;
     QString qualityLabel() const;
     QVariantMap activeRung() const;
@@ -82,11 +97,16 @@ public:
     int upNextCountdownRemaining() const;
 
     Q_INVOKABLE void beginPlayback(const QVariantMap &info);
+    Q_INVOKABLE bool beginSubtitleReplacement(const QString &currentSessionId, const QVariantMap &info,
+                                               double currentLocalPosition = -1.0);
+    Q_INVOKABLE void confirmSubtitleReplacement();
+    Q_INVOKABLE bool restoreSubtitleReplacement();
     Q_INVOKABLE void applyPlaybackFailure(const QVariantMap &error);
     Q_INVOKABLE void applySessionPoll(const QVariantMap &info);
     Q_INVOKABLE void updateLocalPosition(double seconds);
     Q_INVOKABLE void setPaused(bool paused);
     Q_INVOKABLE void seek(double seconds);
+    Q_INVOKABLE void seekPreparedBitmap(double seconds);
     Q_INVOKABLE void retrySamePlan();
     Q_INVOKABLE void retryFromCurrentPosition();
     Q_INVOKABLE void retryWithLowerQuality();
@@ -110,6 +130,7 @@ signals:
     void seekOffsetChanged();
     void pausedChanged();
     void activeChanged();
+    void subtitleReplacementChanged();
     void serverSeekRequiredChanged();
     void qualityChanged();
     void decisionReasonChanged();
@@ -172,6 +193,18 @@ private:
     ApiClient *m_apiClient = nullptr;
     QString m_streamUrl;
     QString m_sessionId;
+    QVariantMap m_lastPlaybackInfo;
+    QVariantMap m_previousSubtitleInfo;
+    QString m_previousSubtitleSession;
+    QString m_subtitleUrl;
+    QString m_exactSubtitleId;
+    QString m_exactSubtitleAction;
+    int m_replacementAudioStream = -1;
+    quint32 m_seekRevision = 0;
+    bool m_beginningSubtitleReplacement = false;
+    bool m_subtitleReplacementStartsPaused = false;
+    double m_previousSubtitleLocalTime = 0.0;
+    double m_subtitleRestoreStart = -1.0;
     QString m_mode;
     QString m_delivery;
     QString m_mediaFileId;
@@ -242,7 +275,7 @@ private:
     };
     QList<SkipRun> m_skipsOut;
 
-    void seekFor(double seconds, bool forSkip);
+    void seekFor(double seconds, bool forSkip, bool prepareBitmap = false);
     QVariantMap skipSegmentAt(double place) const;
     void refuseSkips(const QList<SkipPart> &parts);
     void clearRefusedSkips();

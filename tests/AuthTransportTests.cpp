@@ -24,6 +24,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 namespace {
 const QString kSessionId = QStringLiteral("10000000-0000-4000-8000-000000000001");
@@ -2676,6 +2677,70 @@ private slots:
         QCOMPARE(gone.count(), 0);
         QCOMPARE(client.authToken(), QStringLiteral("access-1"));
         QCOMPARE(seekCompleted.count(), 1);
+    }
+
+    void bitmap_preparation_is_reported_without_applying_a_seek_or_switch() {
+        FakeHttpServer server;
+        QVERIFY(server.start());
+        const QByteArray sessionPath = "/api/v1/sessions/" + kPlaybackSessionId.toUtf8();
+        server.setHandler([sessionPath, pendingSeek = true, evicted = true](const HttpRequest &request) mutable {
+            const QJsonObject body = QJsonDocument::fromJson(request.body).object();
+            const HttpResponse pending{409, R"({"code":"subtitle_preparing","message":"Preparing bitmap subtitles.","details":{"retry_after_ms":1250}})", 0};
+            if (request.path == sessionPath + "/subtitles/select"
+                && body.value("prepare_bitmap").toBool()) {
+                return pending;
+            }
+            if (request.path == sessionPath + "/seek" && body.value("prepare_only").toBool()) {
+                if (std::exchange(pendingSeek, false)) {
+                    return pending;
+                }
+                return HttpResponse{200, R"({"ready":true})", 0};
+            }
+            if (request.path == sessionPath + "/seek" && body.value("prepare_bitmap").toBool()) {
+                if (std::exchange(evicted, false)) {
+                    return pending;
+                }
+                return HttpResponse{200, R"({"ok":true})", 0};
+            }
+            return HttpResponse{400, R"({"message":"missing preparation flag"})", 0};
+        });
+
+        ApiClient client;
+        client.setBaseUrl(server.baseUrl());
+        client.setAuthToken(QStringLiteral("access-1"));
+        client.setAccessTokenExpiresAt(futureTimestamp());
+        QSignalSpy extras(&client, &ApiClient::playbackExtrasReceived);
+        QSignalSpy failed(&client, &ApiClient::playbackExtrasFailed);
+        QSignalSpy applied(&client, &ApiClient::seekCompleted);
+        QSignalSpy prepareAgain(&client, &ApiClient::bitmapSeekPreparationRequired);
+        client.selectPlaybackSubtitle(kPlaybackSessionId, QStringLiteral("embedded:2"),
+                                      QString(64, QLatin1Char('a')), 18.5, true, -1, true);
+        QTRY_COMPARE_WITH_TIMEOUT(extras.count(), 1, 5000);
+        QCOMPARE(extras.at(0).at(1).toString(), QStringLiteral("subtitle-select"));
+        const QVariantMap selection = extras.at(0).at(2).toMap();
+        QCOMPARE(selection.value("status").toString(), QStringLiteral("preparing_bitmap"));
+        QCOMPARE(selection.value("retry_after_ms").toInt(), 1250);
+        QVERIFY(!selection.contains("session_id"));
+
+        client.preparePlaybackBitmapSeek(kPlaybackSessionId, 18.5);
+        QTRY_COMPARE_WITH_TIMEOUT(extras.count(), 2, 5000);
+        QCOMPARE(extras.at(1).at(1).toString(), QStringLiteral("bitmap-seek-preparation"));
+        const QVariantMap cold = extras.at(1).at(2).toMap();
+        QCOMPARE(cold.value("status").toString(), QStringLiteral("preparing_bitmap"));
+        QCOMPARE(cold.value("position_seconds").toDouble(), 18.5);
+        client.preparePlaybackBitmapSeek(kPlaybackSessionId, 18.5);
+        QTRY_COMPARE_WITH_TIMEOUT(extras.count(), 3, 5000);
+        QVERIFY(extras.at(2).at(2).toMap().value("ready").toBool());
+        QCOMPARE(applied.count(), 0);
+        QCOMPARE(failed.count(), 0);
+
+        client.seekPlayback(kPlaybackSessionId, 18.5, true);
+        QTRY_COMPARE_WITH_TIMEOUT(prepareAgain.count(), 1, 5000);
+        QCOMPARE(prepareAgain.first().at(1).toDouble(), 18.5);
+        QCOMPARE(applied.count(), 0);
+        client.seekPlayback(kPlaybackSessionId, 18.5, true);
+        QTRY_COMPARE_WITH_TIMEOUT(applied.count(), 1, 5000);
+        QCOMPARE(applied.at(0).at(1).toDouble(), 18.5);
     }
 
     // Signing out forgets the sign-in at once and tells the server with the old token. A change
